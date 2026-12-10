@@ -235,6 +235,87 @@ export async function deleteClip(env: Bindings, clipId: string, venueId: string 
   return true;
 }
 
+/**
+ * Apaga arena inteira: clips/R2, devices, quadras, contas portal, financeiro.
+ * Equipamentos voltam pro estoque (não apaga o ativo físico).
+ */
+export async function deleteVenue(
+  env: Bindings,
+  venueId: string,
+): Promise<{ ok: true; clips_deleted: number } | { ok: false; error: "venue_not_found" }> {
+  const venue = await env.DB.prepare("SELECT id, logo_key FROM venues WHERE id = ?")
+    .bind(venueId)
+    .first<{ id: string; logo_key: string | null }>();
+  if (!venue) return { ok: false, error: "venue_not_found" };
+
+  const clips = (
+    await env.DB.prepare(
+      `SELECT cl.id, cl.object_key, cl.thumb_key
+       FROM clips cl JOIN courts co ON co.id = cl.court_id
+       WHERE co.venue_id = ?`,
+    )
+      .bind(venueId)
+      .all<{ id: string; object_key: string; thumb_key: string | null }>()
+  ).results;
+
+  const r2Keys: string[] = [];
+  for (const cl of clips) {
+    r2Keys.push(cl.object_key);
+    if (cl.thumb_key) r2Keys.push(cl.thumb_key);
+  }
+  if (venue.logo_key) r2Keys.push(venue.logo_key);
+  // R2 delete aceita batch; fatia pra não estourar limite.
+  for (let i = 0; i < r2Keys.length; i += 100) {
+    await env.CLIPS.delete(r2Keys.slice(i, i + 100));
+  }
+
+  const deviceIds = (
+    await env.DB.prepare("SELECT id FROM devices WHERE venue_id = ?").bind(venueId).all<{ id: string }>()
+  ).results.map((d) => d.id);
+  const equipmentIds = (
+    await env.DB.prepare("SELECT id FROM equipment WHERE venue_id = ?").bind(venueId).all<{ id: string }>()
+  ).results.map((e) => e.id);
+
+  const stmts: D1PreparedStatement[] = [];
+  stmts.push(env.DB.prepare("DELETE FROM clip_events WHERE venue_id = ?").bind(venueId));
+  stmts.push(
+    env.DB.prepare(
+      `DELETE FROM clips WHERE court_id IN (SELECT id FROM courts WHERE venue_id = ?)`,
+    ).bind(venueId),
+  );
+
+  if (deviceIds.length) {
+    const ph = deviceIds.map(() => "?").join(",");
+    stmts.push(env.DB.prepare(`DELETE FROM device_events WHERE device_id IN (${ph})`).bind(...deviceIds));
+    stmts.push(env.DB.prepare(`DELETE FROM alerts WHERE device_id IN (${ph})`).bind(...deviceIds));
+    stmts.push(env.DB.prepare(`DELETE FROM heartbeats WHERE device_id IN (${ph})`).bind(...deviceIds));
+  }
+
+  if (equipmentIds.length) {
+    const ph = equipmentIds.map(() => "?").join(",");
+    stmts.push(env.DB.prepare(`DELETE FROM equipment_events WHERE equipment_id IN (${ph})`).bind(...equipmentIds));
+  }
+  stmts.push(
+    env.DB.prepare(
+      `UPDATE equipment
+       SET venue_id = NULL, court_id = NULL, device_id = NULL, status = 'stock', installed_at = NULL
+       WHERE venue_id = ?`,
+    ).bind(venueId),
+  );
+
+  stmts.push(env.DB.prepare("DELETE FROM invoices WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM contracts WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM accounts WHERE venue_id = ? AND role = 'arena'").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM venue_access_links WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM devices WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM courts WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM audit_log WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM venues WHERE id = ?").bind(venueId));
+
+  await env.DB.batch(stmts);
+  return { ok: true, clips_deleted: clips.length };
+}
+
 export function audit(
   db: D1Database,
   actor: string,

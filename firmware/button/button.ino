@@ -1,41 +1,52 @@
-// Botão do replay — ESP32 ligado no Pi por USB (serial 115200).
+// Botão do replay — ESP32 no Pi por USB (serial 115200).
 //
-// Protocolo por linha:
-//   ESP32 -> Pi: BTN (apertou), HB (vivo, a cada 10s)
-//   Pi -> ESP32: ACK (resposta ao HB), REC (gravando), OK, ERR, BUSY
-//   Debug (notebook): manda "T" + Enter no serial → mesmo efeito do botão
+// Gatilhos:
+//   - RXB6 433 MHz (DATA → RF_PIN): RF <code> + BTN <code>
+//   - botão fio NA (opcional, ENABLE_WIRE_BUTTON): BTN sem código
+//   - Serial "T" + Enter (debug)
 //
-// Ligação:
-//   botão (NA) entre BUTTON_PIN e GND (usa pull-up interno)
-//   LED entre LED_PIN e GND com resistor de 220-330 ohm (ou o LED da placa, GPIO 2)
+// Protocolo (igual ao agent):
+//   ESP → Pi: BTN, BTN <rf>, RF <rf>, HB (10s)
+//   Pi → ESP: ACK, REC, OK, ERR, BUSY
 //
-// Estados do LED:
-//   aceso fixo        pronto
-//   piscando (4 Hz)   gravando
-//   aceso 2s + pulso  ok (3 piscadas lentas)
-//   piscando rápido   erro / ocupado (1.5s)
-//   apagado           Pi sem responder (BTN sem resposta em 2s ou 3 HB sem ACK)
+// Ligação RXB6:
+//   VCC → VIN (5V) ou 3V3 | GND → GND | DATA → GPIO 27 | ANT → fio ~17 cm
+//
+// Lib: Biblioteca Arduino "rc-switch" (sui77)
+//
+// NOTA: GPIO4 no ESP32 é Touch0 — digitalRead sem fio gera falso LOW
+// (mão/controle perto da placa) → "BTN" puro. Por isso wire button
+// fica OFF por default; se ligar, use GPIO não-touch (ex. 16).
 
 #include <Arduino.h>
+#include <RCSwitch.h>
 
-const int BUTTON_PIN = 4;
+#ifndef ENABLE_WIRE_BUTTON
+#define ENABLE_WIRE_BUTTON 0
+#endif
+
+// Só usado se ENABLE_WIRE_BUTTON=1. Não usar GPIO touch (0,2,4,12,13,14,15,27,32,33).
+const int BUTTON_PIN = 16;
 const int LED_PIN = 2;
+const int RF_PIN = 27;  // DATA do RXB6
 
 const unsigned long DEBOUNCE_MS = 50;
+const unsigned long RF_COOLDOWN_MS = 400;  // controles mandam rajada
 const unsigned long HB_EVERY_MS = 10000;
 const unsigned long REPLY_TIMEOUT_MS = 2000;
-// Pior caso: post-roll + concat + thumb num Pi 3 lento.
-// Pi 3 + re-encode story 9:16 pode passar de 30s (post-roll + encode + upload).
 const unsigned long RECORDING_TIMEOUT_MS = 60000;
 const unsigned long FEEDBACK_MS = 1500;
 const unsigned long HOST_TIMEOUT_MS = 3 * HB_EVERY_MS + 2000;
 
 enum State { READY, WAITING_REPLY, RECORDING, SHOW_OK, SHOW_ERR, NO_HOST };
 
+RCSwitch rx = RCSwitch();
+
 State state = NO_HOST;
 unsigned long stateSince = 0;
 unsigned long lastHb = 0;
 unsigned long lastHostMsg = 0;
+unsigned long lastRfTrigger = 0;
 
 int lastReading = HIGH;
 int stableLevel = HIGH;
@@ -48,9 +59,18 @@ void setState(State next) {
   stateSince = millis();
 }
 
-void triggerPress() {
-  if (state != READY && state != NO_HOST) return;
-  Serial.println("BTN");
+void triggerPress() { triggerPressCode(0); }
+
+void triggerPressCode(unsigned long rfCode) {
+  // Só bloqueia se já há aperto em voo. SHOW_ERR/SHOW_OK/READY/NO_HOST podem retornar.
+  // (Falso BTN no touch pin deixava SHOW_ERR e engolia o BTN <code> do RF.)
+  if (state == WAITING_REPLY || state == RECORDING) return;
+  if (rfCode) {
+    Serial.print("BTN ");
+    Serial.println(rfCode);
+  } else {
+    Serial.println("BTN");
+  }
   setState(WAITING_REPLY);
 }
 
@@ -79,7 +99,6 @@ void readSerial() {
   }
 }
 
-// true na borda de descida estável (apertou)
 bool buttonPressed() {
   int reading = digitalRead(BUTTON_PIN);
   if (reading != lastReading) {
@@ -91,6 +110,22 @@ bool buttonPressed() {
     return stableLevel == LOW;
   }
   return false;
+}
+
+void pollRf() {
+  if (!rx.available()) return;
+  unsigned long code = rx.getReceivedValue();
+  unsigned int bits = rx.getReceivedBitlength();
+  rx.resetAvailable();
+  if (code == 0 || bits < 8) return;
+
+  // RF <code> = learn mode no agent; BTN <code> = disparo
+  Serial.print("RF ");
+  Serial.println(code);
+
+  if (millis() - lastRfTrigger < RF_COOLDOWN_MS) return;
+  lastRfTrigger = millis();
+  triggerPressCode(code);
 }
 
 void updateLed() {
@@ -127,18 +162,22 @@ void updateTimeouts() {
 }
 
 void setup() {
+#if ENABLE_WIRE_BUTTON
   pinMode(BUTTON_PIN, INPUT_PULLUP);
+#endif
   pinMode(LED_PIN, OUTPUT);
   Serial.begin(115200);
+  rx.enableReceive(RF_PIN);
   setState(NO_HOST);
-  lastHb = millis() - HB_EVERY_MS;  // HB logo no boot pra acender assim que o Pi responder
+  lastHb = millis() - HB_EVERY_MS;
 }
 
 void loop() {
   readSerial();
-
-  // NO_HOST continua aceitando aperto: o Pi pode ter voltado.
+  pollRf();
+#if ENABLE_WIRE_BUTTON
   if (buttonPressed()) triggerPress();
+#endif
 
   if (millis() - lastHb > HB_EVERY_MS) {
     Serial.println("HB");

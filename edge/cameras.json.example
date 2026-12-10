@@ -1,0 +1,21 @@
+{
+  "cameras": [
+    {
+      "court_key": "arcoplayquadra1",
+      "rtsp": "rtsp://admin:SENHA@192.168.0.20:554/onvif1",
+      "transport": "tcp",
+      "rotation": 0,
+      "mac": "A4:14:37:00:00:01"
+    },
+    {
+      "court_key": "arcoplayquadra2",
+      "rtsp": "",
+      "transport": "tcp",
+      "rotation": 0
+    }
+  ],
+  "buttons": [
+    { "rf": "12345678", "court_key": "arcoplayquadra1", "label": "Q1" },
+    { "rf": "87654321", "court_key": "arcoplayquadra2", "label": "Q2" }
+  ]
+}

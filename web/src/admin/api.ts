@@ -95,7 +95,17 @@ export type DevicePayload = {
   ffmpeg_restarts_1h?: number;
 };
 
-export type DeviceEventType = "press" | "clip_ok" | "clip_fail" | "ffmpeg_restart" | "boot" | "queue_drop";
+export type DeviceEventType =
+  | "press"
+  | "clip_ok"
+  | "clip_fail"
+  | "ffmpeg_restart"
+  | "boot"
+  | "queue_drop"
+  | "serial_up"
+  | "serial_down"
+  | "rf_ignore"
+  | "rf_learn";
 
 export type DeviceEvents = {
   events: { id: number; type: DeviceEventType; detail: string | null; created_at: string }[];
@@ -272,6 +282,8 @@ export const ERROR_LABEL: Record<string, string> = {
   invalid_monthly_cents: "Valor inválido",
   invalid_start_date: "Data de início inválida",
   invoice_not_open: "Fatura não está em aberto",
+  confirm_name_mismatch: "Digite o nome da arena exatamente como aparece",
+  venue_not_found: "Arena não encontrada",
 };
 
 export const errorText = (err: unknown) =>

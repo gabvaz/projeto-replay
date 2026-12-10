@@ -16,7 +16,7 @@ import {
   User,
 } from "lucide-react";
 import { useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router";
 import {
   adminFetch,
   brl,
@@ -42,10 +42,12 @@ type Tab = "resumo" | "quadras" | "dispositivos" | "equipamentos" | "financeiro"
 
 export function VenueDetailPage() {
   const { id = "" } = useParams();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const tab = (params.get("aba") as Tab | null) ?? "resumo";
   const q = useQuery({ queryKey: ["venue", id], queryFn: () => get<VenueDetail>(`/venues/${id}`) });
   const [editing, setEditing] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   if (q.error) return <ErrorNote>{errorText(q.error)}</ErrorNote>;
   if (!q.data) return <Loading />;
@@ -87,6 +89,9 @@ export function VenueDetailPage() {
             <Button onClick={() => setEditing(true)}>
               <Pencil className="size-4" /> Editar
             </Button>
+            <Button variant="danger" onClick={() => setDeleting(true)}>
+              <Trash2 className="size-4" /> Apagar
+            </Button>
           </span>
         }
       />
@@ -112,7 +117,72 @@ export function VenueDetailPage() {
       {tab === "clips" && <ClipsTab venueId={id} />}
 
       {editing && <VenueFormModal open venueId={id} initial={v} onClose={() => setEditing(false)} />}
+      {deleting && (
+        <DeleteVenueModal
+          venueId={id}
+          venueName={v.name}
+          onClose={() => setDeleting(false)}
+          onDeleted={() => navigate("/painel/arenas", { replace: true })}
+        />
+      )}
     </>
+  );
+}
+
+function DeleteVenueModal({
+  venueId,
+  venueName,
+  onClose,
+  onDeleted,
+}: {
+  venueId: string;
+  venueName: string;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
+  const qc = useQueryClient();
+  const [confirmName, setConfirmName] = useState("");
+  const del = useMutation({
+    mutationFn: () =>
+      adminFetch<{ ok: true; clips_deleted: number }>(`/venues/${venueId}`, "DELETE", {
+        confirm_name: confirmName,
+      }),
+    onSuccess: async () => {
+      await qc.invalidateQueries({ queryKey: ["venues"] });
+      await qc.removeQueries({ queryKey: ["venue", venueId] });
+      onDeleted();
+    },
+  });
+  const match = confirmName.trim().toLowerCase() === venueName.trim().toLowerCase();
+
+  return (
+    <Modal open onClose={onClose} title="Apagar arena">
+      <p className="text-sm text-zinc-300">
+        Isso remove <strong className="text-white">{venueName}</strong> de vez: quadras, Pis (tokens),
+        contas do portal, faturas/contrato, clips (banco + R2) e eventos. Equipamentos voltam ao estoque.
+      </p>
+      <p className="mt-3 text-sm text-zinc-400">
+        Digite o nome da arena pra confirmar: <span className="font-mono text-zinc-200">{venueName}</span>
+      </p>
+      <Field label="Nome da arena">
+        <input
+          className={inputCls}
+          value={confirmName}
+          onChange={(e) => setConfirmName(e.target.value)}
+          placeholder={venueName}
+          autoComplete="off"
+        />
+      </Field>
+      {del.error && <ErrorNote>{errorText(del.error)}</ErrorNote>}
+      <div className="mt-4 flex justify-end gap-2">
+        <Button variant="ghost" onClick={onClose}>
+          Cancelar
+        </Button>
+        <Button variant="danger" disabled={!match} loading={del.isPending} onClick={() => del.mutate()}>
+          <Trash2 className="size-4" /> Apagar de vez
+        </Button>
+      </div>
+    </Modal>
   );
 }
 

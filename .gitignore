@@ -12,3 +12,5 @@ edge/.outbox/
 edge/.loadtest-6cam/
 edge/.env
 web/dist/
+edge/cam-state.json
+__pycache__/

@@ -17,7 +17,8 @@
     "edge:loadtest-6cam": "node edge/loadtest-6cam.mjs",
     "edge:loadtest-6cam:encode": "node edge/loadtest-6cam.mjs --mode=encode",
     "edge:loadtest-pi3": "powershell -ExecutionPolicy Bypass -File edge/run-loadtest-pi3.ps1",
-    "admin:device": "node scripts/create-device.mjs"
+    "admin:device": "node scripts/create-device.mjs",
+    "setup": "node setup/server.mjs"
   },
   "repository": {
     "type": "git",

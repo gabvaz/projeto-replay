@@ -32,6 +32,10 @@ const EVENT_LABEL: Record<DeviceEventType, string> = {
   ffmpeg_restart: "Câmera reiniciada",
   boot: "Agente iniciou",
   queue_drop: "Descartado da fila",
+  serial_up: "ESP conectado",
+  serial_down: "ESP desconectou",
+  rf_ignore: "RF ignorado (sem mapa)",
+  rf_learn: "RF novo (learn)",
 };
 
 const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
@@ -39,14 +43,38 @@ const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
   clip_fail: "text-red-300",
   queue_drop: "text-red-300",
   ffmpeg_restart: "text-amber-300",
+  serial_up: "text-ready",
+  serial_down: "text-amber-300",
+  rf_ignore: "text-amber-300",
+  rf_learn: "text-sky-300",
 };
 
+const EVENT_FILTERS: { id: "all" | DeviceEventType; label: string }[] = [
+  { id: "all", label: "Todos" },
+  { id: "press", label: "Apertos" },
+  { id: "clip_ok", label: "Clips ok" },
+  { id: "clip_fail", label: "Falhas" },
+  { id: "rf_learn", label: "RF learn" },
+  { id: "rf_ignore", label: "RF ignore" },
+  { id: "serial_up", label: "Serial" },
+  { id: "boot", label: "Boot" },
+];
+
 function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onClose: () => void }) {
+  const [filter, setFilter] = useState<"all" | DeviceEventType>("all");
   const q = useQuery({
     queryKey: ["admin", "device-events", device?.id],
     queryFn: () => adminFetch<DeviceEvents>(`/devices/${device!.id}/events`),
     enabled: Boolean(device),
   });
+  const events =
+    filter === "all"
+      ? q.data?.events ?? []
+      : (q.data?.events ?? []).filter((e) => {
+          if (filter === "serial_up") return e.type === "serial_up" || e.type === "serial_down";
+          return e.type === filter;
+        });
+
   return (
     <Modal open={Boolean(device)} onClose={onClose} title={device ? `Eventos · ${device.name}` : ""}>
       {q.isPending ? (
@@ -72,13 +100,26 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
             </section>
           )}
           <section>
-            <h3 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">Agente</h3>
-            {q.data.events.length ? (
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">Agente</h3>
+              <select
+                className={`${inputCls} w-auto py-1 text-xs`}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value as "all" | DeviceEventType)}
+              >
+                {EVENT_FILTERS.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {events.length ? (
               <ul className="flex flex-col gap-1 text-sm">
-                {q.data.events.map((e) => (
+                {events.map((e) => (
                   <li key={e.id} className="flex justify-between gap-3">
                     <span className={EVENT_TONE[e.type] ?? "text-zinc-300"}>
-                      {EVENT_LABEL[e.type]}
+                      {EVENT_LABEL[e.type] ?? e.type}
                       {e.detail && <span className="ml-2 font-mono text-[11px] text-zinc-600">{e.detail}</span>}
                     </span>
                     <span className="shrink-0 text-xs text-zinc-500">{ago(e.created_at)}</span>
@@ -86,7 +127,9 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
                 ))}
               </ul>
             ) : (
-              <p className="text-sm text-zinc-500">Nenhum evento ainda (agente ≥ 0.4).</p>
+              <p className="text-sm text-zinc-500">
+                {filter === "all" ? "Nenhum evento ainda (agente ≥ 0.5.1)." : "Nenhum evento neste filtro."}
+              </p>
             )}
           </section>
         </div>

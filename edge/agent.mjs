@@ -1,19 +1,20 @@
 /**
- * Edge agent — buffer circular + fila de upload pro Worker.
+ * Edge agent — buffer circular (1 ou N câmeras) + fila de upload pro Worker.
  *
  * Fonte:
- *   - RTSP_URL definido (edge/.env ou /etc/replay/edge.env) → câmera
- *   - senão → testsrc sintético
+ *   - /etc/replay/cameras.json (ou CAMERAS_JSON / edge/cameras.json) → N RTSP + mapa RF
+ *   - senão COURT_KEY + RTSP_URL do edge.env (legado 1 cam)
+ *   - RTSP vazio → testsrc
  *
  * Gatilhos:
- *   - BUTTON_SERIAL (Linux) → ESP32 via USB: recebe BTN/HB, responde REC/OK/ERR/BUSY
- *   - UI/API local só em 127.0.0.1 (não vai pro Worker/Cloudflare)
- *   - teclado (Enter/Espaço/R) quando roda num terminal
+ *   - BUTTON_SERIAL → BTN / BTN <rfCode> / HB; RF <code> só pra learn
+ *   - UI/API local 127.0.0.1
+ *   - teclado (Enter/Espaço/R)
  *
  * Uso:
- *   npm run edge          → terminal + teclado
- *   npm run edge:ui       → sobe e abre UI local (127.0.0.1)
- *   curl -X POST http://127.0.0.1:8788/local/replay
+ *   npm run edge
+ *   curl -X POST 'http://127.0.0.1:8788/local/replay?court=chave'
+ *   curl -s http://127.0.0.1:8788/local/rf/recent
  */
 
 import { spawn, spawnSync } from "node:child_process";
@@ -41,7 +42,8 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { freemem, homedir, loadavg, totalmem } from "node:os";
+import { freemem, homedir, loadavg, networkInterfaces, totalmem } from "node:os";
+import { Socket } from "node:net";
 import readline from "node:readline";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -77,17 +79,17 @@ const API_BASE = (
   process.env.API_BASE ??
   "https://loopreplay.com.br"
 ).replace(/\/$/, "");
-const COURT_KEY = process.env.COURT_KEY ?? "demo01";
+const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.4.5";
+const AGENT_VERSION = "0.6.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
 const OUTPUT_FORMAT = (process.env.OUTPUT_FORMAT ?? "").trim().toLowerCase();
 const THUMB_WIDTH = 480;
 const HEARTBEAT_SEC = Number(process.env.HEARTBEAT_SEC ?? 60);
-const RTSP_URL = process.env.RTSP_URL?.trim() || "";
-const RTSP_TRANSPORT = process.env.RTSP_TRANSPORT === "udp" ? "udp" : "tcp";
+const LEGACY_RTSP_URL = process.env.RTSP_URL?.trim() || "";
+const LEGACY_RTSP_TRANSPORT = process.env.RTSP_TRANSPORT === "udp" ? "udp" : "tcp";
 const EDGE_PORT = Number(process.env.EDGE_PORT ?? 8788);
 const PRE_ROLL_SEC = Number(process.env.PRE_ROLL_SEC ?? 15);
 const POST_ROLL_SEC = Number(process.env.POST_ROLL_SEC ?? 3);
@@ -100,8 +102,7 @@ const STALL_SEC = Math.max(3 * SEGMENT_SEC, 6);
 /** ESP32 manda HB a cada 10s. */
 const BUTTON_HB_TIMEOUT_MS = 30_000;
 
-// Buffer em RAM no Pi: um .ts a cada 2s mata o cartão SD em semanas.
-const BUFFER_DIR = process.env.BUFFER_DIR
+const BUFFER_ROOT = process.env.BUFFER_DIR
   ? path.resolve(process.env.BUFFER_DIR)
   : IS_LINUX && existsSync("/dev/shm")
     ? "/dev/shm/replay"
@@ -110,17 +111,26 @@ const OUTBOX_DIR = process.env.OUTBOX_DIR
   ? path.resolve(process.env.OUTBOX_DIR)
   : path.join(__dirname, ".outbox");
 const EVENTS_FILE = path.join(OUTBOX_DIR, "events.jsonl");
+const CAMERAS_JSON =
+  process.env.CAMERAS_JSON?.trim() ||
+  (IS_LINUX && existsSync("/etc/replay/cameras.json")
+    ? "/etc/replay/cameras.json"
+    : path.join(__dirname, "cameras.json"));
 
 const SEGMENT_WRAP = Math.ceil((PRE_ROLL_SEC + POST_ROLL_SEC + 10) / SEGMENT_SEC) + 5;
 const FFMPEG_BACKOFF_SEC = [1, 2, 5, 10, 30];
 const UPLOAD_BACKOFF_SEC = [5, 15, 30, 60, 120, 300];
 
-let ffmpegProc = null;
-let ffmpegStartedAt = 0;
-let ffmpegBackoff = 0;
-let ffmpegRestarts = 0;
-/** Timestamps dos reinícios na última hora (vira alerta no Worker). */
-let ffmpegRestartTimes = [];
+/** @type {{ court_key: string, rtsp: string, transport: string, rotation: number, bufferDir: string, mac: string, rtspBase: string, relocatingUntil?: number, macCheckAt?: number }[]} */
+let cameras = [];
+/** @type {Map<string, string>} rf → court_key */
+const buttonMap = new Map();
+/** @type {Map<string, { proc: import('node:child_process').ChildProcess|null, startedAt: number, backoff: number, restarts: number, restartTimes: number[], fastFails: number, relocations: number }>} */
+const buffers = new Map();
+/** Últimos códigos RF (learn mode). */
+const recentRf = [];
+const MAX_RECENT_RF = 30;
+
 let stopping = false;
 let busy = false;
 let cooldownUntil = 0;
@@ -129,6 +139,104 @@ let uploadFailures = 0;
 let nextUploadAt = 0;
 let flushing = null;
 
+function loadCamerasConfig() {
+  let parsed = null;
+  try {
+    if (existsSync(CAMERAS_JSON)) {
+      parsed = JSON.parse(readFileSync(CAMERAS_JSON, "utf8"));
+      log("cameras:", CAMERAS_JSON);
+    }
+  } catch (err) {
+    log("cameras.json inválido — usando legado COURT_KEY/RTSP_URL:", err.message ?? err);
+  }
+
+  const list = Array.isArray(parsed?.cameras) ? parsed.cameras : [];
+  cameras = list
+    .map((c) => {
+      const court_key = String(c.court_key ?? "").trim();
+      if (!court_key) return null;
+      const rtsp = String(c.rtsp ?? "").trim();
+      return {
+        court_key,
+        rtsp,
+        /** RTSP como veio do cameras.json — chave pra saber se o estado salvo ainda vale. */
+        rtspBase: rtsp,
+        mac: normMac(c.mac),
+        transport: c.transport === "udp" ? "udp" : "tcp",
+        rotation: Number(c.rotation ?? CAMERA_ROTATION) || 0,
+        bufferDir: path.join(BUFFER_ROOT, court_key.replace(/[^\w.-]+/g, "_")),
+      };
+    })
+    .filter(Boolean);
+
+  buttonMap.clear();
+  for (const b of Array.isArray(parsed?.buttons) ? parsed.buttons : []) {
+    const rf = String(b.rf ?? "").trim();
+    const court_key = String(b.court_key ?? "").trim();
+    if (rf && court_key) buttonMap.set(rf, court_key);
+  }
+
+  if (!cameras.length) {
+    cameras = [
+      {
+        court_key: LEGACY_COURT_KEY,
+        rtsp: LEGACY_RTSP_URL,
+        rtspBase: LEGACY_RTSP_URL,
+        mac: normMac(process.env.CAMERA_MAC),
+        transport: LEGACY_RTSP_TRANSPORT,
+        rotation: CAMERA_ROTATION,
+        bufferDir: BUFFER_ROOT,
+      },
+    ];
+  }
+
+  applyCamState();
+  for (const cam of cameras) {
+    buffers.set(cam.court_key, { proc: null, startedAt: 0, backoff: 0, restarts: 0, restartTimes: [], fastFails: 0, relocations: 0 });
+  }
+}
+
+function defaultCourtKey() {
+  return cameras[0]?.court_key ?? LEGACY_COURT_KEY;
+}
+
+function resolveCourtKey(hint) {
+  if (hint && cameras.some((c) => c.court_key === hint)) return hint;
+  return defaultCourtKey();
+}
+
+function camByCourt(courtKey) {
+  return cameras.find((c) => c.court_key === courtKey) ?? cameras[0];
+}
+
+/** Rate-limit rf_learn / rf_ignore por código (evita flood no heartbeat). */
+const rfEventCooldownUntil = new Map();
+const RF_EVENT_COOLDOWN_MS = 5 * 60_000;
+
+function noteRf(code, { learn = false } = {}) {
+  const rf = String(code).trim();
+  if (!rf) return;
+  recentRf.unshift({ rf, at: new Date().toISOString(), court_key: buttonMap.get(rf) ?? null });
+  if (recentRf.length > MAX_RECENT_RF) recentRf.length = MAX_RECENT_RF;
+  if (learn && !buttonMap.has(rf)) {
+    const key = `learn:${rf}`;
+    const until = rfEventCooldownUntil.get(key) ?? 0;
+    if (Date.now() >= until) {
+      rfEventCooldownUntil.set(key, Date.now() + RF_EVENT_COOLDOWN_MS);
+      pushEvent("rf_learn", rf);
+    }
+  }
+}
+
+function pushRfIgnore(rf) {
+  const code = String(rf || "").trim() || "(sem código)";
+  const key = `ignore:${code}`;
+  const until = rfEventCooldownUntil.get(key) ?? 0;
+  if (Date.now() < until) return;
+  rfEventCooldownUntil.set(key, Date.now() + RF_EVENT_COOLDOWN_MS);
+  pushEvent("rf_ignore", code);
+}
+
 function log(...args) {
   console.log(new Date().toISOString(), ...args);
 }
@@ -136,6 +244,196 @@ function log(...args) {
 function redactUrl(url) {
   return url.replace(/:([^:@/]+)@/, ":***@");
 }
+
+// ==== CAM-LOCATE: reencontra a câmera pelo MAC quando o IP muda ====
+// Rede da arena = DHCP que a gente não controla. Se o RTSP falhar seguido e a câmera tiver MAC
+// (cameras.json ou aprendido do ARP), varre a(s) faixa(s) da Pi, acha o IP novo e troca na URL.
+// Estado em CAM_STATE_FILE (fora do OUTBOX: lá todo .json é clip). Só vale enquanto o
+// cameras.json tiver o MESMO rtsp (rtspBase) — trocou a câmera no wizard, o estado velho morre.
+const CAM_STATE_FILE =
+  process.env.CAM_STATE_FILE?.trim() || path.join(path.dirname(OUTBOX_DIR), "cam-state.json");
+const RELOCATE_AFTER_FAILS = 3;
+const RELOCATE_COOLDOWN_MS = 120_000;
+const LEARN_MAC_AFTER_MS = 30_000;
+const LEARN_MAC_RETRY_MS = 5 * 60_000;
+const SWEEP_PORT = 554;
+const SWEEP_TIMEOUT_MS = 600;
+const SWEEP_CONCURRENCY = 64;
+
+/** @type {Record<string, { rtsp_base: string, mac?: string, ip?: string, at?: string }>} */
+let camState = {};
+
+function normMac(mac) {
+  const hex = String(mac ?? "").replace(/[^0-9a-f]/gi, "");
+  return hex.length === 12 && !/^0+$/.test(hex) ? hex.match(/../g).join(":").toUpperCase() : "";
+}
+
+const RTSP_HOST_RE = /^(rtsps?:\/\/(?:[^@/]*@)?)(\[[^\]]+\]|[^:/?#]+)/i;
+
+function rtspHost(url) {
+  return String(url ?? "").match(RTSP_HOST_RE)?.[2] ?? "";
+}
+
+function replaceRtspHost(url, ip) {
+  return String(url).replace(RTSP_HOST_RE, (_m, pre) => `${pre}${ip}`);
+}
+
+/** ARP do sistema → [{ ip, mac }]. Linux: /proc/net/arp (só entradas completas). Outros: `arp -a`. */
+function readArpTable() {
+  const out = [];
+  if (IS_LINUX) {
+    let text = "";
+    try {
+      text = readFileSync("/proc/net/arp", "utf8");
+    } catch {
+      return out;
+    }
+    for (const line of text.split("\n").slice(1)) {
+      const [ip, , flags, mac] = line.trim().split(/\s+/);
+      if (!ip || !(Number(flags) & 0x2)) continue;
+      const m = normMac(mac);
+      if (m) out.push({ ip, mac: m });
+    }
+    return out;
+  }
+  const r = spawnSync("arp", ["-a"], { encoding: "utf8", windowsHide: true });
+  for (const m of String(r.stdout ?? "").matchAll(/(\d+\.\d+\.\d+\.\d+)\D+?([0-9a-f]{2}([-:])[0-9a-f]{2}(?:\3[0-9a-f]{2}){4})/gi)) {
+    const mac = normMac(m[2]);
+    if (mac) out.push({ ip: m[1], mac });
+  }
+  return out;
+}
+
+function ipToInt(ip) {
+  return ip.split(".").reduce((n, o) => (n << 8) + Number(o), 0) >>> 0;
+}
+
+function intToIp(n) {
+  return [24, 16, 8, 0].map((s) => (n >>> s) & 255).join(".");
+}
+
+/** Hosts das faixas IPv4 da Pi (inclui IP extra/alias). Faixa maior que /22 vira o /24 da Pi. */
+function localSweepTargets() {
+  const own = new Set();
+  const targets = new Set();
+  for (const addrs of Object.values(networkInterfaces())) {
+    for (const a of addrs ?? []) {
+      if (a.family !== "IPv4" || a.internal || !a.cidr) continue;
+      own.add(a.address);
+      let prefix = Number(a.cidr.split("/")[1]);
+      if (!(prefix >= 22)) prefix = 24;
+      if (prefix > 30) continue;
+      const size = 2 ** (32 - prefix);
+      const base = (ipToInt(a.address) & (~(size - 1) >>> 0)) >>> 0;
+      for (let i = 1; i < size - 1; i++) targets.add(intToIp(base + i));
+    }
+  }
+  for (const ip of own) targets.delete(ip);
+  return [...targets];
+}
+
+/** Uma tentativa TCP por host: o kernel faz ARP e o MAC de quem responder entra na tabela. */
+async function arpSweep(ips) {
+  let next = 0;
+  const worker = async () => {
+    while (next < ips.length) {
+      const ip = ips[next++];
+      await new Promise((resolve) => {
+        const s = new Socket();
+        const done = () => {
+          s.destroy();
+          resolve();
+        };
+        s.setTimeout(SWEEP_TIMEOUT_MS, done);
+        s.once("connect", done);
+        s.once("error", done);
+        s.connect(SWEEP_PORT, ip);
+      });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(SWEEP_CONCURRENCY, ips.length) }, worker));
+  await new Promise((r) => setTimeout(r, 300));
+}
+
+async function findIpsByMac(mac) {
+  await arpSweep(localSweepTargets());
+  return readArpTable()
+    .filter((e) => e.mac === mac)
+    .map((e) => e.ip);
+}
+
+function loadCamState() {
+  try {
+    camState = JSON.parse(readFileSync(CAM_STATE_FILE, "utf8")) || {};
+  } catch {
+    camState = {};
+  }
+}
+
+async function saveCamState() {
+  try {
+    await mkdir(path.dirname(CAM_STATE_FILE), { recursive: true });
+    const tmp = `${CAM_STATE_FILE}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(camState, null, 2)}\n`, "utf8");
+    await rename(tmp, CAM_STATE_FILE);
+  } catch (err) {
+    log("cam-state: não salvou:", err.message ?? err);
+  }
+}
+
+/** No boot: aplica MAC aprendido / IP reencontrado, se o cameras.json não mudou desde então. */
+function applyCamState() {
+  loadCamState();
+  for (const cam of cameras) {
+    const st = camState[cam.court_key];
+    if (!st || st.rtsp_base !== cam.rtspBase || !cam.rtsp) continue;
+    if (!cam.mac && st.mac) cam.mac = normMac(st.mac);
+    if (st.ip && cam.mac && normMac(st.mac) === cam.mac && st.ip !== rtspHost(cam.rtsp)) {
+      cam.rtsp = replaceRtspHost(cam.rtsp, st.ip);
+      log(`câmera[${cam.court_key}] usando IP reencontrado ${st.ip} (MAC ${cam.mac})`);
+    }
+  }
+}
+
+async function relocateCamera(cam) {
+  if (!cam.mac || !cam.rtsp) return false;
+  const now = Date.now();
+  if (cam.relocatingUntil && now < cam.relocatingUntil) return false;
+  cam.relocatingUntil = now + RELOCATE_COOLDOWN_MS;
+  const current = rtspHost(cam.rtsp);
+  log(`câmera[${cam.court_key}] sem vídeo em ${current} — procurando MAC ${cam.mac} na rede…`);
+  const ips = await findIpsByMac(cam.mac).catch(() => []);
+  const found = ips.find((ip) => ip !== current);
+  if (!found) {
+    log(`câmera[${cam.court_key}] MAC ${cam.mac} ${ips.length ? `continua em ${current}` : "não respondeu na rede"}`);
+    return false;
+  }
+  cam.rtsp = replaceRtspHost(cam.rtsp, found);
+  camState[cam.court_key] = { rtsp_base: cam.rtspBase, mac: cam.mac, ip: found, at: new Date().toISOString() };
+  await saveCamState();
+  const st = buffers.get(cam.court_key);
+  if (st) st.relocations += 1;
+  pushEvent("camera_relocated", `${cam.court_key} ${current} → ${found} (${cam.mac})`);
+  log(`câmera[${cam.court_key}] reencontrada: ${current} → ${found}`);
+  return true;
+}
+
+/** RTSP rodando e sem MAC configurado: aprende do ARP (só funciona com a câmera na mesma rede local). */
+async function learnMacIfNeeded(cam) {
+  if (cam.mac || !cam.rtsp) return;
+  const now = Date.now();
+  if (cam.macCheckAt && now < cam.macCheckAt) return;
+  cam.macCheckAt = now + LEARN_MAC_RETRY_MS;
+  const host = rtspHost(cam.rtsp);
+  const hit = readArpTable().find((e) => e.ip === host);
+  if (!hit) return;
+  cam.mac = hit.mac;
+  camState[cam.court_key] = { ...(camState[cam.court_key] ?? {}), rtsp_base: cam.rtspBase, mac: hit.mac };
+  await saveCamState();
+  pushEvent("camera_mac_learned", `${cam.court_key} ${host} ${hit.mac}`);
+  log(`câmera[${cam.court_key}] MAC aprendido: ${hit.mac}`);
+}
+// ==== /CAM-LOCATE ====
 
 /** Resolve ffmpeg mesmo se o terminal não tiver PATH atualizado (WinGet). */
 function resolveFfmpegBin() {
@@ -214,20 +512,20 @@ const FFMPEG_MAJOR = Number(
   spawnSync(FFMPEG_BIN, ["-version"], { encoding: "utf8" }).stdout?.match(/ffmpeg version n?(\d+)/)?.[1] ?? 0,
 );
 
-function rotationArgs() {
-  if (!CAMERA_ROTATION) return { input: [], output: [] };
-  if (FFMPEG_MAJOR >= 6) return { input: ["-display_rotation", String(-CAMERA_ROTATION)], output: [] };
-  return { input: [], output: ["-metadata:s:v:0", `rotate=${CAMERA_ROTATION}`] };
+function rotationArgs(rotation = CAMERA_ROTATION) {
+  if (!rotation) return { input: [], output: [] };
+  if (FFMPEG_MAJOR >= 6) return { input: ["-display_rotation", String(-rotation)], output: [] };
+  return { input: [], output: ["-metadata:s:v:0", `rotate=${rotation}`] };
 }
 
 /** Args depois do -i no concat. story = re-encode 9:16 (Instagram / UI do app). */
-function clipOutputArgs() {
+function clipOutputArgs(rotation = CAMERA_ROTATION) {
   if (OUTPUT_FORMAT === "story") {
     // transpose se a câmera está fisicamente deitada; senão crop 9:16 no centro do landscape.
     // 540x960 no Pi 3: ~10s de encode vs ~30s em 720x1280 (timeout do LED do ESP = 30s).
     let vf = "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960";
-    if (CAMERA_ROTATION === 90) vf = "transpose=1,scale=540:960";
-    else if (CAMERA_ROTATION === 270) vf = "transpose=2,scale=540:960";
+    if (rotation === 90) vf = "transpose=1,scale=540:960";
+    else if (rotation === 270) vf = "transpose=2,scale=540:960";
     return [
       "-vf",
       vf,
@@ -246,8 +544,8 @@ function clipOutputArgs() {
       "+faststart",
     ];
   }
-  const rotation = rotationArgs();
-  return ["-c", "copy", ...rotation.output, "-movflags", "+faststart"];
+  const rot = rotationArgs(rotation);
+  return ["-c", "copy", ...rot.output, "-movflags", "+faststart"];
 }
 
 function spawnFfmpeg(args, opts = {}) {
@@ -302,21 +600,24 @@ async function saveEvents() {
 /* ----------------------------------------------------------------- buffer */
 
 async function ensureDirs() {
-  await clearBuffer();
+  await mkdir(BUFFER_ROOT, { recursive: true });
+  for (const cam of cameras) await clearBuffer(cam.court_key);
   await mkdir(OUTBOX_DIR, { recursive: true });
 }
 
-async function clearBuffer() {
+async function clearBuffer(courtKey) {
+  const cam = camByCourt(courtKey);
+  if (!cam) return;
   try {
-    await rm(BUFFER_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    await rm(cam.bufferDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   } catch (err) {
-    log("warn: limpeza buffer falhou:", err.message ?? err);
+    log("warn: limpeza buffer falhou:", cam.court_key, err.message ?? err);
   }
-  await mkdir(BUFFER_DIR, { recursive: true });
+  await mkdir(cam.bufferDir, { recursive: true });
 }
 
-function bufferArgs() {
-  const pattern = path.join(BUFFER_DIR, "seg_%03d.ts");
+function bufferArgs(cam) {
+  const pattern = path.join(cam.bufferDir, "seg_%03d.ts");
   const segmentTail = [
     "-an",
     "-f",
@@ -332,19 +633,18 @@ function bufferArgs() {
     pattern,
   ];
 
-  if (RTSP_URL) {
-    // H.264 copy; drop áudio pcm_alaw. -timeout (µs) faz o ffmpeg sair se a câmera sumir.
+  if (cam.rtsp) {
     return [
       "-hide_banner",
       "-loglevel",
       "error",
       "-y",
       "-rtsp_transport",
-      RTSP_TRANSPORT,
+      cam.transport,
       "-timeout",
       "5000000",
       "-i",
-      RTSP_URL,
+      cam.rtsp,
       "-map",
       "0:v:0",
       "-c:v",
@@ -378,48 +678,71 @@ function bufferArgs() {
   ];
 }
 
-/** Supervisor: ffmpeg que sai volta com backoff; buffer velho é descartado (clip com buraco não serve). */
-function startBuffer() {
+function startBuffer(courtKey) {
   if (stopping) return;
-  ffmpegStartedAt = Date.now();
-  ffmpegProc = spawnFfmpeg(bufferArgs());
-  const proc = ffmpegProc;
+  const cam = camByCourt(courtKey);
+  const state = buffers.get(cam.court_key);
+  if (!cam || !state) return;
+  state.startedAt = Date.now();
+  const proc = spawnFfmpeg(bufferArgs(cam));
+  state.proc = proc;
   proc.on("exit", (code, signal) => {
-    if (ffmpegProc === proc) ffmpegProc = null;
+    if (state.proc === proc) state.proc = null;
     if (stopping) return;
-    if (Date.now() - ffmpegStartedAt > 60_000) ffmpegBackoff = 0;
-    const delay = FFMPEG_BACKOFF_SEC[Math.min(ffmpegBackoff++, FFMPEG_BACKOFF_SEC.length - 1)];
-    ffmpegRestarts += 1;
-    ffmpegRestartTimes.push(Date.now());
-    pushEvent("ffmpeg_restart", `code=${code} signal=${signal}`);
-    log(`ffmpeg saiu (code=${code} signal=${signal}) — reinicia em ${delay}s`);
+    const lived = Date.now() - state.startedAt;
+    if (lived > 60_000) state.backoff = 0;
+    state.fastFails = lived < 30_000 ? state.fastFails + 1 : 1;
+    if (state.fastFails >= RELOCATE_AFTER_FAILS && cam.mac && cam.rtsp) {
+      void relocateCamera(cam).then((moved) => {
+        if (moved) {
+          state.fastFails = 0;
+          state.backoff = 0;
+        }
+      });
+    }
+    const delay = FFMPEG_BACKOFF_SEC[Math.min(state.backoff++, FFMPEG_BACKOFF_SEC.length - 1)];
+    state.restarts += 1;
+    state.restartTimes.push(Date.now());
+    pushEvent("ffmpeg_restart", `${cam.court_key} code=${code} signal=${signal}`);
+    log(`ffmpeg[${cam.court_key}] saiu (code=${code} signal=${signal}) — reinicia em ${delay}s`);
     setTimeout(() => {
-      void clearBuffer().then(startBuffer);
+      void clearBuffer(cam.court_key).then(() => startBuffer(cam.court_key));
     }, delay * 1000);
   });
 }
 
+function startAllBuffers() {
+  for (const cam of cameras) startBuffer(cam.court_key);
+}
+
 function startStallWatch() {
   setInterval(async () => {
-    if (!ffmpegProc || Date.now() - ffmpegStartedAt < (STALL_SEC + PRE_ROLL_SEC) * 1000) return;
-    const newest = (await listSegmentsNewestFirst().catch(() => []))[0];
-    if (newest && Date.now() - newest.mtimeMs < STALL_SEC * 1000) return;
-    log(`buffer parado há >${STALL_SEC}s — matando ffmpeg`);
-    ffmpegProc.kill("SIGKILL");
+    for (const cam of cameras) {
+      const state = buffers.get(cam.court_key);
+      if (state?.proc && !cam.mac && cam.rtsp && Date.now() - state.startedAt > LEARN_MAC_AFTER_MS) {
+        void learnMacIfNeeded(cam).catch(() => {});
+      }
+      if (!state?.proc || Date.now() - state.startedAt < (STALL_SEC + PRE_ROLL_SEC) * 1000) continue;
+      const newest = (await listSegmentsNewestFirst(cam.court_key).catch(() => []))[0];
+      if (newest && Date.now() - newest.mtimeMs < STALL_SEC * 1000) continue;
+      log(`buffer[${cam.court_key}] parado há >${STALL_SEC}s — matando ffmpeg`);
+      state.proc.kill("SIGKILL");
+    }
   }, SEGMENT_SEC * 1000);
 }
 
-async function listSegmentsNewestFirst() {
-  const names = await readdir(BUFFER_DIR);
+async function listSegmentsNewestFirst(courtKey) {
+  const cam = camByCourt(courtKey);
+  const names = await readdir(cam.bufferDir);
   const segs = [];
   for (const name of names) {
     if (!name.endsWith(".ts")) continue;
-    const full = path.join(BUFFER_DIR, name);
+    const full = path.join(cam.bufferDir, name);
     try {
       const st = await stat(full);
       segs.push({ name, full, mtimeMs: st.mtimeMs, size: st.size });
     } catch {
-      // segmento sobrescrito no meio da listagem
+      /* segmento sobrescrito */
     }
   }
   segs.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -436,9 +759,10 @@ function runFfmpeg(args, label) {
   });
 }
 
-async function buildClip(outPath) {
+async function buildClip(outPath, courtKey) {
+  const cam = camByCourt(courtKey);
   const wantSec = PRE_ROLL_SEC + POST_ROLL_SEC;
-  const segments = await listSegmentsNewestFirst();
+  const segments = await listSegmentsNewestFirst(cam.court_key);
 
   // O muxer só corta em keyframe: com GOP da câmera > SEGMENT_SEC cada arquivo dura mais que
   // SEGMENT_SEC. A duração real de cada um é o intervalo entre o mtime dele e o do anterior.
@@ -450,7 +774,7 @@ async function buildClip(outPath) {
     covered += older ? (segments[i].mtimeMs - older.mtimeMs) / 1000 : SEGMENT_SEC;
   }
   if (picked.length < 3 || covered < wantSec / 2) {
-    throw new Error(`buffer ainda frio: ${covered.toFixed(0)}s de ${wantSec}s`);
+    throw new Error(`buffer ainda frio (${cam.court_key}): ${covered.toFixed(0)}s de ${wantSec}s`);
   }
 
   const window = picked.reverse();
@@ -458,7 +782,7 @@ async function buildClip(outPath) {
   const listBody = window.map((s) => `file '${s.full.replace(/\\/g, "/")}'`).join("\n");
   await writeFile(listPath, listBody, "utf8");
 
-  const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs().input;
+  const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs(cam.rotation).input;
   try {
     await runFfmpeg(
       [
@@ -473,7 +797,7 @@ async function buildClip(outPath) {
         ...rotationIn,
         "-i",
         listPath,
-        ...clipOutputArgs(),
+        ...clipOutputArgs(cam.rotation),
         outPath,
       ],
       "concat",
@@ -643,29 +967,33 @@ function startUploadLoop() {
 
 /* ----------------------------------------------------------------- replay */
 
-async function handleReplay(source = "api") {
+async function handleReplay(source = "api", courtHint = null) {
   if (busy || Date.now() < cooldownUntil) {
     log(`replay ignorado (${busy ? "busy" : "cooldown"})`);
     return { ok: false, error: "busy" };
   }
+  const courtKey = resolveCourtKey(courtHint);
+  const cam = camByCourt(courtKey);
+  if (!cam) return { ok: false, error: "no_camera" };
+
   busy = true;
   const t0 = Date.now();
   const clipId = randomUUID();
-  pushEvent("press", source);
+  pushEvent("press", `${source}:${cam.court_key}`);
   try {
-    log(`replay trigger (${source}) — post-roll ${POST_ROLL_SEC}s`);
+    log(`replay trigger (${source}) court=${cam.court_key} — post-roll ${POST_ROLL_SEC}s`);
     await new Promise((r) => setTimeout(r, POST_ROLL_SEC * 1000));
     const recordedAt = new Date().toISOString();
     const mp4 = entryPath(clipId, "mp4");
-    await buildClip(mp4);
+    await buildClip(mp4, cam.court_key);
     await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
       log("thumbnail falhou (clip segue sem):", err.message ?? err);
     });
-    const meta = { clip_id: clipId, court_key: COURT_KEY, recorded_at: recordedAt };
+    const meta = { clip_id: clipId, court_key: cam.court_key, recorded_at: recordedAt };
     await writeFile(`${entryPath(clipId, "json")}.tmp`, JSON.stringify(meta));
     await rename(`${entryPath(clipId, "json")}.tmp`, entryPath(clipId, "json"));
     await enforceOutboxLimit();
-    log(`clip gerado em ${Date.now() - t0}ms`);
+    log(`clip gerado em ${Date.now() - t0}ms (${cam.court_key})`);
   } catch (err) {
     log("replay failed:", err.message ?? err);
     await removeEntry(clipId);
@@ -676,19 +1004,19 @@ async function handleReplay(source = "api") {
     cooldownUntil = Date.now() + COOLDOWN_SEC * 1000;
   }
 
-  // Gravado = sucesso pro jogador; sem internet ele aparece na galeria quando a fila esvaziar.
-  return { ok: true, clip_id: clipId };
+  return { ok: true, clip_id: clipId, court_key: cam.court_key };
 }
 
 /** UI/teclado: espera a fila pra poder mostrar o link do clip. */
-async function replayAndUpload(source) {
-  const result = await handleReplay(source);
+async function replayAndUpload(source, courtHint = null) {
+  const result = await handleReplay(source, courtHint);
   if (!result.ok) return result;
   await flushOutbox();
+  const court = result.court_key ?? defaultCourtKey();
   return {
     ...result,
     queued: existsSync(entryPath(result.clip_id, "json")),
-    gallery: `${API_BASE}/quadra/${COURT_KEY}`,
+    gallery: `${API_BASE}/quadra/${court}`,
     play: `${API_BASE}/replay/${result.clip_id}`,
   };
 }
@@ -729,10 +1057,9 @@ print(f"modem={hex(get())}", flush=True)
 
 /**
  * ESP32 via USB (Linux). Protocolo por linha:
- *   ESP32 → Pi: BTN (apertou), HB (vivo, a cada 10s)
- *   Pi → ESP32: ACK (resposta ao HB), REC (gravando), OK, ERR, BUSY
- *   Debug: POST /local/serial-t manda "T" (mesmo efeito do botão no firmware)
- * Sem dependência npm: stty configura a porta e o device é lido como arquivo.
+ *   ESP32 → Pi: BTN | BTN <rf> | RF <rf> (learn) | HB
+ *   Pi → ESP32: ACK, REC, OK, ERR, BUSY
+ *   Debug: POST /local/serial-t manda "T"
  */
 function startSerial() {
   if (!BUTTON_SERIAL) return;
@@ -757,11 +1084,22 @@ function startSerial() {
   serialSend = send;
 
   let lastWhy = "";
+  let wasConnected = false;
+  let lastSerialEvAt = 0;
+  const pushSerial = (type, detail) => {
+    if (Date.now() - lastSerialEvAt < 15_000) return;
+    lastSerialEvAt = Date.now();
+    pushEvent(type, detail);
+  };
   const retry = (why) => {
     if (stopping || retryTimer) return;
     // Sem ESP32 plugado isso roda a cada 3s; repetir a mesma linha só enche o journal.
     if (why && why !== lastWhy) log(`botão: ${why} — tentando de novo a cada 3s`);
     lastWhy = why ?? "";
+    if (wasConnected) {
+      wasConnected = false;
+      pushSerial("serial_down", why || BUTTON_SERIAL);
+    }
     reader?.destroy();
     reader = null;
     if (portFd >= 0) {
@@ -798,7 +1136,9 @@ function startSerial() {
     let buf = "";
     let loggedFirst = false;
     lastWhy = "";
+    wasConnected = true;
     log("botão conectado em", BUTTON_SERIAL);
+    pushSerial("serial_up", BUTTON_SERIAL);
 
     reader.on("data", (chunk) => {
       if (!loggedFirst) {
@@ -813,15 +1153,45 @@ function startSerial() {
         if (line === "HB") {
           lastButtonHb = Date.now();
           send("ACK");
+          continue;
         }
-        if (line === "BTN") {
+        if (line.startsWith("RF ") || line === "BTN" || line.startsWith("BTN ")) {
           lastButtonHb = Date.now();
+          const fromRf = line.startsWith("RF ");
+          const rf = fromRf
+            ? line.slice(3).trim()
+            : line.startsWith("BTN ")
+              ? line.slice(4).trim()
+              : "";
+          if (rf) noteRf(rf, { learn: fromRf });
+
+          // RF <code> = learn (+ disparo se mapeado). BTN / BTN <code> = disparo.
+          let courtHint = null;
+          if (rf && buttonMap.has(rf)) courtHint = buttonMap.get(rf);
+          else if (rf && buttonMap.size) {
+            if (!fromRf) {
+              log(`RF ${rf} sem mapa — ignorado`);
+              pushRfIgnore(rf);
+              send("ERR");
+            } else {
+              log(`RF ${rf} (learn, sem mapa)`);
+            }
+            continue;
+          } else if (!rf && cameras.length > 1 && buttonMap.size) {
+            log("BTN sem código com multi-cam — use controle RF mapeado");
+            pushRfIgnore("");
+            send("ERR");
+            continue;
+          } else if (fromRf && !rf) {
+            continue;
+          }
+
           if (busy || Date.now() < cooldownUntil) {
             send("BUSY");
             continue;
           }
           send("REC");
-          void handleReplay("button").then((r) => {
+          void handleReplay(rf ? `button:${rf}` : "button", courtHint).then((r) => {
             send(r.ok ? "OK" : r.error === "busy" ? "BUSY" : "ERR");
             if (r.ok) void flushOutbox();
           });
@@ -854,25 +1224,37 @@ function readPiHealth() {
 }
 
 async function sendHeartbeat() {
-  let segments = 0;
-  try {
-    segments = (await readdir(BUFFER_DIR)).filter((n) => n.endsWith(".ts")).length;
-  } catch {
-    /* buffer ainda não existe */
-  }
   const hourAgo = Date.now() - 3600_000;
-  ffmpegRestartTimes = ffmpegRestartTimes.filter((t) => t > hourAgo);
+  let segments = 0;
+  let bufferAlive = false;
+  let ffmpegRestarts = 0;
+  let ffmpegRestarts1h = 0;
+  for (const cam of cameras) {
+    const state = buffers.get(cam.court_key);
+    if (state) {
+      state.restartTimes = state.restartTimes.filter((t) => t > hourAgo);
+      ffmpegRestarts += state.restarts;
+      ffmpegRestarts1h += state.restartTimes.length;
+      if (state.proc && state.proc.exitCode === null) bufferAlive = true;
+    }
+    try {
+      segments += (await readdir(cam.bufferDir)).filter((n) => n.endsWith(".ts")).length;
+    } catch {
+      /* buffer frio */
+    }
+  }
   const events = pendingEvents.slice(0, 50);
   const payload = {
     agent_version: AGENT_VERSION,
-    court_key: COURT_KEY,
+    court_key: defaultCourtKey(),
+    courts: cameras.map((c) => c.court_key),
     uptime_s: Math.round(process.uptime()),
-    buffer_alive: Boolean(ffmpegProc && ffmpegProc.exitCode === null),
+    buffer_alive: bufferAlive,
     segments,
     busy,
     queue_len: (await listOutbox()).length,
     ffmpeg_restarts: ffmpegRestarts,
-    ffmpeg_restarts_1h: ffmpegRestartTimes.length,
+    ffmpeg_restarts_1h: ffmpegRestarts1h,
     ...(BUTTON_SERIAL ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS } : {}),
     load1: loadavg()[0],
     mem_free_mb: Math.round(freemem() / 1048576),
@@ -908,7 +1290,11 @@ function startHeartbeat() {
 /* ---------------------------------------------------------------- UI local */
 
 function localRecordPage() {
-  const gallery = `${API_BASE}/quadra/${COURT_KEY}`;
+  const court = defaultCourtKey();
+  const gallery = `${API_BASE}/quadra/${court}`;
+  const opts = cameras
+    .map((c) => `<option value="${c.court_key}">${c.court_key}</option>`)
+    .join("");
   return `<!doctype html>
 <html lang="pt-BR">
 <head>
@@ -919,11 +1305,8 @@ function localRecordPage() {
     :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
     body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 1.5rem; }
     main { width: min(24rem, 100%); text-align: center; }
-    button {
-      width: 100%; font: inherit; font-size: 1.35rem; font-weight: 700;
-      padding: 1.1rem 1.25rem; border: 0; border-radius: .75rem;
-      background: #0a7; color: #fff; cursor: pointer;
-    }
+    select, button { width: 100%; font: inherit; margin-top: .5rem; padding: .9rem; border-radius: .75rem; }
+    button { font-size: 1.35rem; font-weight: 700; border: 0; background: #0a7; color: #fff; cursor: pointer; }
     button:disabled { opacity: .55; cursor: not-allowed; }
     #status { margin-top: 1rem; min-height: 1.5em; opacity: .85; }
     #status[data-state="error"] { color: #c33; }
@@ -936,21 +1319,24 @@ function localRecordPage() {
   <main>
     <h1>Gravar replay</h1>
     <p>Só neste PC · edge local</p>
+    <select id="court">${opts}</select>
     <button type="button" id="btn">Gravar agora</button>
     <p id="status" role="status"></p>
-    <p class="meta">quadra <code>${COURT_KEY}</code><br />
+    <p class="meta">padrão <code>${court}</code><br />
       <a href="${gallery}" target="_blank" rel="noopener">abrir galeria</a>
     </p>
   </main>
   <script>
     const btn = document.getElementById('btn');
+    const courtEl = document.getElementById('court');
     const statusEl = document.getElementById('status');
     btn.addEventListener('click', async () => {
       btn.disabled = true;
       statusEl.dataset.state = '';
       statusEl.textContent = 'Gravando…';
       try {
-        const res = await fetch('/local/replay', { method: 'POST' });
+        const q = courtEl.value ? ('?court=' + encodeURIComponent(courtEl.value)) : '';
+        const res = await fetch('/local/replay' + q, { method: 'POST' });
         const data = await res.json();
         if (!res.ok || !data.ok) throw new Error(data.error || 'falhou');
         statusEl.dataset.state = 'ok';
@@ -981,23 +1367,56 @@ function startHttp() {
       return;
     }
     if (req.method === "GET" && url.pathname === "/health") {
+      const cams = cameras.map((c) => {
+        const state = buffers.get(c.court_key);
+        return {
+          court_key: c.court_key,
+          has_rtsp: Boolean(c.rtsp),
+          ip: c.rtsp ? rtspHost(c.rtsp) : null,
+          mac: c.mac || null,
+          relocations: state?.relocations ?? 0,
+          buffer_alive: Boolean(state?.proc && state.proc.exitCode === null),
+        };
+      });
       res.writeHead(200, { "content-type": "application/json" });
       res.end(
         JSON.stringify({
           ok: true,
           busy,
-          court: COURT_KEY,
+          court: defaultCourtKey(),
+          cameras: cams,
+          buttons: [...buttonMap.entries()].map(([rf, court_key]) => ({ rf, court_key })),
           api: API_BASE,
-          buffer_alive: Boolean(ffmpegProc),
+          buffer_alive: cams.some((c) => c.buffer_alive),
           queue_len: (await listOutbox()).length,
           pending_events: pendingEvents.length,
+          button_alive: BUTTON_SERIAL
+            ? Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS
+            : undefined,
           local_ui: true,
+          agent_version: AGENT_VERSION,
         }),
       );
       return;
     }
+    if (req.method === "GET" && url.pathname === "/local/rf/recent") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, recent: recentRf }));
+      return;
+    }
     if (req.method === "POST" && url.pathname === "/local/replay") {
-      const result = await replayAndUpload("http");
+      let courtHint = url.searchParams.get("court");
+      if (req.headers["content-type"]?.includes("application/json")) {
+        try {
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          const body = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+          if (body.court_key) courtHint = body.court_key;
+        } catch {
+          /* body opcional */
+        }
+      }
+      const result = await replayAndUpload("http", courtHint);
       res.writeHead(result.ok ? 200 : result.error === "busy" ? 429 : 500, {
         "content-type": "application/json",
       });
@@ -1061,17 +1480,18 @@ function startKeyboard() {
 function shutdown() {
   log("shutdown");
   stopping = true;
-  if (ffmpegProc && !ffmpegProc.killed) ffmpegProc.kill("SIGTERM");
+  for (const state of buffers.values()) {
+    if (state.proc && !state.proc.killed) state.proc.kill("SIGTERM");
+  }
   process.exit(0);
 }
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
-// Estado desconhecido: melhor morrer e o systemd subir limpo do que ficar meio vivo.
 process.on("uncaughtException", (err) => {
   log("erro fatal:", err.stack ?? err);
   stopping = true;
-  ffmpegProc?.kill("SIGKILL");
+  for (const state of buffers.values()) state.proc?.kill("SIGKILL");
   process.exit(1);
 });
 process.on("unhandledRejection", (err) => {
@@ -1083,12 +1503,19 @@ if (!EDGE_TOKEN) {
   process.exit(1);
 }
 
+loadCamerasConfig();
 await ensureDirs();
 await loadEvents();
 pushEvent("boot", AGENT_VERSION);
-log(`buffer: ${BUFFER_DIR} · outbox: ${OUTBOX_DIR}`);
-log(RTSP_URL ? `fonte: RTSP/${RTSP_TRANSPORT} ${redactUrl(RTSP_URL)}` : "fonte: testsrc (sem RTSP_URL)");
-startBuffer();
+log(`buffers: ${BUFFER_ROOT} · outbox: ${OUTBOX_DIR} · ${cameras.length} câmera(s)`);
+for (const cam of cameras) {
+  log(
+    `  ${cam.court_key}:`,
+    cam.rtsp ? `RTSP/${cam.transport} ${redactUrl(cam.rtsp)}` : "testsrc",
+  );
+}
+if (buttonMap.size) log(`RF map: ${buttonMap.size} botão(ões)`);
+startAllBuffers();
 startStallWatch();
 startHttp();
 startKeyboard();

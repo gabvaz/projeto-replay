@@ -17,6 +17,7 @@ import {
   clipsForDay,
   courtsStmt,
   deleteClip,
+  deleteVenue,
   DEVICE_STATS_SQL,
   devicesStmt,
   ensureInvoices,
@@ -298,6 +299,27 @@ admin.patch("/venues/:id", async (c) => {
     .run();
   if (!result.meta.changes) return c.json({ error: "venue_not_found" }, 404);
   return c.json({ ok: true });
+});
+
+/** Apaga arena e dependências. Body: { confirm_name } deve bater com o nome atual. */
+admin.delete("/venues/:id", async (c) => {
+  const venueId = c.req.param("id");
+  const body = await readBody<{ confirm_name?: string }>(c);
+  const venue = await c.env.DB.prepare("SELECT id, name FROM venues WHERE id = ?")
+    .bind(venueId)
+    .first<{ id: string; name: string }>();
+  if (!venue) return c.json({ error: "venue_not_found" }, 404);
+
+  const confirm = typeof body.confirm_name === "string" ? body.confirm_name.trim() : "";
+  if (!confirm || confirm.toLowerCase() !== venue.name.toLowerCase()) {
+    return c.json({ error: "confirm_name_mismatch" }, 400);
+  }
+
+  const result = await deleteVenue(c.env, venueId);
+  if (!result.ok) return c.json({ error: result.error }, 404);
+  // audit depois: a linha da arena já sumiu; registra sem venue_id.
+  await audit(c.env.DB, "admin", "venue.delete", `${venue.name} (${venueId}) clips=${result.clips_deleted}`, null).run();
+  return c.json({ ok: true, id: venueId, name: venue.name, clips_deleted: result.clips_deleted });
 });
 
 admin.get("/venues/:id", async (c) => {

@@ -34,7 +34,18 @@ type EventType = "view" | "download" | "share";
 const MAX_THUMB_BYTES = 1_000_000;
 const HEARTBEAT_HISTORY_MIN = 15;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const DEVICE_EVENT_TYPES = new Set(["press", "clip_ok", "clip_fail", "ffmpeg_restart", "boot", "queue_drop"]);
+const DEVICE_EVENT_TYPES = new Set([
+  "press",
+  "clip_ok",
+  "clip_fail",
+  "ffmpeg_restart",
+  "boot",
+  "queue_drop",
+  "serial_up",
+  "serial_down",
+  "rf_ignore",
+  "rf_learn",
+]);
 const MAX_EVENTS_PER_HEARTBEAT = 50;
 
 const app = new Hono<Env>();
