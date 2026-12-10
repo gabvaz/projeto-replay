@@ -25,7 +25,20 @@ Duas topologias de rede (wizard, passo 7):
 | Pi tools | `setup/pi-tools/` | Scripts Python que o wizard roda na Pi: descoberta (`loop_discover.py`), ONVIF (`loop_onvif.py`), Wi‑Fi/cabo (`loop_wifi.py`) |
 | Install Pi | `edge/pi/install.sh` | Pacotes, node, systemd, udev, Tailscale |
 
-**Produção:** `https://loopreplay.com.br` · painel `/painel`.
+**Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
+
+URLs públicas:
+
+| URL | Página |
+|-----|--------|
+| `/arenas` | Todas as arenas (com quadra e fora de `churned`) |
+| `/arenas/:arena` | Arena: quadras (câmeras) + últimos replays |
+| `/quadras` | Todas as quadras, agrupadas por arena |
+| `/arenas/:arena/:quadra` | Replays da quadra (por dia) · `/qr` = cartaz |
+| `/replay/:id` | Um replay |
+
+`:arena` = `venues.public_key` (gerado do nome ao criar; migration 0011 preencheu os vazios) · `:quadra` = `courts.public_key`.
+Atalhos/antigos redirecionam (301): `/quadra/:key[/qr]`, `/q/:key`, `/c/:key`, `/galeria/:key[?court=]`, `/g/:key`. QR impresso antigo continua funcionando.
 
 ## Desenvolvimento
 

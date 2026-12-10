@@ -72,7 +72,7 @@ arena.get("/me", async (c) => {
   const [venue, contract, overdue] = await db.batch([
     db
       .prepare(
-        `SELECT id, name, city, public_name, brand_color, logo_key, status, created_at
+        `SELECT id, name, city, public_name, brand_color, logo_key, status, created_at, public_key
          FROM venues WHERE id = ?`,
       )
       .bind(venueId),

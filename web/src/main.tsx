@@ -6,10 +6,13 @@ import { lazy, StrictMode, Suspense } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider, useLocation, useParams } from "react-router";
 import { NotFoundError } from "./api";
+import { ArenaPage } from "./pages/ArenaPage";
+import { ArenasPage } from "./pages/ArenasPage";
 import { ClipPage } from "./pages/ClipPage";
 import { CourtPage } from "./pages/CourtPage";
+import { CourtRedirect } from "./pages/CourtRedirect";
+import { CourtsListPage } from "./pages/CourtsListPage";
 import { HomePage } from "./pages/HomePage";
-import { VenuePage } from "./pages/VenuePage";
 import { paths } from "./routes";
 import "./index.css";
 
@@ -26,16 +29,15 @@ const queryClient = new QueryClient({
   },
 });
 
-/** Compat: QR/impressos antigos `/q` `/g` `/v`. */
-function LegacyCourt({ qr = false }: { qr?: boolean }) {
-  const { key = "" } = useParams();
-  const { search } = useLocation();
-  return <Navigate to={(qr ? paths.courtQr(key) : paths.court(key)) + search} replace />;
-}
+/** Compat: `/galeria/:key?court=x` e `/g/:key` → /arenas/:key[/x] (o servidor também redireciona). */
 function LegacyGallery() {
   const { key = "" } = useParams();
   const { search } = useLocation();
-  return <Navigate to={paths.gallery(key) + search} replace />;
+  const params = new URLSearchParams(search);
+  const court = params.get("court");
+  params.delete("court");
+  const rest = params.toString() ? `?${params}` : "";
+  return <Navigate to={(court ? paths.court(key, court) : paths.arena(key)) + rest} replace />;
 }
 function LegacyReplay() {
   const { id = "" } = useParams();
@@ -45,19 +47,25 @@ function LegacyReplay() {
 
 const router = createBrowserRouter([
   { path: "/", element: <HomePage /> },
-  { path: "/quadra/:key", element: <CourtPage /> },
+  { path: "/arenas", element: <ArenasPage /> },
+  { path: "/arenas/:arena", element: <ArenaPage /> },
+  { path: "/arenas/:arena/:court", element: <CourtPage /> },
   {
-    path: "/quadra/:key/qr",
+    path: "/arenas/:arena/:court/qr",
     element: (
       <Suspense fallback={null}>
         <QrPage />
       </Suspense>
     ),
   },
-  { path: "/galeria/:key", element: <VenuePage /> },
+  { path: "/quadras", element: <CourtsListPage /> },
   { path: "/replay/:id", element: <ClipPage /> },
-  { path: "/q/:key", element: <LegacyCourt /> },
-  { path: "/q/:key/qr", element: <LegacyCourt qr /> },
+  // Atalhos e URLs antigas (QR impresso, links compartilhados)
+  { path: "/quadra/:key", element: <CourtRedirect /> },
+  { path: "/quadra/:key/qr", element: <CourtRedirect qr /> },
+  { path: "/q/:key", element: <CourtRedirect /> },
+  { path: "/q/:key/qr", element: <CourtRedirect qr /> },
+  { path: "/galeria/:key", element: <LegacyGallery /> },
   { path: "/g/:key", element: <LegacyGallery /> },
   { path: "/v/:id", element: <LegacyReplay /> },
   {

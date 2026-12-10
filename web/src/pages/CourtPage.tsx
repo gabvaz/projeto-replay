@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router";
+import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { fetchClips, fetchCourt, NotFoundError, type ClipSummary } from "../api";
 import { AppHeader } from "../components/AppHeader";
 import { CourtHero } from "../components/CourtHero";
@@ -51,9 +51,11 @@ function useNewClipToast(clips: ClipSummary[] | undefined, date: string | undefi
   return [message, () => setMessage(null)] as const;
 }
 
+/** /arenas/:arena/:court — replays de uma quadra. */
 export function CourtPage() {
-  const { key = "" } = useParams();
+  const { arena = "", court: key = "" } = useParams();
   const [params, setParams] = useSearchParams();
+  const { search } = useLocation();
 
   const court = useQuery({ queryKey: ["court", key], queryFn: () => fetchCourt(key) });
   const today = court.data?.today;
@@ -68,6 +70,12 @@ export function CourtPage() {
   });
 
   const [toast, dismissToast] = useNewClipToast(clips.data?.clips, date);
+
+  // Quadra existe mas a arena do endereço está errada → URL certa.
+  const venueKey = court.data?.venue_key;
+  if (venueKey && venueKey !== arena) {
+    return <Navigate to={paths.court(venueKey, key) + search} replace />;
+  }
 
   if (court.error instanceof NotFoundError) {
     return (
@@ -97,7 +105,7 @@ export function CourtPage() {
 
   return (
     <BrandScope color={court.data?.brand?.color}>
-      <AppHeader />
+      <AppHeader backTo={venueKey ? paths.arena(venueKey) : undefined} backLabel={court.data?.venue_name} />
       <Toast
         message={toast}
         onClick={() => {
@@ -108,7 +116,7 @@ export function CourtPage() {
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pb-10">
         <CourtHero
           venueName={court.data?.venue_name}
-          venueHref={court.data?.venue_key ? paths.gallery(court.data.venue_key) : null}
+          venueHref={venueKey ? paths.arena(venueKey) : null}
           courtName={court.data?.name}
           brand={court.data?.brand}
           isToday={isToday}

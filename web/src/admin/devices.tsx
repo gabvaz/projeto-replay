@@ -36,6 +36,8 @@ const EVENT_LABEL: Record<DeviceEventType, string> = {
   serial_down: "ESP desconectou",
   rf_ignore: "RF ignorado (sem mapa)",
   rf_learn: "RF novo (learn)",
+  camera_relocated: "Câmera reencontrada (IP mudou)",
+  camera_mac_learned: "MAC da câmera aprendido",
 };
 
 const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
@@ -47,6 +49,8 @@ const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
   serial_down: "text-amber-300",
   rf_ignore: "text-amber-300",
   rf_learn: "text-sky-300",
+  camera_relocated: "text-amber-300",
+  camera_mac_learned: "text-sky-300",
 };
 
 const EVENT_FILTERS: { id: "all" | DeviceEventType; label: string }[] = [

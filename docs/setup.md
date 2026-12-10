@@ -150,7 +150,7 @@ sudo systemctl restart replay-agent
 - [ ] `health`: `agent_version`, `button_alive`, cams `has_rtsp` + `buffer_alive`
 - [ ] Rede de reserva (hotspot) salva e testada (passo 4)
 - [ ] Replay teste por COURT_KEY (passo 10)
-- [ ] Aperto real → clip em `/quadra/<court_key>`
+- [ ] Aperto real → clip em `/arenas/<arena>/<quadra>`
 - [ ] Modo A: eth0 sobe com `192.168.10.1` após reboot (`nmcli con cams` autoconnect) · Modo B: `loop-eth` (DHCP) ou só Wi‑Fi
 - [ ] `/health`: cada câmera com `mac` preenchido (reencontro por MAC)
 - [ ] Tailscale (se usado): `tailscale status`

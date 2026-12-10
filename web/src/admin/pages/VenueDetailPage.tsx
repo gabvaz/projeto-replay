@@ -78,7 +78,7 @@ export function VenueDetailPage() {
           <span className="flex gap-2">
             {v.public_key && (
               <a
-                href={`/galeria/${v.public_key}`}
+                href={`/arenas/${v.public_key}`}
                 target="_blank"
                 rel="noreferrer"
                 className={buttonCls("subtle")}
@@ -110,7 +110,7 @@ export function VenueDetailPage() {
       />
 
       {tab === "resumo" && <SummaryTab d={d} />}
-      {tab === "quadras" && <CourtsTab venueId={id} courts={d.courts} />}
+      {tab === "quadras" && <CourtsTab venueId={id} venueKey={v.public_key} courts={d.courts} />}
       {tab === "dispositivos" && <DevicesTab venueId={id} d={d} />}
       {tab === "equipamentos" && <EquipmentTab venueId={id} d={d} />}
       {tab === "financeiro" && <FinanceTab venueId={id} d={d} />}
@@ -463,7 +463,8 @@ function CourtModal({ venueId, court, onClose }: { venueId: string; court?: Cour
   );
 }
 
-function CourtsTab({ venueId, courts }: { venueId: string; courts: CourtRow[] }) {
+function CourtsTab({ venueId, venueKey, courts }: { venueId: string; venueKey?: string | null; courts: CourtRow[] }) {
+  const courtPath = (key: string) => (venueKey ? `/arenas/${venueKey}/${key}` : `/quadra/${key}`);
   const [modal, setModal] = useState<CourtRow | "new" | null>(null);
   return (
     <Card
@@ -481,17 +482,17 @@ function CourtsTab({ venueId, courts }: { venueId: string; courts: CourtRow[] })
             <li key={co.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="font-semibold">{co.name}</p>
-                <p className="font-mono text-xs text-zinc-500">/quadra/{co.public_key}</p>
+                <p className="font-mono text-xs text-zinc-500">{courtPath(co.public_key)}</p>
               </div>
               <p className="text-xs text-zinc-400 tabular-nums">
                 {num(co.clips_7d)} clips 7d · {num(co.clips_live)} no ar
               </p>
               <span className="flex gap-1">
-                <a href={`/quadra/${co.public_key}/qr`} target="_blank" rel="noreferrer" className={buttonCls("subtle", "sm")}>
+                <a href={`${courtPath(co.public_key)}/qr`} target="_blank" rel="noreferrer" className={buttonCls("subtle", "sm")}>
                   <QrCode className="size-3.5" /> Cartaz
                 </a>
                 <a
-                  href={`/quadra/${co.public_key}`}
+                  href={courtPath(co.public_key)}
                   target="_blank"
                   rel="noreferrer"
                   aria-label="Abrir galeria"

@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router";
 import { fetchCourt } from "../api";
+import { paths } from "../routes";
 import { Logo, RecDot } from "../components/Logo";
 import { brandStyle } from "../shared/brand";
 
@@ -15,10 +16,10 @@ const STEPS = [
 
 /** Pôster A4 pra imprimir e colar ao lado da botoeira (Ctrl+P → Salvar como PDF). */
 export function QrPage() {
-  const { key = "" } = useParams();
+  const { arena = "", court: key = "" } = useParams();
   const court = useQuery({ queryKey: ["court", key], queryFn: () => fetchCourt(key) });
   const [svg, setSvg] = useState("");
-  const url = `${location.origin}/quadra/${key}`;
+  const url = `${location.origin}${paths.court(court.data?.venue_key || arena, key)}`;
 
   useEffect(() => {
     void QRCode.toString(url, {

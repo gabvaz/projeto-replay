@@ -46,7 +46,7 @@ async function parse<T>(res: Response): Promise<T> {
 export const get = <T>(path: string) => portalFetch<T>(path);
 
 export type Me = {
-  venue: { id: string; name: string; city: string | null; public_name: string | null; brand_color: string | null };
+  venue: { id: string; name: string; city: string | null; public_name: string | null; brand_color: string | null; public_key?: string | null };
   email: string;
   brand: Brand;
   brand_colors: string[];

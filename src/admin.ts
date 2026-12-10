@@ -41,6 +41,8 @@ export { ensureInvoices, payloadIssues } from "./queries";
 export const admin = new Hono<Env>();
 
 const VENUE_STATUS = ["onboarding", "active", "paused", "churned"] as const;
+/** Slug público de arena/quadra (URLs /arenas/:arena/:quadra). */
+const PUBLIC_KEY_RE = /^[a-z0-9-]{3,32}$/;
 const EQUIPMENT_KINDS = ["camera", "pi", "switch", "esp32", "button", "adapter", "other"] as const;
 const EQUIPMENT_STATUS = ["stock", "installed", "maintenance", "lost", "retired"] as const;
 
@@ -239,6 +241,7 @@ admin.get("/venues", async (c) => {
 
 type VenueBody = {
   name: string;
+  public_key: string;
   city: string;
   contact_name: string;
   contact_phone: string;
@@ -247,14 +250,41 @@ type VenueBody = {
   notes: string;
 };
 
+/** "Arena São João!" → "arena-sao-joao" (URL /arenas/:arena). */
+function slugify(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 28);
+}
+
+/** Slug livre pra arena: nome → nome-2 → nome-3… */
+async function uniqueVenueKey(db: D1Database, name: string, exceptId?: string): Promise<string> {
+  let base = slugify(name);
+  if (base.length < 3) base = `arena-${base || randomHex(2)}`.slice(0, 28);
+  for (let n = 1; n < 50; n++) {
+    const key = n === 1 ? base : `${base}-${n}`;
+    const hit = await db
+      .prepare("SELECT 1 FROM venues WHERE public_key = ? AND id != ?")
+      .bind(key, exceptId ?? "")
+      .first();
+    if (!hit) return key;
+  }
+  return `${base}-${randomHex(2)}`;
+}
+
 admin.post("/venues", async (c) => {
   const body = await readBody<VenueBody>(c);
   const name = text(body.name, 80);
   if (!name) return c.json({ error: "name_required" }, 400);
   const id = `v_${randomHex(6)}`;
+  const publicKey = await uniqueVenueKey(c.env.DB, name);
   await c.env.DB.prepare(
-    `INSERT INTO venues (id, name, city, contact_name, contact_phone, contact_email, status, notes)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO venues (id, name, city, contact_name, contact_phone, contact_email, status, notes, public_key)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   )
     .bind(
       id,
@@ -265,9 +295,10 @@ admin.post("/venues", async (c) => {
       text(body.contact_email, 120),
       oneOf(VENUE_STATUS, body.status) ?? "onboarding",
       text(body.notes, 2000),
+      publicKey,
     )
     .run();
-  return c.json({ id }, 201);
+  return c.json({ id, public_key: publicKey }, 201);
 });
 
 admin.patch("/venues/:id", async (c) => {
@@ -288,6 +319,16 @@ admin.patch("/venues/:id", async (c) => {
     const status = oneOf(VENUE_STATUS, body.status);
     if (!status) return c.json({ error: "invalid_status" }, 400);
     set("status", status);
+  }
+  if ("public_key" in body) {
+    if (typeof body.public_key !== "string" || !PUBLIC_KEY_RE.test(body.public_key)) {
+      return c.json({ error: "invalid_public_key" }, 400);
+    }
+    const hit = await c.env.DB.prepare("SELECT 1 FROM venues WHERE public_key = ? AND id != ?")
+      .bind(body.public_key, c.req.param("id"))
+      .first();
+    if (hit) return c.json({ error: "public_key_taken" }, 409);
+    set("public_key", body.public_key);
   }
   for (const [col, max] of [["city", 80], ["contact_name", 80], ["contact_phone", 40], ["contact_email", 120], ["notes", 2000]] as const) {
     if (col in body) set(col, text(body[col], max));
@@ -461,7 +502,6 @@ async function uniquePublicKey(db: D1Database, base: string): Promise<string> {
   return `${base}${randomHex(4)}`;
 }
 
-const PUBLIC_KEY_RE = /^[a-z0-9-]{3,32}$/;
 
 admin.post("/venues/:id/courts", async (c) => {
   const body = await readBody<{ name: string; public_key: string }>(c);

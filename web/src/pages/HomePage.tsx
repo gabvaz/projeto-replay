@@ -1,6 +1,6 @@
 import { ArrowRight, Check, Play } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { useNavigate } from "react-router";
+import { Link, useNavigate } from "react-router";
 import { AppHeader } from "../components/AppHeader";
 import { HowItWorks } from "../components/HowItWorks";
 import { Logo, RecDot } from "../components/Logo";
@@ -69,7 +69,7 @@ function CourtCodeForm() {
   function submit(e: FormEvent) {
     e.preventDefault();
     const key = code.trim().toLowerCase().replace(/\s+/g, "");
-    if (key) navigate(paths.court(key), { viewTransition: true });
+    if (key) navigate(paths.courtShort(key), { viewTransition: true });
   }
 
   return (
@@ -118,7 +118,16 @@ export function HomePage() {
               Apertou o botão, o vídeo tá no seu celular. Assista, baixe e poste — sem app, sem cadastro.
             </p>
             <CourtCodeForm />
-            <p className="text-xs text-zinc-500">Ou escaneie o QR ao lado do botão da quadra.</p>
+            <p className="text-xs text-zinc-500">
+              Ou escaneie o QR ao lado do botão da quadra · ver{" "}
+              <Link to={paths.arenas} viewTransition className="font-semibold text-zinc-300 hover:text-white">
+                arenas
+              </Link>{" "}
+              ·{" "}
+              <Link to={paths.courts} viewTransition className="font-semibold text-zinc-300 hover:text-white">
+                quadras
+              </Link>
+            </p>
           </div>
           <PhoneMockup />
         </section>

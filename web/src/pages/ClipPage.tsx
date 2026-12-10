@@ -16,7 +16,7 @@ import { AppHeader } from "../components/AppHeader";
 import { RecDot } from "../components/Logo";
 import { ClipCard } from "../components/ClipCard";
 import { ShareButton } from "../components/ShareButton";
-import { paths } from "../routes";
+import { courtHref, paths } from "../routes";
 import { BrandLogo, BrandScope } from "../shared/brand";
 
 type NavState = { thumb?: string | null } | null;
@@ -85,7 +85,7 @@ function MoreFromCourt({ clip }: { clip: ClipDetail }) {
       <div className="flex items-end justify-between">
         <h2 className="font-display text-3xl leading-none">Mais da quadra.</h2>
         <Link
-          to={`${paths.court(clip.court_key)}${isToday ? "" : `?d=${clip.date_local}`}`}
+          to={`${courtHref(clip.venue_key, clip.court_key)}${isToday ? "" : `?d=${clip.date_local}`}`}
           viewTransition
           className="text-sm font-semibold text-white hover:underline"
         >
@@ -144,7 +144,7 @@ function ClipView({ id }: { id: string }) {
 
   return (
     <BrandScope color={c?.brand?.color}>
-      <AppHeader backTo={c ? paths.court(c.court_key) : undefined} backLabel={c?.court_name} />
+      <AppHeader backTo={c ? courtHref(c.venue_key, c.court_key) : undefined} backLabel={c?.court_name} />
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pt-1 pb-[calc(6.5rem+env(safe-area-inset-bottom))]">
         <Player clip={c} placeholder={nav?.thumb} />
 
@@ -154,14 +154,14 @@ function ClipView({ id }: { id: string }) {
               <p className="font-mono flex items-center gap-2 text-[11px] font-medium tracking-wider text-zinc-400">
                 <BrandLogo brand={c.brand} className="size-7" />
                 {c.venue_key ? (
-                  <Link to={paths.gallery(c.venue_key)} viewTransition className="hover:text-white">
+                  <Link to={paths.arena(c.venue_key)} viewTransition className="hover:text-white">
                     {c.venue_name}
                   </Link>
                 ) : (
                   c.venue_name
                 )}{" "}
                 ·{" "}
-                <Link to={paths.court(c.court_key)} viewTransition className="hover:text-white">
+                <Link to={courtHref(c.venue_key, c.court_key)} viewTransition className="hover:text-white">
                   {c.court_name}
                 </Link>
               </p>

@@ -105,7 +105,9 @@ export type DeviceEventType =
   | "serial_up"
   | "serial_down"
   | "rf_ignore"
-  | "rf_learn";
+  | "rf_learn"
+  | "camera_relocated"
+  | "camera_mac_learned";
 
 export type DeviceEvents = {
   events: { id: number; type: DeviceEventType; detail: string | null; created_at: string }[];

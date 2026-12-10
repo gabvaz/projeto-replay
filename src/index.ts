@@ -6,6 +6,7 @@ import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
 import { brandOf } from "./queries";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
 import {
+  brtDayStartUtc,
   pastTime,
   retentionDays,
   sha256Hex,
@@ -45,6 +46,8 @@ const DEVICE_EVENT_TYPES = new Set([
   "serial_down",
   "rf_ignore",
   "rf_learn",
+  "camera_relocated",
+  "camera_mac_learned",
 ]);
 const MAX_EVENTS_PER_HEARTBEAT = 50;
 
@@ -145,7 +148,85 @@ app.get("/api/courts/:key", async (c) => {
   });
 });
 
-/** Galeria da arena (todas as quadras). Filtro opcional ?court=demo01 */
+/* ------------------------------------------------- URLs públicas: /arenas, /quadras */
+
+/** Arenas visíveis ao público: com slug, com quadra e fora de "churned". */
+const PUBLIC_VENUE_WHERE = `v.public_key IS NOT NULL AND v.status != 'churned'
+  AND EXISTS (SELECT 1 FROM courts co2 WHERE co2.venue_id = v.id)`;
+
+const clipUrls = (id: string, thumbKey: string | null) => ({
+  thumb_url: thumbKey ? `/clips/${id}/thumb.jpg` : null,
+  play_url: `/clips/${id}`,
+  download_url: `/clips/${id}?download=1`,
+});
+
+/** /arenas — todas as arenas. */
+app.get("/api/venues", async (c) => {
+  const dayStart = brtDayStartUtc(todayBrt());
+  const { results } = await c.env.DB.prepare(
+    `SELECT v.id, v.name, v.public_key AS key, v.city, v.public_name, v.brand_color, v.logo_key,
+       (SELECT COUNT(*) FROM courts co WHERE co.venue_id = v.id) AS courts,
+       (SELECT COUNT(*) FROM clips cl JOIN courts co ON co.id = cl.court_id
+          WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.created_at >= ?) AS clips_today,
+       (SELECT MAX(cl.created_at) FROM clips cl JOIN courts co ON co.id = cl.court_id
+          WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.expires_at > datetime('now')) AS last_clip_at
+     FROM venues v
+     WHERE ${PUBLIC_VENUE_WHERE}
+     ORDER BY COALESCE(v.public_name, v.name)`,
+  )
+    .bind(dayStart)
+    .all<Record<string, unknown> & { key: string; city: string | null; courts: number; clips_today: number; last_clip_at: string | null }>();
+
+  return c.json({
+    venues: results.map((v) => ({
+      key: v.key,
+      name: brandOf(v).name,
+      city: v.city,
+      brand: brandOf(v),
+      courts: v.courts,
+      clips_today: v.clips_today,
+      last_clip_at: v.last_clip_at,
+    })),
+    today: todayBrt(),
+  });
+});
+
+/** /quadras — todas as quadras de todas as arenas. */
+app.get("/api/courts", async (c) => {
+  const dayStart = brtDayStartUtc(todayBrt());
+  const { results } = await c.env.DB.prepare(
+    `SELECT co.public_key AS key, co.name, v.id, v.name AS venue_name, v.public_key AS venue_key,
+            v.public_name, v.brand_color, v.logo_key, v.city,
+       (SELECT COUNT(*) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
+          AND cl.created_at >= ?) AS clips_today,
+       (SELECT MAX(cl.created_at) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
+          AND cl.expires_at > datetime('now')) AS last_clip_at
+     FROM courts co JOIN venues v ON v.id = co.venue_id
+     WHERE ${PUBLIC_VENUE_WHERE} AND co.public_key IS NOT NULL
+     ORDER BY COALESCE(v.public_name, v.name), co.name`,
+  )
+    .bind(dayStart)
+    .all<Record<string, unknown> & { key: string; name: string; venue_key: string; city: string | null; clips_today: number; last_clip_at: string | null }>();
+
+  return c.json({
+    courts: results.map((r) => {
+      const brand = brandOf({ id: r.id, name: r.venue_name, public_name: r.public_name, brand_color: r.brand_color, logo_key: r.logo_key });
+      return {
+        key: r.key,
+        name: r.name,
+        venue_key: r.venue_key,
+        venue_name: brand.name,
+        city: r.city,
+        brand,
+        clips_today: r.clips_today,
+        last_clip_at: r.last_clip_at,
+      };
+    }),
+    today: todayBrt(),
+  });
+});
+
+/** Arena: dados, quadras (com movimento do dia) e últimos replays de todas as quadras. */
 app.get("/api/venues/:key", async (c) => {
   const venue = await c.env.DB.prepare(
     `SELECT id, name, public_key AS key, public_name, brand_color, logo_key
@@ -162,11 +243,32 @@ app.get("/api/venues/:key", async (c) => {
     }>();
   if (!venue) return c.json({ error: "venue_not_found" }, 404);
 
-  const { results: courts } = await c.env.DB.prepare(
-    `SELECT public_key AS key, name FROM courts WHERE venue_id = ? ORDER BY name`,
-  )
-    .bind(venue.id)
-    .all<{ key: string; name: string }>();
+  const dayStart = brtDayStartUtc(todayBrt());
+  const [{ results: courts }, { results: latest }] = await Promise.all([
+    c.env.DB.prepare(
+      `SELECT co.public_key AS key, co.name,
+         (SELECT COUNT(*) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
+            AND cl.created_at >= ?) AS clips_today,
+         (SELECT MAX(cl.created_at) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
+            AND cl.expires_at > datetime('now')) AS last_clip_at
+       FROM courts co WHERE co.venue_id = ? ORDER BY co.name`,
+    )
+      .bind(dayStart, venue.id)
+      .all<{ key: string; name: string; clips_today: number; last_clip_at: string | null }>(),
+    c.env.DB.prepare(
+      `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key,
+              strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date_local,
+              strftime('%H:%M', cl.created_at, '-3 hours') AS time_local,
+              CAST(strftime('%H', cl.created_at, '-3 hours') AS INTEGER) AS hour,
+              co.public_key AS court_key, co.name AS court_name
+       FROM clips cl JOIN courts co ON co.id = cl.court_id
+       WHERE co.venue_id = ? AND cl.status = 'ready' AND cl.expires_at > datetime('now')
+       ORDER BY cl.created_at DESC
+       LIMIT 12`,
+    )
+      .bind(venue.id)
+      .all<{ id: string; thumb_key: string | null } & Record<string, unknown>>(),
+  ]);
 
   const brand = brandOf(venue);
   return c.json({
@@ -174,6 +276,7 @@ app.get("/api/venues/:key", async (c) => {
     name: brand.name,
     brand,
     courts,
+    latest: latest.map(({ thumb_key, ...clip }) => ({ ...clip, ...clipUrls(clip.id, thumb_key) })),
     retention_days: retentionDays(c.env),
     today: todayBrt(),
   });
@@ -638,10 +741,37 @@ async function clipOgPage(c: Context<Env>, id: string) {
 app.get("/replay/:id", (c) => clipOgPage(c, c.req.param("id")));
 app.get("/v/:id", (c) => clipOgPage(c, c.req.param("id")));
 
+/**
+ * URLs antigas de quadra (QR impresso!) → /arenas/:arena/:quadra. Quadra inexistente: deixa o SPA
+ * mostrar "quadra não encontrada".
+ */
+async function courtRedirect(c: Context<Env>, key: string, suffix = ""): Promise<Response> {
+  const row = await c.env.DB.prepare(
+    `SELECT v.public_key AS venue_key FROM courts co JOIN venues v ON v.id = co.venue_id WHERE co.public_key = ?`,
+  )
+    .bind(key)
+    .first<{ venue_key: string | null }>();
+  if (!row?.venue_key) return c.env.ASSETS.fetch(c.req.raw);
+  const search = new URL(c.req.url).search;
+  return c.redirect(`/arenas/${encodeURIComponent(row.venue_key)}/${encodeURIComponent(key)}${suffix}${search}`, 301);
+}
+
+function galleryRedirect(c: Context<Env>, key: string): Response {
+  const url = new URL(c.req.url);
+  const court = url.searchParams.get("court");
+  url.searchParams.delete("court");
+  const base = `/arenas/${encodeURIComponent(key)}${court ? `/${encodeURIComponent(court)}` : ""}`;
+  return c.redirect(`${base}${url.search}`, 301);
+}
+
+app.get("/quadra/:key", (c) => courtRedirect(c, c.req.param("key")));
+app.get("/quadra/:key/qr", (c) => courtRedirect(c, c.req.param("key"), "/qr"));
+app.get("/galeria/:key", (c) => galleryRedirect(c, c.req.param("key")));
+
 app.get("/c/:key", (c) => c.redirect(`/quadra/${c.req.param("key")}`, 301));
 app.get("/q/:key", (c) => c.redirect(`/quadra/${c.req.param("key")}${new URL(c.req.url).search}`, 301));
 app.get("/q/:key/qr", (c) => c.redirect(`/quadra/${c.req.param("key")}/qr`, 301));
-app.get("/g/:key", (c) => c.redirect(`/galeria/${c.req.param("key")}${new URL(c.req.url).search}`, 301));
+app.get("/g/:key", (c) => galleryRedirect(c, c.req.param("key")));
 
 /** Mantido p/ compatibilidade; o front usa /api/courts/:key/clips. */
 app.get("/courts/:publicKey/clips", async (c) => {
