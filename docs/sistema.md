@@ -1,0 +1,165 @@
+# Loop Replay — referência técnica
+
+> Fonte de verdade do que está **implementado** (dez/2026, agent 0.6.0).
+> Substitui `docs/guia-replay.html` / `Replay-guia-sistema.pdf` (out/2026, agent 0.4.5 — histórico).
+> Instalação passo a passo: [setup.md](setup.md) · visão geral e comandos: [README](../README.md).
+
+## 1. O produto em uma frase
+
+Jogador aperta um botão na quadra → os ~20 s **anteriores** (buffer circular na Pi) + 3 s depois viram um MP4 → sobem pra nuvem → aparecem na página da quadra (QR). Clips expiram em 7 dias.
+
+Não é NVR, não é live, não transcodifica na nuvem. Gatilho é local (controle RF → ESP32 → Pi). A nuvem só recebe, guarda, lista e entrega.
+
+| Camada | Onde | Faz | Não faz |
+|---|---|---|---|
+| Quadra | Câmera IP (RTSP) + controle RF 433 MHz | Imagem contínua; aperto | Upload, internet |
+| Borda | Raspberry Pi (3 B+ no piloto) + ESP32/RXB6 no USB | Buffer, clip, fila, upload, heartbeat | Servir site |
+| Nuvem | Cloudflare Worker + D1 + R2 | Slot de upload, storage, páginas, painel, portal, retenção, alertas | Falar com câmera/ESP |
+
+O Worker **não alcança** a câmera. A API local do agent escuta só em `127.0.0.1:8788`.
+
+## 2. Rede na arena (wizard, passo 7)
+
+**Modo A · rede própria** (você leva as câmeras):
+
+```
+Internet ── Wi‑Fi ── Pi wlan0
+                     Pi eth0 (192.168.10.1/24, nmcli "cams", never-default) ── Uplink switch PoE ── câmeras 192.168.10.10/.11…
+```
+
+**Modo B · rede da arena** (câmeras já instaladas, qualquer marca): Pi entra na rede do local (cabo → `loop-eth` DHCP, ou Wi‑Fi). Descoberta (`setup/pi-tools/loop_discover.py`): ARP passivo + ONVIF WS‑Discovery + SADP (Hikvision/HiLook) + nmap. Câmera com IP fixo de outra faixa → **IP extra** na interface da Pi (`/api/net/alias`, opcionalmente persistido no NetworkManager), sem mexer na câmera.
+
+**Acesso à Pi** (wizard, passo 4, `loop_wifi.py`): perfil `loop-reserva` (hotspot do celular, prioridade 0) + redes do local `loop-<ssid>` (prioridade 10). Troca roda desanexada (`systemd-run`) com volta automática pra rede anterior → reserva. Log: `/tmp/loop-wifi-switch.log`. **Procurar Pi** (notebook): último IP → `<hostname>.local` → OUI Raspberry no ARP → varredura da porta 22, aceitando só quem responde à chave SSH com o mesmo hostname.
+
+Requisitos na Pi: Raspberry Pi OS Bookworm+ (NetworkManager/`nmcli`), `python3`; `nmap` é instalado sob demanda.
+
+## 3. Botão (firmware `firmware/button/button.ino`)
+
+ESP32 + receptor **RXB6 433 MHz** (DATA → GPIO 27, antena ~17 cm), lib `rc-switch`. Botão de fio **desligado** por default (`ENABLE_WIRE_BUTTON=0`; GPIO4 é touch e gerava `BTN` falso — se ligar, use GPIO 16). USB serial 115200, uma linha por mensagem.
+
+| Direção | Linha | Significado |
+|---|---|---|
+| ESP → Pi | `RF <code>` | Código recebido (learn no agent; dispara se mapeado) |
+| ESP → Pi | `BTN <code>` / `BTN` | Disparo (com código RF / fio) |
+| ESP → Pi | `HB` | Heartbeat a cada 10 s |
+| Pi → ESP | `ACK` · `REC` · `OK` · `ERR` · `BUSY` | Vivo · gravando · clip ok · falhou/sem mapa · ocupado |
+| debug → ESP | `T` | Simula aperto |
+
+LED azul (GPIO 2): aceso = conversando com a Pi · apagado = sem host (32 s sem ACK) · pisca 4 Hz = gravando · 2 s + piscadas = OK · pisca rápido = erro. LED vermelho = energia da placa.
+
+Na Pi: regra udev `edge/pi/99-replay-button.rules` cria `/dev/replay-button` para CP210x (`10c4:ea60`), CH340 (`1a86:7523`), CH9102 (`1a86:55d4`), ESP32‑S3/C3 nativo (`303a:1001`). Chip fora da lista = sem symlink = agent não acha o botão.
+
+Um aperto gera várias linhas `RF` do mesmo código (rajada). Sem mapa RF salvo, **todo** aperto dispara replay na 1ª quadra.
+
+## 4. Agent (`edge/agent.mjs`, sem deps npm)
+
+Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), config `/etc/replay/edge.env` + `/etc/replay/cameras.json`. Sem `EDGE_TOKEN` não sobe.
+
+| Env | Valor instalado¹ | Função |
+|---|---|---|
+| `API_BASE` | `https://loopreplay.com.br` | Worker |
+| `EDGE_TOKEN` | — | Bearer do device (D1 guarda só SHA‑256) |
+| `CAMERAS_JSON` | `/etc/replay/cameras.json` | Multi‑câmera + mapa RF (manda sobre o legado) |
+| `COURT_KEY` / `RTSP_URL` / `RTSP_TRANSPORT` / `CAMERA_MAC` | — | Legado 1 câmera |
+| `PRE_ROLL_SEC` / `POST_ROLL_SEC` / `SEGMENT_SEC` | 20 / 3 / 2 (código: 15 / 3 / 2) | Janela do clip |
+| `COOLDOWN_SEC` | 5 | Ignora apertos seguintes |
+| `OUTPUT_FORMAT` | `story` (código: vazio) | `story` = 9:16 540×960 re-encode (~10 s na Pi 3; LED do ESP desiste em 30 s); vazio = copy |
+| `CAMERA_ROTATION` | 0 | 0/90/270 (também por câmera no JSON: `rotation`) |
+| `BUTTON_SERIAL` | `/dev/replay-button` | Só Linux |
+| `BUFFER_DIR` | `/dev/shm/replay` | Segmentos `.ts` (RAM) |
+| `OUTBOX_DIR` / `OUTBOX_MAX_MB` | `/var/lib/replay/outbox` / 200 | Fila offline (todo `.json` ali é clip!) |
+| `CAM_STATE_FILE` | `<dirname(OUTBOX_DIR)>/cam-state.json` | IP reencontrado / MAC aprendido |
+| `HEARTBEAT_SEC` / `EDGE_PORT` | 60 / 8788 | |
+
+¹ Escrito no `edge.env` por `install.sh` / wizard (igual ao `edge/.env.example`); entre parênteses, o padrão do código quando a variável falta.
+
+`cameras.json`:
+
+```json
+{ "cameras": [{ "court_key": "quadra-1", "rtsp": "rtsp://admin:SENHA@192.168.10.10:554/Streaming/Channels/102", "transport": "tcp", "rotation": 0, "mac": "A4:14:37:00:00:01" }],
+  "buttons": [{ "rf": "7591105", "court_key": "quadra-1", "label": "Q1" }] }
+```
+
+- **Buffer:** ffmpeg contínuo por câmera, `-c:v copy -an`, segmentos MPEG‑TS com `segment_wrap`. Backoff de restart 1/2/5/10/30 s (zera após 60 s vivo). Watchdog de stall mata o ffmpeg sem segmento novo há `max(3×SEGMENT, 6)` s.
+- **Clip:** espera post-roll, concat dos segmentos pela duração real, gera MP4 + thumb, grava na outbox (`.json` por último = atômico), upload com backoff 5 s → 5 min.
+- **Reencontro por MAC (0.6.0):** 3 falhas rápidas (<30 s) → varre as faixas IPv4 da Pi (conexão TCP 554 por host força ARP), acha o MAC, troca o host na URL, salva no `cam-state.json`, evento `camera_relocated`. Cooldown 2 min. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando (`camera_mac_learned`). Estado só vale enquanto o `rtsp` do `cameras.json` for o mesmo.
+- **HTTP local (`127.0.0.1:8788`):** `/health` (versão, botão, câmeras com `ip`/`mac`/`relocations`/`buffer_alive`, fila), `/ui`, `POST /local/replay?court=`, `/local/rf/recent`, `/local/serial-t`.
+- **Heartbeat:** `POST /edge/heartbeat` a cada 60 s com estado + eventos (`boot`, `press`, `clip_ok`, `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up`/`serial_down`, `rf_learn`/`rf_ignore`, `camera_relocated`/`camera_mac_learned`). Tipo fora de `DEVICE_EVENT_TYPES` é descartado pelo Worker.
+
+Instalação: `edge/pi/install.sh` (fases `pkgs|node|app|udev|journal|service|watchdog|tailscale`, idempotente, não sobrescreve `edge.env`/`cameras.json`). Watchdog de hardware + journald 50 MB.
+
+## 5. Nuvem (Worker `projeto-replay`)
+
+`src/index.ts` (público + edge), `src/admin.ts` (`/admin`, painel), `src/arena.ts` (`/portal`, portal da arena), `src/auth.ts` (PBKDF2‑SHA256 100k, cookie de sessão), `src/jobs.ts` (crons), `src/queries.ts`, `src/lib.ts`.
+
+Bindings: D1 `DB` (`replay-db`), R2 `CLIPS` (`replay-clips`), `ASSETS` (SPA `web/dist`), `EMAIL` (opcional). Vars: `RETENTION_DAYS=7`, `DEVICE_OFFLINE_SEC=180`, `APP_URL`, `SUPPORT_WHATSAPP`, `ALERT_EMAIL_FROM/TO`. Secrets: `SESSION_SECRET`, `IP_HASH_SALT`, `BOOTSTRAP_ADMIN_*`, `ADMIN_TOKEN`.
+
+`assets.run_worker_first` lista os paths que o Worker trata antes do SPA (inclui `/quadra/*`, `/galeria/*`, `/g/*` pros redirects). **Rota nova de servidor fora de `/api/*` precisa entrar ali.**
+
+Crons: `*/5 * * * *` alertas de equipamento (offline > 10 min, e-mail se configurado) · `0 9 * * *` (06:00 BRT) retenção (apaga D1 + R2 vencidos), faturas e resumo do dia.
+
+Fuso: Brasília UTC‑3 fixo; "hoje" é BRT.
+
+### APIs
+
+| Público | |
+|---|---|
+| `GET /api/health` | |
+| `GET /api/venues` | Arenas públicas (slug, quadra, status ≠ churned) com `courts`, `clips_today`, `last_clip_at` |
+| `GET /api/venues/:key` | Arena + quadras (movimento do dia) + `latest` (12 últimos replays) |
+| `GET /api/venues/:key/clips?date=&court=` | Galeria por dia |
+| `GET /api/courts` | Todas as quadras públicas |
+| `GET /api/courts/:key` · `/clips?date=` | Quadra e replays do dia |
+| `GET /api/clips/:id` · `POST /api/clips/:id/events` | Detalhe · eventos (view/download/share; IP vira hash com sal diário) |
+| `GET /clips/:id` (`?download=1`) · `/clips/:id/thumb.jpg` | Mídia do R2 |
+| `GET /replay/:id` | Página com OG |
+| `GET /brand/:venueId/logo` · `/acesso/:token` · `/a/:token` | Logo · links de acesso do portal |
+
+| Edge (Bearer do device) | |
+|---|---|
+| `POST /edge/clips/upload-slot` | `court_key` precisa ser da arena do device |
+| `PUT /edge/clips/:id/content` · `/thumbnail` | |
+| `POST /edge/heartbeat` | |
+
+Admin (`/admin/*`, sessão): `session`, `overview`, `venues` (CRUD; `public_key` gerado do nome e editável), `venues/:id/accounts`, `venues/:id/courts`, `courts/:id`, `devices` (+ `events`, `revoke`), `equipment` (+ `events`), `venues/:id/contract`, `invoices` (`pay`/`void`/`reopen`), `clips`.
+
+Portal (`/portal/*`, sessão da arena): `session`, `me`, `overview`, `courts`, `devices`, `clips` (apagar), `invoices`, `branding` (+ `logo`).
+
+### Front (`web/`, React + Vite + TanStack Query, `web/src/routes.ts`)
+
+| Rota | Página |
+|---|---|
+| `/` | Home (código da quadra, links) |
+| `/arenas` · `/arenas/:arena` | Arenas · arena (quadras + últimos replays) |
+| `/quadras` | Todas as quadras |
+| `/arenas/:arena/:quadra` (+ `/qr`) | Replays por dia · cartaz QR |
+| `/replay/:id` | Um replay |
+| `/painel/*` | Admin: arenas, dispositivos, equipamentos, financeiro |
+| `/arena/*` | Portal: quadras, status, clips, faturas, personalizar |
+| `/quadra/:key`, `/q/:key`, `/c/:key`, `/galeria/:key`, `/g/:key`, `/v/:id` | Antigos → redirect (servidor 301 + cliente) |
+
+## 6. Dados (D1)
+
+Migrations em `migrations/0001…0011` (produção aplicada até a 0011).
+
+`venues` (slug `public_key`, status `onboarding|active|paused|churned`, marca) · `courts` (`public_key` global, `venue_id`) · `clips` (`status`, `object_key`, `thumb_key`, `expires_at`, `device_id`) · `clip_events` · `devices` (`token_hash`, `agent_version`, `last_seen_at`, `last_payload`) · `device_events` (CHECK com os tipos aceitos) · `heartbeats` · `equipment` / `equipment_events` · `alerts` · `accounts` · `venue_access_links` · `contracts` / `invoices` · `audit_log` · `replay_requests`.
+
+**Novo tipo de evento do agent = 3 lugares:** migration recriando `device_events` com o CHECK novo, `DEVICE_EVENT_TYPES` em `src/index.ts`, `DeviceEventType` + `EVENT_LABEL`/cores em `web/src/admin/`.
+
+## 7. Deploy
+
+Ver [README › Deploy](../README.md#deploy). Ordem: **migração remota antes do deploy**; anote o bookmark do Time Travel antes de migrar.
+
+## 8. Mapa do repositório
+
+| Caminho | |
+|---|---|
+| `src/` | Worker (Hono) |
+| `web/` | SPA (público, `/painel`, `/arena`) |
+| `migrations/` | D1 |
+| `edge/agent.mjs` · `edge/pi/` | Agent · install/systemd/udev |
+| `edge/cameras.json.example` · `edge/.env.example` | Configs de exemplo |
+| `firmware/button/` | ESP32 + RXB6 |
+| `setup/` | Wizard local (`npm run setup`): `server.mjs`, `ssh.mjs`, `public/`, `pi-tools/*.py` |
+| `scripts/` | `create-device`, e2e |
+| `docs/` | Esta referência, `setup.md`, guia antigo (histórico) |

@@ -2,6 +2,17 @@
 
 Sistema de replay instantâneo para arenas: câmera RTSP → buffer na Raspberry Pi → clip sobe pro cloud (Cloudflare Worker + D1 + R2) → QR / galeria.
 
+## Documentação
+
+| Doc | Para quê |
+|-----|----------|
+| [docs/sistema.md](docs/sistema.md) | **Referência técnica** do que está implementado (rede, firmware, agent, APIs, dados, rotas) |
+| [docs/setup.md](docs/setup.md) | Instalação de arena com o wizard + diagnóstico em campo |
+| [docs/backlog.md](docs/backlog.md) | Pendências e melhorias combinadas |
+| [CLAUDE.md](CLAUDE.md) | Regras e armadilhas para agentes de IA trabalhando no repo |
+| [promptinicial.md](promptinicial.md) | Prompt para abrir um chat/agente novo já com contexto |
+| `docs/guia-replay.html` / `Replay-guia-sistema.pdf` | **Histórico** (out/2026, agent 0.4.5) — não usar como referência |
+
 ## Arquitetura
 
 ```
@@ -26,6 +37,9 @@ Duas topologias de rede (wizard, passo 7):
 | Install Pi | `edge/pi/install.sh` | Pacotes, node, systemd, udev, Tailscale |
 
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
+Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
+
+> **Estado (11/12/2026):** produção roda o branch `feat/modo-arena-wifi-pi` (commits `bc417d9` + `ef969f2`), ainda **não mergeado na `main`**. Migrations aplicadas em produção até a **0011**.
 
 URLs públicas:
 
@@ -48,8 +62,6 @@ npm run db:migrate:local
 npm run dev          # Worker (wrangler)
 npm run dev:web      # Vite (web/)
 npm run typecheck
-npm run deploy       # build web + wrangler deploy
-npm run db:migrate:remote
 ```
 
 Scripts úteis:
@@ -59,6 +71,26 @@ Scripts úteis:
 | `npm run setup` | Wizard de instalação (PC na mesma LAN da Pi) |
 | `npm run edge` | Roda o agent local (dev / testsrc) |
 | `npm run admin:device` | Cria device + token (CLI) |
+
+## Deploy
+
+Credenciais: `CLOUDFLARE_API_TOKEN` + `CLOUDFLARE_ACCOUNT_ID` no `.env` da raiz (gitignored; token "loop-replay-deploy": Workers + D1, só a conta e a zona `loopreplay.com.br`). `account_id` também está no `wrangler.jsonc`.
+
+Ordem (sempre):
+
+```bash
+npm run typecheck
+npx wrangler d1 time-travel info replay-db          # anote o bookmark (ponto de restauração)
+npx wrangler d1 migrations list replay-db --remote  # o que está pendente
+npm run db:migrate:remote                           # 1º banco…
+npm run deploy                                      # …depois o código (build web + wrangler deploy)
+```
+
+- Migration **antes** do deploy: código novo pode gravar valores que o banco antigo recusa (ex.: CHECK de `device_events`).
+- Teste local antes: `rm -rf .wrangler/state && npm run db:migrate:local`, semear dados, `npm run build:web && npx wrangler dev --local`.
+- Depois: conferir `/api/health`, a página de uma quadra e se o device continua com `last_seen_at` atualizando (heartbeat a cada 60 s).
+- Rollback do banco: `npx wrangler d1 time-travel restore replay-db --bookmark=<bookmark>` · do código: `npx wrangler rollback`.
+- Logo após o deploy, por alguns segundos, parte das requisições ainda cai na versão anterior; navegador que já abriu uma página pode mostrar o bundle antigo até recarregar.
 
 ## Edge (Pi)
 
@@ -74,7 +106,7 @@ Agent atual: **0.6.0**
 
 - 0.5.1: eventos `serial_*` / `rf_*` no heartbeat → painel.
 - 0.6.0: **reencontra a câmera pelo MAC** quando o IP muda (DHCP da arena): após 3 falhas rápidas do RTSP varre a(s) faixa(s) da Pi, acha o MAC e troca o host na URL. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando. Estado em `/var/lib/replay/cam-state.json` (só vale enquanto o `rtsp` do `cameras.json` for o mesmo). `/health` mostra `ip`, `mac`, `relocations` por câmera.
-  - Eventos `camera_relocated` / `camera_mac_learned` ainda **não** estão em `DEVICE_EVENT_TYPES` nem no CHECK de `device_events` → o Worker descarta (só aparecem no journal). Pendente: migration 0011 + deploy.
+  - Eventos `camera_relocated` / `camera_mac_learned` aceitos no Worker desde a migration 0011.
 
 ```bash
 curl -s http://127.0.0.1:8788/health
@@ -93,9 +125,9 @@ ssh pi@IP 'sudo install -o root -g root -m 644 /tmp/agent.mjs /opt/replay/agent.
 
 ## Painel admin
 
-Dispositivos → **Eventos**: `boot`, `press`, `clip_ok` / `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up` / `serial_down`, `rf_learn` / `rf_ignore`.
+Dispositivos → **Eventos**: `boot`, `press`, `clip_ok` / `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up` / `serial_down`, `rf_learn` / `rf_ignore`, `camera_relocated` / `camera_mac_learned`.
 
-Migration dos novos tipos: `migrations/0010_device_events_rf_serial.sql` (`npm run db:migrate:remote`).
+Tipo novo de evento exige migration (CHECK de `device_events`) + `DEVICE_EVENT_TYPES` (`src/index.ts`) + rótulo no painel (`web/src/admin/`). Ver [docs/sistema.md](docs/sistema.md#6-dados-d1).
 
 ## Instalação de arena
 

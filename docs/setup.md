@@ -22,6 +22,14 @@ Requisito na Pi: Raspberry Pi OS Bookworm+ (NetworkManager / `nmcli`) e `python3
 
 Nav: só avança com etapas anteriores concluídas; botões ficam em busy durante ações longas.
 
+## Antes de ir ao local
+
+- [ ] Hotspot do celular salvo **e testado** como rede de reserva (passo 4)
+- [ ] Wizard reiniciado com o código atual (`npm run setup`)
+- [ ] Levar: Pi + fonte, ESP + controles, notebook, celular, **cabo de rede**, switch PoE (se Modo A)
+- [ ] Combinar com o responsável: nome/senha do Wi‑Fi, usuário/senha das câmeras ou do gravador, **autorização** pra Pi acessar as câmeras
+- [ ] Saber **de quem são as câmeras** (arena × empresa de outro sistema de replay em comodato)
+
 ## Acesso à Pi (Wi‑Fi) — antes de sair de casa
 
 1. Passo 4 → **Rede de reserva**: nome + senha do hotspot do celular (iPhone: “Maximizar compatibilidade”; Pi 3 só vê 2,4 GHz).
@@ -112,6 +120,38 @@ sudo tailscale up --ssh --hostname=loop-arcoplay --authkey=tskey-auth-…
 
 Wizard já exporta `DEBIAN_FRONTEND=noninteractive` (SSH sem TTY).
 
+## Diagnóstico no local (pelo notebook)
+
+Quando não se sabe onde as câmeras estão. Notebook no Wi‑Fi do local, **PowerShell** (no `cmd`, digite `powershell` antes):
+
+```powershell
+# 1) Quem está na rede (assume /24 da faixa do notebook)
+$ip=(Get-NetIPConfiguration|?{$_.IPv4DefaultGateway}|select -f 1).IPv4Address.IPAddress;$p=$ip -replace '\.\d+$','';"Notebook: $ip";$t=1..254|%{(New-Object Net.NetworkInformation.Ping).SendPingAsync("$p.$_",400)};[Threading.Tasks.Task]::WaitAll($t);arp -a
+
+# 2) Porta de vídeo (554 = RTSP), porta Intelbras/Dahua (37777) e web (80) em IPs suspeitos
+3,4,5|%{$i="192.168.1.$_";"$i  RTSP:"+(Test-NetConnection $i -Port 554 -InformationLevel Quiet -WarningAction SilentlyContinue)+"  Intelbras:"+(Test-NetConnection $i -Port 37777 -InformationLevel Quiet -WarningAction SilentlyContinue)+"  Web:"+(Test-NetConnection $i -Port 80 -InformationLevel Quiet -WarningAction SilentlyContinue)}
+
+# 3) Rede maior (ex.: 10.0.0.0/16): varre 10.0.0–3.x e já testa RTSP em quem respondeu
+$t=foreach($a in 0..3){foreach($b in 1..254){(New-Object Net.NetworkInformation.Ping).SendPingAsync("10.0.$a.$b",500)}};[Threading.Tasks.Task]::WaitAll($t);$ips=(arp -a|Select-String '(\d+\.\d+\.\d+\.\d+)\s+([0-9a-f-]{17})\s+din').Matches|%{,@($_.Groups[1].Value,$_.Groups[2].Value)};foreach($x in $ips){$c=New-Object Net.Sockets.TcpClient;try{$ok=$c.ConnectAsync($x[0],554).Wait(700)}catch{$ok=$false};$c.Close();"$($x[0])  $($x[1])  RTSP:$ok"}
+```
+
+Como ler:
+
+- **Fabricante pelo MAC** (6 primeiros dígitos): consultar em maclookup.app. Câmera/gravador têm MAC fixo do fabricante (Hikvision, Intelbras, Dahua…).
+- **MAC "aleatório"** — 2º dígito `2`, `6`, `A` ou `E` (ex.: `fa-…`, `5e-…`, `36-…`) — é celular/notebook com privacidade de Wi‑Fi, nunca câmera.
+- **Intelbras não é sinônimo de câmera**: a marca também faz roteadores/mesh (Twibi). Dois MACs quase iguais em redes diferentes (`…b5-ba` / `…b5-bb`) = **o mesmo roteador** servindo as duas.
+- **RTSP:True** = câmera ou gravador acessível. Tudo `False` = não é câmera (ou vídeo desligado).
+- Mesmo nome de Wi‑Fi em 2,4 e 5 GHz = mesma rede (band steering), não precisa testar de novo.
+- Se só o notebook ver a câmera, o teste definitivo é o **Descobrir câmeras** do passo 7 (acha IP de outra faixa, que estes comandos não pegam).
+
+### Câmeras atrás de gravador ou de outro sistema
+
+Caso real (Arcoplay, 10/12/2026): nenhuma câmera nos dois Wi‑Fi do local. Havia um **DVR analógico** (conectores BNC + baluns, fonte 12 V central) atrás de um roteador separado (sem Wi‑Fi visível), e as câmeras de replay eram de **outra empresa em comodato**, numa rede isolada do gateway dela.
+
+- **DVR/NVR em rede:** ligar a Pi por cabo na mesma rede dele (porta livre do roteador/switch onde está o cabo do gravador). Vídeo por canal — Intelbras/Dahua: `rtsp://user:senha@IP:554/cam/realmonitor?channel=N&subtype=0` (`N` = canal; o "Descobrir RTSP" testa só o canal 1 → use "RTSP manual" pros outros). Hikvision: `/Streaming/Channels/N01` (main) ou `N02` (sub). DVR analógico rende 720p/1080p simples.
+- **Câmeras de outro sistema de replay** (comodato = pertencem à empresa, não à arena): **não usar** sem autorização dela. Caminho: Modo A com câmeras próprias.
+- Nunca mudar IP/senha de câmera ou gravador do local sem autorização.
+
 ## Comandos úteis na Pi
 
 ```bash
@@ -144,6 +184,9 @@ sudo systemctl restart replay-agent
 | Pi em rede nova, sem SSH | Hotspot de reserva + **Procurar Pi**; ou cabo direto `192.168.10.50/24` → `192.168.10.1`. |
 | Modo B por cabo sem IP | eth0 preso no `192.168.10.1` do Modo A → **Cabo → IP automático**. Voltar pro Modo A: “Configurar eth0 192.168.10.1”. |
 | Câmera em “outra faixa” | **Alcançar com IP extra** (não mexe na câmera). |
+| Nenhuma câmera no Wi‑Fi do local | Ver [Diagnóstico no local](#diagnóstico-no-local-pelo-notebook): provavelmente atrás de DVR/roteador separado ou de outro sistema. |
+| Imagem de lado | `rotation` (0/90/270) por câmera no `cameras.json` (o wizard ainda não expõe — ver backlog). |
+| Passo 6 cria device duplicado | Esperado hoje (o wizard sempre cria). Apagar o antigo no painel. |
 
 ## Checklist pós-install
 
