@@ -13,7 +13,7 @@ Requisito na Pi: Raspberry Pi OS Bookworm+ (NetworkManager / `nmcli`) e `python3
 | 2 | Arena | Escolhe/cria venue |
 | 3 | Pi SSH | Host/IP + user + **senha do Imager** (sudo). **Procurar Pi** acha a Pi na rede do notebook (só aceita quem responde à sua chave SSH + mesmo hostname) |
 | 4 | Wi‑Fi | **Rede de reserva** (hotspot do celular, prioridade 0), redes do local (prioridade 10), troca segura com volta automática, cabo → IP automático |
-| 5 | Install | `scp edge/` + `install.sh` (pode demorar). Pi já instalada: **Só atualizar agent** (e segue) |
+| 5 | Install | Verifica a Pi sozinho: **sem o Loop** → instala (`scp edge/` + `install.sh`, minutos) · **agent igual ao do notebook e rodando** → só continua · **agent diferente** → atualiza em segundos (ou pula). "Reinstalar tudo" fica disponível |
 | 6 | Device | Lê o device atual da Pi. Mesma arena → **Manter device atual**. Outra arena (ou Pi nova) → cria device, grava `EDGE_TOKEN`/`DEVICE_ID` no `edge.env` (mesclado: ajustes manuais ficam) e oferece **revogar o antigo** |
 | 7 | Rede cams | **Modo A** (eth0 `192.168.10.1/24`, scan factory/cams) ou **Modo B** (descoberta na rede da arena, IP extra) |
 | 8 | Câmeras | **Carrega o `cameras.json` da Pi** (câmeras, senhas, MAC, controles). **Descobrir RTSP** (ONVIF → caminhos conhecidos), MAC, rotação, túnel UI. COURT_KEY de **outra arena é bloqueado** (é único no sistema). Renomear quadra leva junto o mapa RF |
@@ -25,7 +25,7 @@ Nav: só avança com etapas anteriores concluídas; botões ficam em busy durant
 ### Mudar uma Pi de arena (com as câmeras)
 
 1. Passo 2: escolha/crie a arena **nova**.
-2. Passos 3–4: SSH e Wi‑Fi do local novo. Passo 5: **Só atualizar agent**.
+2. Passos 3–4: SSH e Wi‑Fi do local novo. Passo 5: normalmente só **Continuar** (o wizard confere o agent).
 3. Passo 6: o wizard mostra em que arena a Pi está → **Criar device** na nova, revogando o antigo.
 4. Passo 7: Modo A, **Scan cams** (as câmeras vêm com o mesmo IP).
 5. Passo 8: câmeras já vêm carregadas da Pi; troque só o **COURT_KEY** por nomes da arena nova (ex.: `arena-nova-quadra-1`). Salvar.

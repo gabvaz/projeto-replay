@@ -662,45 +662,110 @@ function renderWifi() {
 }
 
 function renderBootstrap() {
+  panel.innerHTML = `<p class="hint">Verificando o que já está instalado na Pi…</p>`;
+  api("/api/agent/status", "POST", piBody())
+    .then((st) => drawBootstrap(st))
+    .catch((e) => {
+      showLog(e.detail || "");
+      drawBootstrap(null, String(e.message || e).split("\n")[0]);
+    });
+}
+
+function drawBootstrap(st, err = "") {
+  const goNext = (msg) => {
+    state.done.add("bootstrap");
+    state.step = "device";
+    render();
+    if (msg) setMsg(msg, true);
+  };
+
+  // Situação → ação principal. Instalar tudo só quando falta instalação.
+  let box = "";
+  let primary = "Instalar na Pi";
+  let mode = "install";
+  if (err) {
+    box = `<div class="pi-state move"><span class="k">Não deu pra verificar</span>${escapeHtml(err)}</div>`;
+  } else if (!st.installed) {
+    box = `<div class="pi-state move"><span class="k">Pi sem o Loop</span>Primeira vez nesta Pi: instale (copia <code>edge/</code> e roda <code>install.sh</code>, alguns minutos).</div>`;
+  } else if (st.same_agent && st.running) {
+    mode = "skip";
+    primary = "Continuar (já está instalado)";
+    box = `<div class="pi-state"><span class="k">Tudo certo</span>Agent <strong>${escapeHtml(st.remote_version || st.local_version)}</strong> rodando e igual ao deste notebook. Não precisa instalar nem atualizar.</div>`;
+  } else if (st.same_agent) {
+    mode = "update";
+    primary = "Reiniciar agent";
+    box = `<div class="pi-state move"><span class="k">Agent instalado, mas parado (${escapeHtml(st.service)})</span>O código é o atual. Reinicie; se não voltar, reinstale.</div>`;
+  } else {
+    mode = "update";
+    const sameVer = st.remote_version && st.remote_version === st.local_version;
+    primary = sameVer || !st.remote_version ? "Atualizar agent" : `Atualizar agent ${escapeHtml(st.remote_version)} → ${escapeHtml(st.local_version)}`;
+    const what = sameVer
+      ? `A Pi tem o agent <strong>${escapeHtml(st.remote_version)}</strong>, mas o código é diferente do deste notebook (ajustes depois da versão)`
+      : `A Pi tem ${st.remote_version ? `o agent <strong>${escapeHtml(st.remote_version)}</strong>` : "outra versão do agent"}; o notebook tem o <strong>${escapeHtml(st.local_version)}</strong>`;
+    box = `<div class="pi-state move"><span class="k">Agent diferente do notebook${st.running ? "" : " · parado"}</span>${what}. Atualizar leva segundos e não mexe em config nem no token. Se preferir, dá pra pular.</div>`;
+  }
+  const warn = st && st.installed && !st.udev ? `<p class="msg err">Regra do botão (udev) ausente — use <strong>Reinstalar tudo</strong> para o ESP aparecer como <code>/dev/replay-button</code>.</p>` : "";
+
+  const extras = [
+    mode !== "install" ? `<button type="button" class="btn ghost" id="full">Reinstalar tudo</button>` : "",
+    mode === "update" || err ? `<button type="button" class="btn ghost" id="skip">Pular</button>` : "",
+    `<button type="button" class="btn ghost" id="recheck">Verificar de novo</button>`,
+  ].join("");
+
   panel.innerHTML = `
-    <p class="hint">Copia <code>edge/</code> e roda <code>install.sh</code>. Pode levar vários minutos — não fecha o terminal do setup.</p>
-    ${field("Senha sudo (confirma)", "sudoPassword", { type: "password" })}
-    ${actions(
-      "Instalar na Pi",
-      `<button type="button" class="btn ghost" id="upd">Só atualizar agent</button>`,
-    )}
+    ${box}
+    ${warn}
+    ${mode === "skip" ? "" : field("Senha sudo (confirma)", "sudoPassword", { type: "password" })}
+    ${actions(primary, extras)}
   `;
   bindInputs(panel);
-  $("#go").onclick = (ev) =>
-    withBusy(ev.currentTarget, async () => {
+
+  const install = (btn) =>
+    withBusy(btn, async () => {
       if (!state.sudoPassword) throw new Error("Senha sudo vazia — volta no passo 3");
       setMsg("Instalando… aguarda", true);
       showLog("scp + install.sh em andamento…");
       const r = await api("/api/bootstrap", "POST", piBody({ hostname: state.hostname }));
       showLog(r.log || "ok");
-      setMsg("Install ok", true);
-      state.done.add("bootstrap");
-      state.step = "device";
-      render();
+      goNext("Install ok");
     }, "Instalando…").catch((e) => {
       showLog(e.detail || e.message || String(e));
       setMsg(String(e.message || e).split("\n")[0], false);
     });
 
-  $("#upd").onclick = (ev) =>
-    withBusy(ev.currentTarget, async () => {
+  const update = (btn) =>
+    withBusy(btn, async () => {
       if (!state.sudoPassword) throw new Error("Senha sudo necessária");
       const r = await api("/api/agent/update", "POST", piBody());
       showLog(JSON.stringify(r.health || r.detail, null, 2));
-      // Pi já instalada: atualizar o agent basta pra seguir.
-      state.done.add("bootstrap");
-      state.step = "device";
-      render();
-      setMsg(r.health?.agent_version ? `Agent ${r.health.agent_version} · siga com o device` : "Agent atualizado", true);
+      goNext(r.health?.agent_version ? `Agent ${r.health.agent_version} rodando · siga com o device` : "Agent atualizado");
     }, "Atualizando…").catch((e) => {
       showLog(e.detail || e.message || String(e));
       setMsg(String(e.message || e).split("\n")[0], false);
     });
+
+  $("#go").onclick = (ev) => {
+    if (mode === "skip") return goNext("Instalação já estava em dia");
+    if (mode === "update") return update(ev.currentTarget);
+    return install(ev.currentTarget);
+  };
+  $("#recheck").onclick = () => renderBootstrap();
+  if ($("#full")) {
+    $("#full").onclick = (ev) => {
+      if (!state.sudoPassword) {
+        // campo da senha some no modo "tudo certo": pede antes
+        drawBootstrap({ ...st, same_agent: false, running: false }, "");
+        return setMsg("Preencha a senha sudo e clique em Reinstalar tudo de novo", false);
+      }
+      if (confirm("Reinstalar tudo (pacotes, serviço, udev)? Leva alguns minutos. Config e token ficam.")) install(ev.currentTarget);
+    };
+  }
+  if ($("#skip")) {
+    $("#skip").onclick = () => {
+      if (mode === "install" && !confirm("Pular sem verificar a instalação?")) return;
+      goNext("Passo 5 pulado");
+    };
+  }
 }
 
 function agoText(utc) {

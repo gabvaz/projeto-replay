@@ -6,6 +6,8 @@
  */
 import { createServer } from "node:http";
 import { existsSync, createReadStream, statSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { networkInterfaces } from "node:os";
@@ -1140,6 +1142,45 @@ async function handleApi(req, res, url) {
         tunnels.delete(key);
       }
       return send(res, 200, { ok: true });
+    }
+
+    // Passo 5: a Pi já tem o agent? É igual ao do notebook? (não precisa de sudo)
+    if (req.method === "POST" && url.pathname === "/api/agent/status") {
+      const { host, user } = piOpts(await readJson(req));
+      if (!host) return send(res, 400, { ok: false, error: "host_required" });
+      const agent = path.join(repoEdgeDir(), "agent.mjs");
+      const localSrc = existsSync(agent) ? await readFile(agent, "utf8") : "";
+      const localHash = createHash("sha256").update(localSrc.replace(/\r/g, "")).digest("hex");
+      const localVersion = (localSrc.match(/const AGENT_VERSION = "([^"]+)"/) || [])[1] || "";
+      const script = [
+        // compara sem \r: do Windows o arquivo chega com CRLF
+        "echo FILE:$(test -f /opt/replay/agent.mjs && tr -d '\\r' < /opt/replay/agent.mjs | sha256sum | cut -d' ' -f1)",
+        "echo SVC:$(systemctl is-active replay-agent 2>/dev/null)",
+        "echo NODE:$(node -v 2>/dev/null)",
+        "echo UDEV:$(test -f /etc/udev/rules.d/99-replay-button.rules && echo ok)",
+        "echo HEALTH:$(curl -sS --max-time 4 http://127.0.0.1:8788/health 2>/dev/null | head -c 4000)",
+      ].join("\n");
+      const r = await sshExec(host, user, script, { timeoutMs: 30_000 });
+      if (!r.ok) return send(res, 500, { ok: false, error: "ssh_failed", detail: r.stderr || r.stdout });
+      const get = (k) => (String(r.stdout).split(/\r?\n/).find((l) => l.startsWith(`${k}:`)) || "").slice(k.length + 1).trim();
+      let health = null;
+      try {
+        health = JSON.parse(get("HEALTH"));
+      } catch {
+        /* agent fora do ar */
+      }
+      const remoteHash = get("FILE");
+      return send(res, 200, {
+        ok: true,
+        installed: Boolean(remoteHash) && get("SVC") !== "" && Boolean(get("NODE")),
+        same_agent: Boolean(remoteHash) && remoteHash === localHash,
+        service: get("SVC") || "ausente",
+        running: get("SVC") === "active" && Boolean(health),
+        node: get("NODE"),
+        udev: get("UDEV") === "ok",
+        remote_version: health?.agent_version || "",
+        local_version: localVersion,
+      });
     }
 
     if (req.method === "POST" && url.pathname === "/api/agent/update") {
