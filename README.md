@@ -39,7 +39,7 @@ Duas topologias de rede (wizard, passo 7):
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
 Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
 
-> **Estado (14/12/2026):** produção = `main` (deploy `c56f3681`, manutenção remota). Migrations aplicadas em produção até a **0012**. Bookmark do Time Travel antes da 0012: `00003da1-0000006a-00005141-461f1964d98d88bd16bedca48ff81602`.
+> **Estado (14/12/2026):** produção = `main` (versão `bbbe93b1`, rede resiliente / agent 0.8.0). Migrations em produção até a **0013**. Bookmark do Time Travel antes da 0013: `00003da1-000000c6-00005141-47a077d55a32ce59b70a11450563e25d`.
 
 URLs públicas:
 
@@ -83,8 +83,13 @@ npm run typecheck
 npx wrangler d1 time-travel info replay-db          # anote o bookmark (ponto de restauração)
 npx wrangler d1 migrations list replay-db --remote  # o que está pendente
 npm run db:migrate:remote                           # 1º banco…
-npm run deploy                                      # …depois o código (build web + wrangler deploy)
+npm run build:agent && npm run build:web            # …depois o código:
+npx wrangler versions upload --message "…"          # sobe SEM tráfego → imprime a "Version Preview URL"
+# testar na prévia: /, /arenas/<arena>, /painel, /api/health (todos 200)
+npx wrangler versions deploy <version-id>@100% -y   # só então vai pra produção
 ```
+
+> **Por que prévia:** em 14/12 um `npm run deploy` subiu com o `index.html` quebrado (500 em todas as páginas, API ok) — a mesma build, reenviada, funcionou. Testar a prévia antes de promover evita derrubar o site. `npm run deploy` direto continua existindo, mas só pra emergência.
 
 - Migration **antes** do deploy: código novo pode gravar valores que o banco antigo recusa (ex.: CHECK de `device_events`).
 - Teste local antes: `rm -rf .wrangler/state && npm run db:migrate:local`, semear dados, `npm run build:web && npx wrangler dev --local`.

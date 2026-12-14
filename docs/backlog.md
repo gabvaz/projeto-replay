@@ -10,7 +10,7 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 
 ## Na Pi / campo
 
-- [ ] Passo 5 → **Instalar manutenção remota** (de novo: agora inclui o `loop-guard`) + **Atualizar agent** (0.8.0). Depois, painel → Remoto → Diagnóstico.
+- [ ] Passo 5 → **Instalar manutenção remota** (de novo: agora inclui o `loop-guard`) + **Atualizar agent** (0.8.0) — Worker com 0.8.0 já em produção. Depois, painel → Remoto → Diagnóstico.
 - [ ] Instalar **Tailscale no notebook** de campo (o Procurar Pi já tenta o 100.x da Pi).
 
 ## Ideias (não combinadas)

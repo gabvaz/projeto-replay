@@ -31,7 +31,7 @@ npm run setup              # wizard
 
 ## Regras
 
-- **Produção só com pedido explícito.** Ordem: typecheck → `wrangler d1 time-travel info replay-db` (anote o bookmark) → `db:migrate:remote` → `deploy` → conferir `/api/health`, uma página de quadra e o `last_seen_at` do device. Detalhes em README › Deploy.
+- **Produção só com pedido explícito.** Ordem: typecheck → `wrangler d1 time-travel info replay-db` (anote o bookmark) → `db:migrate:remote` → `wrangler versions upload` (prévia) → testar a Preview URL → `wrangler versions deploy <id>@100%` → conferir `/`, uma página de quadra, `/api/health` e o `last_seen_at` do device. Página 500 depois de promover → `wrangler rollback <versão anterior>` na hora. Detalhes em README › Deploy.
 - **Migration antes do código** que depende dela. Nunca edite migration já aplicada; crie a próxima.
 - **Segredos:** `.env`, `.dev.vars`, `edge/.env`, tokens e senhas de câmera nunca vão pro git nem pra saída de comandos/logs. Redija URLs RTSP (`rtsp://user:***@`).
 - **Equipamento de terceiros:** nunca mude IP/senha/config de câmera, gravador ou roteador do local sem autorização. Probe de RTSP para no primeiro 401 (senha errada repetida bloqueia conta Hikvision/Intelbras). Câmera em comodato de outra empresa não é da arena.
