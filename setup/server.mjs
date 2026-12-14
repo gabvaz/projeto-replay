@@ -929,6 +929,24 @@ async function handleApi(req, res, url) {
       return send(res, r.ok ? 200 : 404, r);
     }
 
+    // Quais IPs respondem agora (ping OU porta RTSP 554/80), visto da Pi. Um SSH só.
+    if (req.method === "POST" && url.pathname === "/api/net/reach") {
+      const body = await readJson(req);
+      const { host, user } = piOpts(body);
+      const ips = (Array.isArray(body.ips) ? body.ips : []).map(String).filter((ip) => /^\d{1,3}(\.\d{1,3}){3}$/.test(ip)).slice(0, 32);
+      if (!host) return send(res, 400, { ok: false, error: "host_required" });
+      if (!ips.length) return send(res, 200, { ok: true, reach: {} });
+      const script = ips
+        .map((ip) => `( if ping -c 1 -W 1 ${ip} >/dev/null 2>&1 || timeout 1 bash -c 'echo > /dev/tcp/${ip}/554' 2>/dev/null || timeout 1 bash -c 'echo > /dev/tcp/${ip}/80' 2>/dev/null; then echo "R ${ip} 1"; else echo "R ${ip} 0"; fi ) &`)
+        .concat(["wait"])
+        .join("\n");
+      const r = await sshExec(host, user, script, { timeoutMs: 30_000 });
+      if (!r.ok && !r.stdout) return send(res, 500, { ok: false, error: "ssh_failed", detail: r.stderr });
+      const reach = {};
+      for (const m of String(r.stdout).matchAll(/^R (\S+) ([01])$/gm)) reach[m[1]] = m[2] === "1";
+      return send(res, 200, { ok: true, reach });
+    }
+
     if (req.method === "POST" && url.pathname === "/api/net/ping") {
       const body = await readJson(req);
       const { host, user } = piOpts(body);

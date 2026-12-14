@@ -1478,6 +1478,35 @@ function friendlyCourtName(key) {
   return m ? `Quadra ${m[1]}` : key;
 }
 
+/**
+ * Câmeras do cameras.json da Pi → só as que respondem agora (ping/554/80, visto da Pi).
+ * Se nenhuma responde, devolve todas (talvez estejam ligando) com aviso.
+ */
+async function loadCamsFromPi() {
+  const cfg = await loadPiConfig(true);
+  const all = camsFromConfig(cfg.cameras);
+  const buttons = Array.isArray(cfg.cameras?.buttons) ? cfg.cameras.buttons : [];
+  if (!all.length) return { cams: [], buttons, off: [], note: "" };
+  let reach = {};
+  try {
+    reach = (await api("/api/net/reach", "POST", piBody({ ips: all.map((c) => c.ip).filter(Boolean) }))).reach || {};
+  } catch {
+    return { cams: all, buttons, off: [], note: "não deu pra testar quais estão na rede" };
+  }
+  const on = all.filter((c) => c.ip && reach[c.ip]);
+  const off = all.filter((c) => !(c.ip && reach[c.ip]));
+  if (!on.length) return { cams: all, buttons, off: [], note: "nenhuma respondeu agora — mantive todas; confira cabo/PoE" };
+  const keys = new Set(on.map((c) => c.court_key));
+  return { cams: on, buttons: buttons.filter((b) => keys.has(b.court_key)), off, note: "" };
+}
+
+function loadedMsg(r) {
+  const bits = [`${r.cams.length} câmera(s) na rede carregada(s) da Pi`];
+  if (r.off.length) bits.push(`fora da rede, não carregada(s): ${r.off.map((c) => `${c.court_key || "?"} (${c.ip || "sem IP"})`).join(", ")}`);
+  if (r.note) bits.push(r.note);
+  return `${bits.join(" · ")} · confira o COURT_KEY`;
+}
+
 function isPristineCams() {
   return state.cameras.length === 1 && !state.cameras[0].ip && !state.cameras[0].court_key && !state.cameras[0].rtsp;
 }
@@ -1508,15 +1537,14 @@ function renderCameras() {
   if (!state.camsLoaded && isPristineCams() && state.sudoPassword) {
     state.camsLoaded = true;
     panel.innerHTML = `<p class="hint">Lendo o cameras.json da Pi…</p>`;
-    loadPiConfig(true)
-      .then((cfg) => {
-        const cams = camsFromConfig(cfg.cameras);
-        if (cams.length) {
-          state.cameras = cams;
-          state.buttons = Array.isArray(cfg.cameras?.buttons) ? cfg.cameras.buttons : state.buttons;
+    loadCamsFromPi()
+      .then((r) => {
+        if (r.cams.length) {
+          state.cameras = r.cams;
+          state.buttons = r.buttons;
         }
         renderCameras();
-        if (cams.length) setMsg(`${cams.length} câmera(s) carregada(s) da Pi · confira o COURT_KEY de cada uma`, true);
+        if (r.cams.length) setMsg(loadedMsg(r), true);
       })
       .catch(() => renderCameras());
     return;
@@ -1628,14 +1656,13 @@ function renderCameras() {
 
   $("#loadPi").onclick = (ev) =>
     withBusy(ev.currentTarget, async () => {
-      const cfg = await loadPiConfig(true);
-      const cams = camsFromConfig(cfg.cameras);
-      if (!cams.length) throw new Error("A Pi ainda não tem câmeras no cameras.json");
-      if (!isPristineCams() && !confirm("Trocar as câmeras desta tela pelas que estão salvas na Pi?")) return;
-      state.cameras = cams;
-      state.buttons = Array.isArray(cfg.cameras?.buttons) ? cfg.cameras.buttons : [];
+      const r = await loadCamsFromPi();
+      if (!r.cams.length) throw new Error("A Pi ainda não tem câmeras no cameras.json");
+      if (!isPristineCams() && !confirm("Trocar as câmeras desta tela pelas que estão salvas na Pi e respondem agora?")) return;
+      state.cameras = r.cams;
+      state.buttons = r.buttons;
       render();
-      setMsg(`${cams.length} câmera(s) e ${state.buttons.length} controle(s) carregados da Pi`, true);
+      setMsg(loadedMsg(r), true);
     }, "Lendo…").catch((e) => setMsg(String(e.message || e).split("\n")[0], false));
 
   panel.querySelectorAll("[data-del]").forEach((btn) => {
