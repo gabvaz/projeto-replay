@@ -518,7 +518,7 @@ export function CamerasManager({
               </Button>
             </div>
             <p className="text-xs text-zinc-500">
-              Depois clique em <strong>Gravar na Pi</strong>. O botão RF da quadra nova se cadastra pelo wizard (passo RF).
+              Depois clique em <strong>Gravar na Pi</strong>. O botão RF da quadra nova: <strong>+ botão</strong> na lista.
             </p>
             {addErr && <ErrorNote>{addErr}</ErrorNote>}
           </div>

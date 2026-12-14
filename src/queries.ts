@@ -172,7 +172,7 @@ export const DEVICE_STATS_SQL = ["press", "clip_ok", "clip_fail"]
 export const devicesStmt = (db: D1Database, env: Bindings, venueId: string) =>
   db
     .prepare(
-      `SELECT d.id, d.kind, d.name, d.agent_version, d.last_seen_at, d.last_payload, d.revoked_at,
+      `SELECT d.id, d.venue_id, d.kind, d.name, d.agent_version, d.last_seen_at, d.last_payload, d.revoked_at,
               d.created_at, CASE WHEN d.last_seen_at > datetime('now', ?) THEN 1 ELSE 0 END AS online,
               ${DEVICE_STATS_SQL}
        FROM devices d WHERE d.venue_id = ? ORDER BY d.revoked_at IS NOT NULL, d.name`,
