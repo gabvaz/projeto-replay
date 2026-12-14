@@ -223,6 +223,7 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
    - sem internet 5 min e o **hotspot de reserva visível** → entra nele; na reserva há 1 h → testa a rede da arena (1×/h) e volta se lá ainda não tiver internet. Na reserva só sobem replays dos últimos 30 min (poupa o 4G); o resto da fila espera;
    - sem internet 10 min → reconecta o Wi‑Fi/saídas de internet (o cabo das câmeras nunca é tocado); 30 min → reinicia a Pi (no máx. 1×/6 h);
    - porta das câmeras num perfil que não é o `cams` → volta pro `cams` na hora;
+   - adaptador USB‑Ethernet (eth1/enx…) com cabo e sem perfil → cria `loop-usb-<porta>` (DHCP, métrica 50) e liga: vira a saída principal e o Wi‑Fi fica de reserva (o NetworkManager da Pi não cria sozinho — achado do ensaio de 14/12);
    - cabo das câmeras na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`;
    - agent novo que não sobe em 5 min → volta o anterior.
    Fila offline: **1000 MB** (~200 replays). Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).

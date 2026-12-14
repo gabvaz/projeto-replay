@@ -11,6 +11,8 @@
 #     (Técnico desligou o hotspot e foi embora → o NetworkManager volta pra arena sozinho.)
 #  2. Sem internet 10 min → reconecta SÓ o Wi‑Fi/saídas de internet (1x/30 min) — o cabo das câmeras
 #     nunca é tocado (ensaio 14/12: o "networking off/on" derrubou a câmera); 30 min → reboot (1x/6 h).
+#  U. Adaptador USB‑Ethernet (eth1/enx…) com cabo e sem perfil → cria "loop-usb-<porta>" (DHCP, métrica 50:
+#     vira a saída principal; o Wi‑Fi fica de reserva). O NetworkManager da Pi não cria sozinho.
 #  C. Porta das câmeras (eth0) fora do perfil "cams" (ex.: perfil antigo netplan-eth0 pegou o cabo)
 #     → volta pro "cams" na hora; "cams" com prioridade alta e perfis concorrentes sem autoconnect.
 #  3. Cabo das câmeras na MESMA faixa do Wi‑Fi, sem rota própria e sem alcançar o roteador do Wi‑Fi
@@ -63,6 +65,20 @@ if [[ -n "$CAMS_DEV" ]] && nmcli -t -f NAME con show 2>/dev/null | grep -qx cams
     nmcli con up cams >/dev/null 2>&1
   fi
 fi
+
+# ---------------------------------------------- U. adaptador USB (internet por cabo)
+for dev in $(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1}'); do
+  [[ "$dev" == "${CAMS_DEV:-}" ]] && continue
+  [[ "$(cat "/sys/class/net/$dev/carrier" 2>/dev/null || echo 0)" == 1 ]] || continue
+  [[ -n "$(nmcli -g GENERAL.CONNECTION dev show "$dev" 2>/dev/null)" ]] && continue
+  con="loop-usb-$dev"
+  if ! nmcli -t -f NAME con show 2>/dev/null | grep -qx "$con"; then
+    nmcli con add type ethernet ifname "$dev" con-name "$con" ipv4.method auto ipv4.route-metric 50 \
+      ipv6.method auto connection.autoconnect yes connection.autoconnect-priority 50 >/dev/null 2>&1 &&
+      log "adaptador $dev com cabo e sem perfil → criado “$con” (DHCP, saída principal)"
+  fi
+  nmcli con up "$con" >/dev/null 2>&1 && log "$dev ligado ($con)"
+done
 
 # ------------------------------------------------------------- D. DNS
 if command -v tailscale >/dev/null && grep -q '^nameserver 100\.100\.100\.100' /etc/resolv.conf 2>/dev/null; then

@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.9.0";
+const AGENT_VERSION = "0.9.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1554,12 +1554,24 @@ async function runCommands(list) {
   if (runningCommands) return;
   runningCommands = true;
   try {
-    while (commandQueue.length) await runCommand(commandQueue.shift());
+    while (commandQueue.length) {
+      const cmd = commandQueue.shift();
+      await runCommand(cmd);
+      if (RESTARTS_AGENT.has(cmd.type)) {
+        restartingUntil = Date.now() + 30_000;
+        commandQueue.length = 0; // o resto já foi marcado como entregue; a nuvem marca como falhou depois
+        break;
+      }
+    }
   } finally {
     runningCommands = false;
     if (queuedIds.size > 500) queuedIds.clear();
   }
 }
+
+/** Comando que reinicia o agent rodou: para de pedir comandos (o que chegasse agora se perderia no restart). */
+let restartingUntil = 0;
+const RESTARTS_AGENT = new Set(["set_cameras", "restart_agent", "update_agent"]);
 
 /** Painel em uso: heartbeat a cada 5 s por 5 min depois de um comando (respostas rápidas). */
 const FAST_HEARTBEAT_SEC = 5;
@@ -1683,6 +1695,7 @@ function readPiHealth() {
 }
 
 async function sendHeartbeat() {
+  if (Date.now() < restartingUntil) return;
   const hourAgo = Date.now() - 3600_000;
   let segments = 0;
   let bufferAlive = false;

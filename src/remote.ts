@@ -96,6 +96,15 @@ export async function takePendingCommands(db: D1Database, deviceId: string) {
     )
     .bind(deviceId)
     .all<{ id: string; type: CommandType; args: string | null }>();
+  // Entregue e sem resposta há 10 min (a Pi reiniciou no meio): fecha como falhou, senão fica "executando" pra sempre.
+  await db
+    .prepare(
+      `UPDATE device_commands SET status = 'failed', done_at = datetime('now'),
+         output = 'A Pi recebeu mas não respondeu (reiniciou no meio?). Mande de novo.'
+       WHERE device_id = ? AND status = 'sent' AND sent_at < datetime('now', '-10 minutes')`,
+    )
+    .bind(deviceId)
+    .run();
   if (!results.length) return [];
   // Entregue = sai da fila; senhas (Wi‑Fi, câmera) são apagadas do banco nesse momento (só a Pi precisava delas).
   await db.batch(
