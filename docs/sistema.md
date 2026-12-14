@@ -70,6 +70,7 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 | `OUTBOX_DIR` / `OUTBOX_MAX_MB` | `/var/lib/replay/outbox` / 200 | Fila offline (todo `.json` ali é clip!) |
 | `CAM_STATE_FILE` | `<dirname(OUTBOX_DIR)>/cam-state.json` | IP reencontrado / MAC aprendido |
 | `HEARTBEAT_SEC` / `EDGE_PORT` | 60 / 8788 | |
+| `DEVICE_ID` / `DEVICE_VENUE_ID` | — | Só informativo: o wizard grava pra saber de qual device/arena a Pi é (o agent ignora) |
 
 ¹ Escrito no `edge.env` por `install.sh` / wizard (igual ao `edge/.env.example`); entre parênteses, o padrão do código quando a variável falta.
 

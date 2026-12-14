@@ -47,8 +47,8 @@ npm run setup              # wizard
 - **Pi 3 B+:** ~900 MB RAM, `MemoryMax=500M`; buffer em `/dev/shm`. Nada de deps pesadas.
 - **Wizard → Pi:** `sshExec` manda script e senha sudo em base64 (OpenSSH do Windows quebra stdin). Linha de comando do Windows tem limite (~32 k): scripts grandes vão por `scp` pra `/tmp/<nome>` (`pushPiTool`), não inline.
 - **`scp -r` numa pasta que já existe** copia pra dentro dela (`~/edge/edge`). O bootstrap copia pra `~/edge.new` e troca.
-- **Wizard guarda o progresso só na aba** (recarregar volta ao passo 1) e o passo 8 **regrava** o `cameras.json` inteiro.
-- **Slugs:** `courts.public_key` é único global; `venues.public_key` segue `/^[a-z0-9-]{3,32}$/` e é gerado do nome (`uniqueVenueKey` em `admin.ts`).
+- **Wizard:** progresso em `localStorage` (`loop-setup-v1`, **nunca** senhas/RTSP); o passo 8 carrega o `cameras.json` da Pi e o salvar **regrava o arquivo inteiro**. Arquivo com segredo vai pra Pi por `writeRootFile` (base64 no script sudo), nunca por `/tmp`. `edge.env` é mesclado (`mergeEnv`) e guarda `DEVICE_ID`/`DEVICE_VENUE_ID` pra saber de qual device/arena a Pi é.
+- **Slugs:** `courts.public_key` é único global (o wizard bloqueia COURT_KEY de outra arena — senão o upload é recusado); `venues.public_key` segue `/^[a-z0-9-]{3,32}$/` e é gerado do nome (`uniqueVenueKey` em `admin.ts`).
 - **Tempo:** D1 guarda UTC `YYYY-MM-DD HH:MM:SS`; "hoje" da UI é Brasília fixo (UTC‑3) — use `todayBrt()` / `brtDayStartUtc()`.
 - **URLs públicas:** use os helpers de `web/src/routes.ts` (`paths.court(arena, quadra)`, `courtHref`), nunca string solta. URLs antigas (`/quadra`, `/q`, `/c`, `/galeria`, `/g`, `/v`) precisam continuar redirecionando — tem QR impresso.
 

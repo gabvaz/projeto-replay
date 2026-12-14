@@ -72,8 +72,53 @@ const state = {
   showAllDevices: false,
   lastAssigned: "",
   aliasPersist: true,
+  /** slug público da arena escolhida + quadras dela (pra validar COURT_KEY) */
+  venueKey: "",
+  venueCourts: [],
+  /** o que já está na Pi (/etc/replay): device atual, cameras.json */
+  piConfig: null,
+  devices: null,
+  camsLoaded: false,
   done: new Set(),
 };
+
+/* Progresso sobrevive a recarregar a página. Senhas (sudo, câmeras) e RTSP nunca vão pro storage. */
+const LS_KEY = "loop-setup-v1";
+const PERSIST_KEYS = [
+  "step", "email", "venueId", "venueName", "venueKey", "host", "user", "hostname",
+  "deviceName", "netMode", "piHostname", "listenSec", "aliasPersist",
+];
+
+function saveProgress() {
+  try {
+    const d = { done: [...state.done] };
+    for (const k of PERSIST_KEYS) d[k] = state[k];
+    localStorage.setItem(LS_KEY, JSON.stringify(d));
+  } catch {
+    /* storage indisponível: segue sem salvar */
+  }
+}
+
+function loadProgress() {
+  try {
+    const d = JSON.parse(localStorage.getItem(LS_KEY) || "null");
+    if (!d || typeof d !== "object") return;
+    for (const k of PERSIST_KEYS) if (k in d) state[k] = d[k];
+    state.done = new Set(Array.isArray(d.done) ? d.done : []);
+    if (!STEPS.some((x) => x.id === state.step)) state.step = "login";
+  } catch {
+    /* ignora progresso corrompido */
+  }
+}
+
+function resetProgress() {
+  try {
+    localStorage.removeItem(LS_KEY);
+  } catch {
+    /* nada */
+  }
+  location.reload();
+}
 
 let rfPollTimer = null;
 let busyDepth = 0;
@@ -145,8 +190,11 @@ function renderSteps() {
       .join(" ");
     const disabled = canVisit(s.id) ? "" : "disabled";
     return `<button type="button" data-step="${s.id}" class="${cls}" ${disabled}>${s.label}</button>`;
-  }).join("");
-  nav.querySelectorAll("button").forEach((btn) => {
+  }).join("") + `<button type="button" class="reset" id="resetWizard" title="Apaga o progresso salvo neste navegador">↺ Recomeçar</button>`;
+  $("#resetWizard").onclick = () => {
+    if (confirm("Recomeçar o wizard do passo 1? (não mexe na Pi nem na nuvem)")) resetProgress();
+  };
+  nav.querySelectorAll("button[data-step]").forEach((btn) => {
     btn.onclick = () => {
       if (btn.disabled) return;
       const id = btn.dataset.step;
@@ -285,25 +333,41 @@ async function renderArena() {
         const name = $("#newName").value.trim();
         if (!name) return setMsg("Nome obrigatório", false);
         const created = await api("/api/venues", "POST", { name, status: "onboarding" });
-        state.venueId = created.id;
-        state.venueName = name;
-        state.done.add("arena");
-        state.step = "pi";
-        render();
+        await chooseVenue(created.id, name);
       }, "Criando…").catch((e) => setMsg(String(e.message || e), false));
 
-    $("#go").onclick = () => {
-      const sel = $("#venue");
-      state.venueId = sel.value;
-      state.venueName = sel.selectedOptions[0]?.textContent || "";
-      state.done.add("arena");
-      state.step = "pi";
-      render();
-    };
+    $("#go").onclick = (ev) =>
+      withBusy(ev.currentTarget, async () => {
+        const sel = $("#venue");
+        if (!sel.value) throw new Error("Escolha ou crie uma arena");
+        await chooseVenue(sel.value, sel.selectedOptions[0]?.textContent || "");
+      }, "…").catch((e) => setMsg(String(e.message || e), false));
   } catch (e) {
     panel.innerHTML = `<p class="msg err">${escapeHtml(e.message)}</p>${actions("Tentar de novo")}`;
     $("#go").onclick = () => render();
   }
+}
+
+/** Slug + quadras da arena (o COURT_KEY é único no sistema todo, não por arena). */
+async function loadVenue() {
+  if (!state.venueId) return;
+  const d = await api(`/api/venues/${state.venueId}/detail`);
+  state.venueKey = d.venue?.public_key || "";
+  state.venueName = d.venue?.name || state.venueName;
+  state.venueCourts = (d.courts || []).map((c) => ({ id: c.id, name: c.name, key: c.public_key }));
+}
+
+async function chooseVenue(id, name) {
+  if (id !== state.venueId) {
+    state.devices = null;
+    state.deviceName = `Pi ${name}`.slice(0, 60);
+  }
+  state.venueId = id;
+  state.venueName = name;
+  await loadVenue();
+  state.done.add("arena");
+  state.step = "pi";
+  render();
 }
 
 function renderPi() {
@@ -628,32 +692,153 @@ function renderBootstrap() {
       if (!state.sudoPassword) throw new Error("Senha sudo necessária");
       const r = await api("/api/agent/update", "POST", piBody());
       showLog(JSON.stringify(r.health || r.detail, null, 2));
-      setMsg(r.health?.agent_version ? `Agent ${r.health.agent_version}` : "Agent atualizado", true);
+      // Pi já instalada: atualizar o agent basta pra seguir.
+      state.done.add("bootstrap");
+      state.step = "device";
+      render();
+      setMsg(r.health?.agent_version ? `Agent ${r.health.agent_version} · siga com o device` : "Agent atualizado", true);
     }, "Atualizando…").catch((e) => {
       showLog(e.detail || e.message || String(e));
       setMsg(String(e.message || e).split("\n")[0], false);
     });
 }
 
+function agoText(utc) {
+  if (!utc) return "nunca";
+  const t = Date.parse(`${String(utc).replace(" ", "T")}Z`);
+  if (!Number.isFinite(t)) return String(utc);
+  const min = Math.round((Date.now() - t) / 60000);
+  if (min < 1) return "agora";
+  if (min < 60) return `há ${min} min`;
+  const h = Math.round(min / 60);
+  if (h < 48) return `há ${h} h`;
+  return `há ${Math.round(h / 24)} dias`;
+}
+
+async function loadPiConfig(force = false) {
+  if (state.piConfig && !force) return state.piConfig;
+  state.piConfig = await api("/api/pi/config", "POST", piBody());
+  return state.piConfig;
+}
+
+async function loadDevices(force = false) {
+  if (state.devices && !force) return state.devices;
+  const d = await api("/api/devices");
+  state.devices = d.devices || [];
+  return state.devices;
+}
+
+function deviceLabel(d) {
+  const seen = d.online ? "online" : d.last_seen_at ? `visto ${agoText(d.last_seen_at)}` : "ainda sem contato";
+  return `${d.name} · ${d.venue_name || "?"} · ${seen}${d.agent_version ? ` · agent ${d.agent_version}` : ""}`;
+}
+
 function renderDevice() {
+  panel.innerHTML = `<p class="hint">Lendo o que já está na Pi…</p>`;
+  if (!state.sudoPassword) {
+    panel.innerHTML = `<p class="msg err">Senha sudo vazia — volte no passo 3.</p>`;
+    return;
+  }
+  Promise.all([loadPiConfig(true), loadDevices(true)])
+    .then(() => drawDevice())
+    .catch((e) => {
+      panel.innerHTML = `<p class="msg err">${escapeHtml(String(e.message || e).split("\n")[0])}</p>${actions("Tentar de novo", `<button type="button" class="btn ghost" id="forceNew">Criar device mesmo assim</button>`)}`;
+      showLog(e.detail || "");
+      $("#go").onclick = () => renderDevice();
+      $("#forceNew").onclick = () => {
+        state.piConfig = { has_token: false };
+        state.devices = state.devices || [];
+        drawDevice();
+      };
+    });
+}
+
+function drawDevice() {
+  const cfg = state.piConfig || {};
+  const all = state.devices || [];
+  const active = all.filter((d) => !d.revoked_at);
+  const current = cfg.device_id ? all.find((d) => d.id === cfg.device_id) : null;
+  const sameVenue = current && current.venue_id === state.venueId && !current.revoked_at;
+  const target = escapeHtml(state.venueName || "arena escolhida");
+
+  // Candidatos a "device antigo desta Pi" quando o edge.env não diz qual é (instalação antiga).
+  let revokeOptions = [];
+  let revokeDefault = "";
+  let stateHtml = "";
+  if (current && !current.revoked_at) {
+    revokeOptions = [current];
+    revokeDefault = sameVenue ? "" : current.id;
+    stateHtml = sameVenue
+      ? `<div class="pi-state"><span class="k">Esta Pi já é um device desta arena</span><strong>${escapeHtml(deviceLabel(current))}</strong></div>`
+      : `<div class="pi-state move"><span class="k">Mudança de arena</span>Esta Pi está registrada em <strong>${escapeHtml(current.venue_name || "?")}</strong> (${escapeHtml(current.name)}). Vai virar um device novo em <strong>${target}</strong>; o antigo é revogado e para de aparecer como offline no painel. Os replays antigos continuam na outra arena.</div>`;
+  } else if (cfg.has_token) {
+    revokeOptions = active;
+    const online = active.filter((d) => d.online);
+    revokeDefault = online.length === 1 ? online[0].id : "";
+    stateHtml = `<div class="pi-state move"><span class="k">A Pi já tem token (instalação antiga, sem identificação)</span>Se ela estava em uso em outro device, escolha qual revogar — ${online.length === 1 ? "o único online agora está marcado (provavelmente esta Pi)" : "confira pelo nome e pelo último contato"}.</div>`;
+  } else {
+    stateHtml = `<div class="pi-state"><span class="k">Pi sem device</span>Primeira instalação: cria o device em <strong>${target}</strong>.</div>`;
+  }
+
+  const revokeHtml = revokeOptions.length
+    ? `<label>Revogar device antigo desta Pi
+        <select id="revokeId">
+          <option value="">— não revogar —</option>
+          ${revokeOptions.map((d) => `<option value="${escapeAttr(d.id)}" ${d.id === revokeDefault ? "selected" : ""}>${escapeHtml(deviceLabel(d))}</option>`).join("")}
+        </select>
+      </label>
+      <p class="hint">Revogar invalida o token antigo na nuvem. Só faça com o device que era <strong>desta</strong> Pi — outra Pi com esse token para de enviar replays.</p>`
+    : "";
+
   panel.innerHTML = `
-    <p class="hint">Cria o device na arena e grava <code>EDGE_TOKEN</code> no Pi. COURT_KEY legado opcional se for usar só <code>cameras.json</code>.</p>
-    ${field("Nome do device", "deviceName")}
-    ${field("COURT_KEY legado (opcional)", "courtKey", { placeholder: "quadra-1" })}
-    ${actions("Criar device + gravar env")}
+    <p class="hint">Device = a Pi registrada numa arena (token em <code>/etc/replay/edge.env</code>). Arena escolhida: <strong>${target}</strong>.</p>
+    ${stateHtml}
+    ${sameVenue ? "" : `${field("Nome do device", "deviceName")}${revokeHtml}`}
+    ${sameVenue ? actions("Manter device atual", `<button type="button" class="btn ghost" id="newDev">Criar device novo</button>`) : actions(`Criar device em ${target}`)}
   `;
   bindInputs(panel);
-  $("#go").onclick = (ev) =>
-    withBusy(ev.currentTarget, async () => {
-      const r = await api("/api/device", "POST", piBody({
-        venue_id: state.venueId,
-        name: state.deviceName,
-        court_key: state.courtKey,
-      }));
-      setMsg(`Device ${r.device_id} · token gravado`, true);
+
+  const create = async (revokeId) => {
+    const r = await api("/api/device", "POST", piBody({
+      venue_id: state.venueId,
+      name: state.deviceName,
+      revoke_device_id: revokeId || "",
+    }));
+    state.piConfig = null;
+    state.devices = null;
+    state.done.add("device");
+    state.step = "net";
+    render();
+    let msg = `Device criado · token gravado na Pi`;
+    if (r.revoked) msg += r.revoked.ok ? " · antigo revogado" : ` · NÃO revogou o antigo (${r.revoked.error}) — revogue no painel`;
+    setMsg(msg, !r.revoked || r.revoked.ok);
+  };
+
+  if (sameVenue) {
+    $("#go").onclick = () => {
       state.done.add("device");
       state.step = "net";
       render();
+      setMsg(`Mantido: ${current.name}`, true);
+    };
+    $("#newDev").onclick = () => {
+      // força o formulário de criação, oferecendo revogar o atual
+      state.piConfig = { ...cfg, device_id: "", has_token: true };
+      state.devices = [current];
+      drawDevice();
+    };
+    return;
+  }
+
+  $("#go").onclick = (ev) =>
+    withBusy(ev.currentTarget, async () => {
+      if (!state.deviceName.trim()) throw new Error("Nome do device vazio");
+      const revokeId = $("#revokeId")?.value || "";
+      if (revokeId) {
+        const d = revokeOptions.find((x) => x.id === revokeId);
+        if (!confirm(`Criar o device novo e revogar "${d ? d.name : revokeId}"?`)) return;
+      }
+      await create(revokeId);
     }, "Gravando…").catch((e) => setMsg(String(e.message || e), false));
 }
 
@@ -673,9 +858,10 @@ function renderNetStatus() {
       </div>
       <div class="status-item ${ethOk ? "ok" : ""}">
         <span class="k">Rede cams</span>
-        ${ethOk ? "192.168.10.1/24 ok" : "configure eth0 → 192.168.10.1/24"}
+        ${ethOk ? "192.168.10.1/24 ok" : s.eth_up ? "configure eth0 → 192.168.10.1/24" : "aguardando cabo"}
       </div>
-    </div>`;
+    </div>
+    ${s.eth_up ? "" : `<p class="msg err">Cabo da Pi sem sinal (eth0 DOWN): confira se o switch está ligado na tomada e o cabo está firme na porta <strong>Uplink</strong> e na Pi. Quando o sinal voltar, o IP 192.168.10.1 volta sozinho — clique em Atualizar status.</p>`}`;
 }
 
 function renderHostList() {
@@ -1120,6 +1306,14 @@ function renderNet() {
 
   $("#scanFactory").onclick = (ev) =>
     withBusy(ev.currentTarget, async () => {
+      const wl = (state.netStatus?.wlan_ipv4 || []).find((a) => a.startsWith("192.168.1."));
+      if (
+        wl &&
+        !confirm(
+          `O Wi‑Fi da Pi está em ${wl}, a mesma faixa do Scan factory.\n\nCom o cabo e o Wi‑Fi na mesma faixa, a lista mistura aparelhos do Wi‑Fi e a conexão com a Pi pode cair. Prefira a Pi no hotspot (outra faixa) para este scan.\n\nContinuar mesmo assim?`,
+        )
+      )
+        return;
       setMsg("Scan factory… (ajusta eth0 pra 192.168.1.50)", true);
       const r = await api("/api/net/scan", "POST", piBody({
         cidr: "192.168.1.0/24",
@@ -1165,7 +1359,94 @@ function renderNet() {
     .catch(() => {});
 }
 
+const COURT_KEY_RE = /^[a-z0-9-]{3,32}$/;
+
+/** Mostra o RTSP sem a senha (tela e mensagens). */
+function maskRtsp(u) {
+  return String(u || "").replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/i, "$1:***@");
+}
+
+function brandFromPath(p) {
+  if (/\/Streaming\/Channels/i.test(p)) return "hilook";
+  if (/\/cam\/realmonitor/i.test(p)) return "intelbras";
+  return "generico";
+}
+
+/** cameras.json da Pi → câmeras do wizard (IP, usuário e senha saem do RTSP). */
+function camsFromConfig(cfg) {
+  const list = Array.isArray(cfg?.cameras) ? cfg.cameras : [];
+  return list.map((c) => {
+    const cam = { ...emptyCam(), court_key: c.court_key || "", rtsp: c.rtsp || "", transport: c.transport === "udp" ? "udp" : "tcp", rotation: Number(c.rotation) || 0, mac: c.mac || "" };
+    try {
+      const u = new URL(String(c.rtsp || "").replace(/^rtsps?:/i, "http:"));
+      cam.ip = u.hostname;
+      cam.cam_user = decodeURIComponent(u.username || "admin");
+      cam.cam_password = decodeURIComponent(u.password || "");
+      if (u.port && u.port !== "554") cam.rtsp_port = u.port;
+      cam.brand = brandFromPath(u.pathname);
+    } catch {
+      /* RTSP fora do padrão: fica só no campo manual */
+    }
+    return cam;
+  });
+}
+
+/** Troca IP/usuário/senha dentro de um RTSP já existente, mantendo porta e caminho. */
+function rewriteRtsp(cam) {
+  const m = String(cam.rtsp || "").match(/^(rtsps?:\/\/)(?:[^@/]*@)?([^/:?#]+)(:\d+)?(.*)$/i);
+  if (!m || !cam.ip) return cam.rtsp;
+  const auth = `${encodeURIComponent(cam.cam_user || "admin")}:${encodeURIComponent(cam.cam_password || "")}@`;
+  return `${m[1]}${auth}${cam.ip.trim()}${m[3] || ""}${m[4] || ""}`;
+}
+
+function friendlyCourtName(key) {
+  const m = String(key).match(/quadra-?(\d+)$/i);
+  return m ? `Quadra ${m[1]}` : key;
+}
+
+function isPristineCams() {
+  return state.cameras.length === 1 && !state.cameras[0].ip && !state.cameras[0].court_key && !state.cameras[0].rtsp;
+}
+
+/**
+ * Garante as quadras na arena escolhida. COURT_KEY é único no sistema todo:
+ * se já for de OUTRA arena, para aqui (senão o upload do clip é recusado na nuvem).
+ */
+async function ensureCourts(keys) {
+  await loadVenue();
+  const mine = new Set(state.venueCourts.map((c) => c.key));
+  for (const key of keys) {
+    if (mine.has(key)) continue;
+    try {
+      await api(`/api/venues/${state.venueId}/courts`, "POST", { name: friendlyCourtName(key), public_key: key });
+    } catch (e) {
+      if (/public_key_taken|409/i.test(String(e.message || e))) {
+        const sug = state.venueKey ? `${state.venueKey}-${key}`.slice(0, 32) : `outra-${key}`;
+        throw new Error(`COURT_KEY "${key}" já é de outra arena. Use um nome único, ex.: "${sug}".`);
+      }
+      throw e;
+    }
+  }
+  await loadVenue();
+}
+
 function renderCameras() {
+  if (!state.camsLoaded && isPristineCams() && state.sudoPassword) {
+    state.camsLoaded = true;
+    panel.innerHTML = `<p class="hint">Lendo o cameras.json da Pi…</p>`;
+    loadPiConfig(true)
+      .then((cfg) => {
+        const cams = camsFromConfig(cfg.cameras);
+        if (cams.length) {
+          state.cameras = cams;
+          state.buttons = Array.isArray(cfg.cameras?.buttons) ? cfg.cameras.buttons : state.buttons;
+        }
+        renderCameras();
+        if (cams.length) setMsg(`${cams.length} câmera(s) carregada(s) da Pi · confira o COURT_KEY de cada uma`, true);
+      })
+      .catch(() => renderCameras());
+    return;
+  }
   const brandOpts = (selected) =>
     Object.entries(BRANDS)
       .map(([k, v]) => `<option value="${k}" ${k === selected ? "selected" : ""}>${v.label}</option>`)
@@ -1173,11 +1454,11 @@ function renderCameras() {
 
   const rows = state.cameras
     .map((c, i) => {
-      const preview = c.rtsp || buildRtsp(c) || "(vazio = testsrc)";
+      const preview = maskRtsp(c.rtsp || buildRtsp(c)) || "(vazio = testsrc)";
       return `
       <div class="card ${c.rtsp_ok ? "ok-border" : ""}" data-i="${i}">
         <div class="row">
-          <label>COURT_KEY<input data-cam="court_key" value="${escapeAttr(c.court_key)}" placeholder="quadra-1" /></label>
+          <label>COURT_KEY<input data-cam="court_key" value="${escapeAttr(c.court_key)}" placeholder="ex.: ${escapeAttr(state.venueKey ? `${state.venueKey}-quadra-${i + 1}` : `quadra-${i + 1}`)}" /></label>
           <label>Marca
             <select data-cam="brand">${brandOpts(c.brand || "intelbras")}</select>
           </label>
@@ -1196,8 +1477,13 @@ function renderCameras() {
           </label>
           <label>RTSP manual (opcional)<input data-cam="rtsp" value="${escapeAttr(c.rtsp || "")}" placeholder="auto pela marca/IP/senha" /></label>
         </div>
-        <div class="row">
+        <div class="row-3">
           <label>MAC (reencontra a câmera se o IP mudar)<input data-cam="mac" value="${escapeAttr(c.mac || "")}" placeholder="AA:BB:CC:DD:EE:FF" /></label>
+          <label>Rotação
+            <select data-cam="rotation">
+              ${[0, 90, 270].map((r) => `<option value="${r}" ${Number(c.rotation) === r ? "selected" : ""}>${r === 0 ? "0° (normal)" : `${r}° (câmera deitada)`}</option>`).join("")}
+            </select>
+          </label>
           <label>Modelo<input value="${escapeAttr(c.label || "")}" disabled placeholder="—" /></label>
         </div>
         <p class="rtsp-preview" data-preview>${escapeHtml(preview)}</p>
@@ -1215,9 +1501,17 @@ function renderCameras() {
 
   panel.innerHTML = `
     <p class="hint">Uma cam por quadra. <strong>Descobrir RTSP</strong> pergunta a URL exata pra câmera (ONVIF, qualquer marca) e, se ela não falar ONVIF, testa os caminhos conhecidos — parando no 1º erro de senha pra não bloquear a conta. Transport: <strong>tcp</strong>.</p>
+    <div class="pi-state">
+      <span class="k">COURT_KEY · arena ${escapeHtml(state.venueName || "?")}</span>
+      ${state.venueCourts.length
+        ? `Quadras desta arena: ${state.venueCourts.map((c) => `<code>${escapeHtml(c.key)}</code>`).join(" ")} — use uma delas ou crie outra.`
+        : `Arena ainda sem quadras: as que você digitar serão criadas.`}
+      O nome é <strong>único no sistema todo</strong> (vira a URL da quadra): numa arena nova use algo como <code>${escapeHtml(state.venueKey || "arena")}-quadra-1</code>.
+    </div>
     <div class="card-list">${rows}</div>
     <div class="actions">
       <button type="button" class="btn ghost" id="add">+ Câmera</button>
+      <button type="button" class="btn ghost" id="loadPi">Carregar da Pi</button>
       <button type="button" class="btn primary" id="go">Salvar cameras.json</button>
     </div>
     <p class="msg" id="msg"></p>
@@ -1227,10 +1521,23 @@ function renderCameras() {
     panel.querySelectorAll(".card").forEach((card) => {
       const i = Number(card.dataset.i);
       card.querySelectorAll("[data-cam]").forEach((el) => {
-        state.cameras[i][el.dataset.cam] = el.value;
+        const k = el.dataset.cam;
+        const prevVal = state.cameras[i][k];
+        state.cameras[i][k] = k === "court_key" ? el.value.trim().toLowerCase() : el.value;
+        // renomeou a quadra: controles RF que apontavam pra ela acompanham
+        if (k === "court_key" && prevVal && prevVal !== state.cameras[i][k]) {
+          for (const b of state.buttons) if (b.court_key === prevVal) b.court_key = state.cameras[i][k];
+        }
+        // RTSP já montado/carregado: IP, usuário e senha novos entram nele (caminho fica)
+        if (["ip", "cam_user", "cam_password"].includes(k) && prevVal !== el.value && state.cameras[i].rtsp) {
+          state.cameras[i].rtsp = rewriteRtsp(state.cameras[i]);
+          state.cameras[i].rtsp_ok = false;
+          const rtspEl = card.querySelector('[data-cam="rtsp"]');
+          if (rtspEl && rtspEl !== el) rtspEl.value = state.cameras[i].rtsp;
+        }
       });
       const prev = card.querySelector("[data-preview]");
-      if (prev) prev.textContent = state.cameras[i].rtsp || buildRtsp(state.cameras[i]) || "(vazio = testsrc)";
+      if (prev) prev.textContent = maskRtsp(state.cameras[i].rtsp || buildRtsp(state.cameras[i])) || "(vazio = testsrc)";
     });
   };
 
@@ -1244,6 +1551,18 @@ function renderCameras() {
     state.cameras.push(emptyCam());
     render();
   };
+
+  $("#loadPi").onclick = (ev) =>
+    withBusy(ev.currentTarget, async () => {
+      const cfg = await loadPiConfig(true);
+      const cams = camsFromConfig(cfg.cameras);
+      if (!cams.length) throw new Error("A Pi ainda não tem câmeras no cameras.json");
+      if (!isPristineCams() && !confirm("Trocar as câmeras desta tela pelas que estão salvas na Pi?")) return;
+      state.cameras = cams;
+      state.buttons = Array.isArray(cfg.cameras?.buttons) ? cfg.cameras.buttons : [];
+      render();
+      setMsg(`${cams.length} câmera(s) e ${state.buttons.length} controle(s) carregados da Pi`, true);
+    }, "Lendo…").catch((e) => setMsg(String(e.message || e).split("\n")[0], false));
 
   panel.querySelectorAll("[data-del]").forEach((btn) => {
     btn.onclick = () => {
@@ -1261,7 +1580,7 @@ function renderCameras() {
       cam.rtsp = buildRtsp(cam);
       cam.rtsp_ok = false;
       render();
-      setMsg(`RTSP montado: ${cam.rtsp}`, true);
+      setMsg(`RTSP montado: ${maskRtsp(cam.rtsp)}`, true);
     };
   });
 
@@ -1340,16 +1659,13 @@ function renderCameras() {
       }
       const cams = state.cameras.filter((c) => c.court_key);
       if (!cams.length) throw new Error("Pelo menos uma cam com COURT_KEY");
-      for (const cam of cams) {
-        try {
-          await api(`/api/venues/${state.venueId}/courts`, "POST", {
-            name: cam.court_key,
-            public_key: cam.court_key,
-          });
-        } catch (e) {
-          if (!/public_key_taken|taken|409/i.test(String(e.message || e))) throw e;
-        }
-      }
+      const keys = cams.map((c) => c.court_key);
+      const bad = keys.find((k) => !COURT_KEY_RE.test(k));
+      if (bad) throw new Error(`COURT_KEY "${bad}" inválido: 3–32 caracteres, só a-z, 0-9 e hífen`);
+      if (new Set(keys).size !== keys.length) throw new Error("Duas câmeras com o mesmo COURT_KEY");
+      await ensureCourts(keys);
+      const orphan = state.buttons.filter((b) => !keys.includes(b.court_key));
+      state.buttons = state.buttons.filter((b) => keys.includes(b.court_key));
       const payload = cams.map((c) => ({
         court_key: c.court_key,
         rtsp: c.rtsp || "",
@@ -1362,15 +1678,13 @@ function renderCameras() {
         buttons: state.buttons,
       }));
       const emptyRtsp = payload.filter((c) => !c.rtsp).length;
-      setMsg(
-        emptyRtsp
-          ? `Salvo · ${emptyRtsp} cam(s) em testsrc (RTSP vazio)`
-          : "cameras.json gravado + agent reiniciado",
-        true,
-      );
+      const notes = [];
+      if (emptyRtsp) notes.push(`${emptyRtsp} cam(s) em testsrc (RTSP vazio)`);
+      if (orphan.length) notes.push(`${orphan.length} controle(s) RF sem quadra removido(s) — mapeie de novo`);
       state.done.add("cameras");
       state.step = "rf";
       render();
+      setMsg(notes.length ? `Salvo · ${notes.join(" · ")}` : "cameras.json gravado + agent reiniciado", true);
     }, "Salvando…").catch((e) => setMsg(String(e.message || e), false));
 }
 
@@ -1423,16 +1737,27 @@ function renderRf() {
     });
   };
 
-  const renderRecent = (recent) => {
+  const renderRecent = (recentRaw) => {
     const mapped = new Set(state.buttons.map((b) => b.rf));
+    // um aperto manda o mesmo código várias vezes: agrupa (mais recente primeiro)
+    const groups = new Map();
+    for (const x of recentRaw) {
+      const g = groups.get(x.rf);
+      if (g) {
+        g.n += 1;
+        if (String(x.at || "") > String(g.at || "")) g.at = x.at;
+      } else groups.set(x.rf, { rf: x.rf, at: x.at, n: 1 });
+    }
+    const recent = [...groups.values()].sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
     $("#rfList").innerHTML =
       recent
         .map((x) => {
           const used = mapped.has(x.rf);
+          const court = state.buttons.find((b) => b.rf === x.rf)?.court_key;
           return `
         <div class="card ${used ? "mapped" : ""}">
-          <code>${escapeAttr(x.rf)}</code> · ${escapeAttr(x.at || "")}
-          ${used ? " · já mapeado" : `<button type="button" class="btn ghost" data-add="${escapeAttr(x.rf)}">Usar</button>`}
+          <code>${escapeAttr(x.rf)}</code>${x.n > 1 ? ` · ${x.n}×` : ""} · ${escapeAttr(x.at || "")}${used && court ? ` · → ${escapeAttr(court)}` : ""}
+          ${used ? "" : `<button type="button" class="btn ghost" data-add="${escapeAttr(x.rf)}">Usar</button>`}
         </div>`;
         })
         .join("") || `<p class="hint">Nenhum RF ainda — aperte o controle.</p>`;
@@ -1592,6 +1917,7 @@ function renderDone() {
 function render() {
   clearRfPoll();
   showLog("");
+  saveProgress();
   renderSteps();
   const titles = {
     login: "Login Loop",
@@ -1630,14 +1956,30 @@ function render() {
   else if (state.step === "cameras") renderCameras();
   else if (state.step === "rf") renderRf();
   else renderDone();
+
+  const needsSudo = stepIndex(state.step) > stepIndex("pi");
+  if (needsSudo && !state.sudoPassword) {
+    panel.insertAdjacentHTML(
+      "afterbegin",
+      `<p class="msg err">A senha sudo não fica salva ao recarregar a página — preencha de novo no <strong>passo 3</strong>.</p>`,
+    );
+  }
 }
 
+loadProgress();
 api("/api/session")
-  .then((s) => {
+  .then(async (s) => {
     if (s.logged_in) {
       state.email = s.email || "";
       state.done.add("login");
-      state.step = "arena";
+      if (state.step === "login") state.step = "arena";
+      if (state.venueId) await loadVenue().catch(() => {});
+    } else {
+      state.done.delete("login");
+      state.step = "login";
     }
+  })
+  .catch(() => {
+    state.step = "login";
   })
   .finally(render);

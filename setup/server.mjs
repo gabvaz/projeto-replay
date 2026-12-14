@@ -5,11 +5,10 @@
  *   npm run setup
  */
 import { createServer } from "node:http";
-import { readFile, writeFile, mkdtemp } from "node:fs/promises";
 import { existsSync, createReadStream, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { networkInterfaces, tmpdir } from "node:os";
+import { networkInterfaces } from "node:os";
 import { Socket } from "node:net";
 import { lookup } from "node:dns/promises";
 import { spawn, spawnSync } from "node:child_process";
@@ -336,6 +335,91 @@ async function adminFetch(pathname, { method = "GET", body } = {}) {
   return data;
 }
 
+/**
+ * Grava um arquivo de root na Pi sem passar por /tmp (o conteúdo vai em base64 dentro
+ * do script sudo). Usado pro edge.env (token) e cameras.json (senhas RTSP).
+ */
+async function writeRootFile(host, user, sudoPassword, { dest, content, mode = "640", group = "replay", after = "" }) {
+  const b64 = Buffer.from(String(content), "utf8").toString("base64");
+  const dir = path.posix.dirname(dest);
+  const script = [
+    "set -e",
+    `install -d -o root -g ${group} -m 750 ${JSON.stringify(dir)}`,
+    `TMP=$(mktemp ${JSON.stringify(`${dir}/.loop-XXXXXX`)})`,
+    `echo ${b64} | base64 -d > "$TMP"`,
+    `chown root:${group} "$TMP" && chmod ${mode} "$TMP"`,
+    `mv -f "$TMP" ${JSON.stringify(dest)}`,
+    after,
+  ].filter(Boolean).join("\n");
+  return sshExec(host, user, script, { sudoPassword });
+}
+
+/** Lê edge.env (sem devolver o token) + cameras.json da Pi. */
+async function readPiConfig(host, user, sudoPassword) {
+  const py = [
+    "python3 - <<'PY'",
+    "import json",
+    "env = {}",
+    "try:",
+    "    for l in open('/etc/replay/edge.env', encoding='utf-8'):",
+    "        l = l.strip()",
+    "        if '=' in l and not l.startswith('#'):",
+    "            k, v = l.split('=', 1); env[k.strip()] = v.strip()",
+    "except FileNotFoundError:",
+    "    pass",
+    "cams = None",
+    "try:",
+    "    cams = json.load(open('/etc/replay/cameras.json', encoding='utf-8'))",
+    "except Exception:",
+    "    cams = None",
+    "print('LOOPCFG' + json.dumps({",
+    "    'has_env': bool(env), 'has_token': bool(env.get('EDGE_TOKEN')),",
+    "    'device_id': env.get('DEVICE_ID', ''), 'device_venue_id': env.get('DEVICE_VENUE_ID', ''),",
+    "    'court_key': env.get('COURT_KEY', ''), 'cameras': cams}))",
+    "PY",
+  ].join("\n");
+  const r = await sshExec(host, user, py, { sudoPassword, timeoutMs: 30_000 });
+  const line = String(r.stdout || "").split(/\r?\n/).find((l) => l.startsWith("LOOPCFG"));
+  if (!r.ok || !line) return { ok: false, detail: (r.stderr || r.stdout || "").slice(-1500) };
+  return { ok: true, ...JSON.parse(line.slice("LOOPCFG".length)) };
+}
+
+const DEFAULT_EDGE_ENV = [
+  "API_BASE=https://loopreplay.com.br",
+  "COURT_KEY=",
+  "EDGE_TOKEN=",
+  "RTSP_URL=",
+  "RTSP_TRANSPORT=tcp",
+  "CAMERA_ROTATION=0",
+  "OUTPUT_FORMAT=story",
+  "PRE_ROLL_SEC=20",
+  "POST_ROLL_SEC=3",
+  "SEGMENT_SEC=2",
+  "COOLDOWN_SEC=5",
+  "HEARTBEAT_SEC=60",
+  "BUTTON_SERIAL=/dev/replay-button",
+  "OUTBOX_DIR=/var/lib/replay/outbox",
+  "OUTBOX_MAX_MB=200",
+  "CAMERAS_JSON=/etc/replay/cameras.json",
+].join("\n");
+
+/** Troca/insere KEY=valor mantendo o resto do edge.env (ajustes manuais ficam). */
+export function mergeEnv(text, updates) {
+  const lines = String(text || DEFAULT_EDGE_ENV).replace(/\r/g, "").split("\n");
+  const seen = new Set();
+  const out = lines.map((l) => {
+    const m = l.match(/^\s*([A-Z0-9_]+)\s*=/);
+    if (m && Object.prototype.hasOwnProperty.call(updates, m[1])) {
+      seen.add(m[1]);
+      return `${m[1]}=${updates[m[1]]}`;
+    }
+    return l;
+  });
+  while (out.length && out[out.length - 1] === "") out.pop();
+  for (const [k, v] of Object.entries(updates)) if (!seen.has(k)) out.push(`${k}=${v}`);
+  return `${out.join("\n")}\n`;
+}
+
 function piOpts(body) {
   return {
     host: String(body.host ?? "").trim(),
@@ -467,12 +551,31 @@ async function handleApi(req, res, url) {
       return send(res, 200, { ok: true, log: install.stdout.slice(-4000) });
     }
 
+    if (req.method === "POST" && url.pathname === "/api/pi/config") {
+      const { host, user, sudoPassword } = piOpts(await readJson(req));
+      if (!host) return send(res, 400, { ok: false, error: "host_required" });
+      if (!sudoPassword) return send(res, 400, { ok: false, error: "sudo_password_required" });
+      const r = await readPiConfig(host, user, sudoPassword);
+      if (!r.ok) return send(res, 500, { ok: false, error: "config_read_failed", detail: r.detail });
+      return send(res, 200, r);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/devices") {
+      const data = await adminFetch("/devices");
+      return send(res, 200, data);
+    }
+
     if (req.method === "POST" && url.pathname === "/api/device") {
       const body = await readJson(req);
       const { host, user, sudoPassword } = piOpts(body);
       const venueId = body.venue_id;
       const name = String(body.name ?? "Pi").trim();
       if (!venueId || !host) return send(res, 400, { ok: false, error: "venue_and_host_required" });
+      if (!sudoPassword) return send(res, 400, { ok: false, error: "sudo_password_required" });
+
+      // edge.env atual (com token) só pra mesclar; não sai daqui.
+      const cur = await sshExec(host, user, "cat /etc/replay/edge.env 2>/dev/null || true", { sudoPassword });
+      if (!cur.ok) return send(res, 500, { ok: false, error: "env_read_failed", detail: cur.stderr || cur.stdout });
 
       const created = await adminFetch("/devices", {
         method: "POST",
@@ -481,47 +584,43 @@ async function handleApi(req, res, url) {
       const token = created.token;
       if (!token) return send(res, 500, { ok: false, error: "no_token_returned" });
 
+      const updates = { EDGE_TOKEN: token, DEVICE_ID: created.id, DEVICE_VENUE_ID: venueId };
       const courtKey = String(body.court_key ?? "").trim();
-      const envLines = [
-        "API_BASE=https://loopreplay.com.br",
-        `COURT_KEY=${courtKey}`,
-        `EDGE_TOKEN=${token}`,
-        "RTSP_URL=",
-        "RTSP_TRANSPORT=tcp",
-        "CAMERA_ROTATION=0",
-        "OUTPUT_FORMAT=story",
-        "PRE_ROLL_SEC=20",
-        "POST_ROLL_SEC=3",
-        "SEGMENT_SEC=2",
-        "COOLDOWN_SEC=5",
-        "HEARTBEAT_SEC=60",
-        "BUTTON_SERIAL=/dev/replay-button",
-        "OUTBOX_DIR=/var/lib/replay/outbox",
-        "OUTBOX_MAX_MB=200",
-        "CAMERAS_JSON=/etc/replay/cameras.json",
-        "",
-      ].join("\n");
+      if (courtKey) updates.COURT_KEY = courtKey;
+      const envText = mergeEnv(cur.stdout.trim() ? cur.stdout : "", updates);
 
-      const dir = await mkdtemp(path.join(tmpdir(), "loop-setup-"));
-      const localEnv = path.join(dir, "edge.env");
-      await writeFile(localEnv, envLines, "utf8");
-      const scp = await scpTo(host, user, localEnv, "/tmp/edge.env");
-      if (!scp.ok) return send(res, 500, { ok: false, error: "scp_env_failed", detail: scp.stderr });
+      const apply = await writeRootFile(host, user, sudoPassword, {
+        dest: "/etc/replay/edge.env",
+        content: envText,
+        after: "rm -f /tmp/edge.env; systemctl restart replay-agent || true",
+      });
+      if (!apply.ok) {
+        return send(res, 500, {
+          ok: false,
+          error: "apply_env_failed",
+          detail: redact(apply.stderr || apply.stdout),
+          orphan_device_id: created.id,
+        });
+      }
 
-      const apply = await sshExec(
-        host,
-        user,
-        "install -d -o root -g replay -m 750 /etc/replay && install -o root -g replay -m 640 /tmp/edge.env /etc/replay/edge.env && systemctl restart replay-agent || true",
-        { sudoPassword },
-      );
-      if (!apply.ok) return send(res, 500, { ok: false, error: "apply_env_failed", detail: apply.stderr || apply.stdout });
+      // Só revoga o antigo depois que o token novo está gravado na Pi.
+      let revoked = null;
+      const revokeId = String(body.revoke_device_id ?? "").trim();
+      if (revokeId && revokeId !== created.id) {
+        try {
+          await adminFetch(`/devices/${encodeURIComponent(revokeId)}/revoke`, { method: "POST" });
+          revoked = { id: revokeId, ok: true };
+        } catch (e) {
+          revoked = { id: revokeId, ok: false, error: String(e.message || e) };
+        }
+      }
 
       return send(res, 200, {
         ok: true,
         device_id: created.id,
         name: created.name,
-        // token só nesta resposta local
         token_set: true,
+        revoked,
       });
     }
 
@@ -561,18 +660,12 @@ async function handleApi(req, res, url) {
         cameras: Array.isArray(body.cameras) ? body.cameras : [],
         buttons: Array.isArray(body.buttons) ? body.buttons : [],
       };
-      const dir = await mkdtemp(path.join(tmpdir(), "loop-cams-"));
-      const local = path.join(dir, "cameras.json");
-      await writeFile(local, `${JSON.stringify(config, null, 2)}\n`, "utf8");
-      const scp = await scpTo(host, user, local, "/tmp/cameras.json");
-      if (!scp.ok) return send(res, 500, { ok: false, error: "scp_failed", detail: scp.stderr });
-      const apply = await sshExec(
-        host,
-        user,
-        "install -d -o root -g replay -m 750 /etc/replay && install -o root -g replay -m 640 /tmp/cameras.json /etc/replay/cameras.json && systemctl restart replay-agent",
-        { sudoPassword },
-      );
-      if (!apply.ok) return send(res, 500, { ok: false, error: "apply_failed", detail: apply.stderr || apply.stdout });
+      const apply = await writeRootFile(host, user, sudoPassword, {
+        dest: "/etc/replay/cameras.json",
+        content: `${JSON.stringify(config, null, 2)}\n`,
+        after: "rm -f /tmp/cameras.json; systemctl restart replay-agent",
+      });
+      if (!apply.ok) return send(res, 500, { ok: false, error: "apply_failed", detail: redact(apply.stderr || apply.stdout) });
       return send(res, 200, { ok: true, config });
     }
 

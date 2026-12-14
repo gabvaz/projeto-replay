@@ -13,14 +13,25 @@ Requisito na Pi: Raspberry Pi OS Bookworm+ (NetworkManager / `nmcli`) e `python3
 | 2 | Arena | Escolhe/cria venue |
 | 3 | Pi SSH | Host/IP + user + **senha do Imager** (sudo). **Procurar Pi** acha a Pi na rede do notebook (só aceita quem responde à sua chave SSH + mesmo hostname) |
 | 4 | Wi‑Fi | **Rede de reserva** (hotspot do celular, prioridade 0), redes do local (prioridade 10), troca segura com volta automática, cabo → IP automático |
-| 5 | Install | `scp edge/` + `install.sh` (pode demorar). Botão “Só atualizar agent” |
-| 6 | Device | Cria device na API e grava `EDGE_TOKEN` em `/etc/replay/edge.env` (rodar de novo cria **outro** device) |
+| 5 | Install | `scp edge/` + `install.sh` (pode demorar). Pi já instalada: **Só atualizar agent** (e segue) |
+| 6 | Device | Lê o device atual da Pi. Mesma arena → **Manter device atual**. Outra arena (ou Pi nova) → cria device, grava `EDGE_TOKEN`/`DEVICE_ID` no `edge.env` (mesclado: ajustes manuais ficam) e oferece **revogar o antigo** |
 | 7 | Rede cams | **Modo A** (eth0 `192.168.10.1/24`, scan factory/cams) ou **Modo B** (descoberta na rede da arena, IP extra) |
-| 8 | Câmeras | **Descobrir RTSP** (ONVIF → caminhos conhecidos), MAC, túnel UI, salva `cameras.json` |
+| 8 | Câmeras | **Carrega o `cameras.json` da Pi** (câmeras, senhas, MAC, controles). **Descobrir RTSP** (ONVIF → caminhos conhecidos), MAC, rotação, túnel UI. COURT_KEY de **outra arena é bloqueado** (é único no sistema). Renomear quadra leva junto o mapa RF |
 | 9 | RF | Poll códigos → mapa RF→COURT_KEY |
 | 10 | Ativar | Health, replay por quadra, Tailscale opcional |
 
-Nav: só avança com etapas anteriores concluídas; botões ficam em busy durante ações longas.
+Nav: só avança com etapas anteriores concluídas; botões ficam em busy durante ações longas. O progresso fica salvo no navegador (recarregar não volta ao passo 1; **senhas não são salvas** — a sudo é pedida de novo no passo 3). **↺ Recomeçar** apaga o progresso.
+
+### Mudar uma Pi de arena (com as câmeras)
+
+1. Passo 2: escolha/crie a arena **nova**.
+2. Passos 3–4: SSH e Wi‑Fi do local novo. Passo 5: **Só atualizar agent**.
+3. Passo 6: o wizard mostra em que arena a Pi está → **Criar device** na nova, revogando o antigo.
+4. Passo 7: Modo A, **Scan cams** (as câmeras vêm com o mesmo IP).
+5. Passo 8: câmeras já vêm carregadas da Pi; troque só o **COURT_KEY** por nomes da arena nova (ex.: `arena-nova-quadra-1`). Salvar.
+6. Passo 9: confira o mapa RF (já acompanha os nomes novos) e salve. Passo 10: replay de teste.
+
+Os replays antigos ficam na arena anterior.
 
 ## Antes de ir ao local
 
@@ -186,7 +197,7 @@ sudo systemctl restart replay-agent
 | Câmera em “outra faixa” | **Alcançar com IP extra** (não mexe na câmera). |
 | Nenhuma câmera no Wi‑Fi do local | Ver [Diagnóstico no local](#diagnóstico-no-local-pelo-notebook): provavelmente atrás de DVR/roteador separado ou de outro sistema. |
 | Imagem de lado | `rotation` (0/90/270) por câmera no `cameras.json` (o wizard ainda não expõe — ver backlog). |
-| Passo 6 cria device duplicado | Esperado hoje (o wizard sempre cria). Apagar o antigo no painel. |
+| Device duplicado/antigo no painel | Passo 6 oferece revogar o antigo ao criar o novo. Instalações antigas (sem `DEVICE_ID` no `edge.env`): escolha na lista o que era desta Pi, ou revogue no painel. |
 
 ## Checklist pós-install
 

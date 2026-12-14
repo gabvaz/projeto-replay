@@ -561,3 +561,38 @@ h3.sub {
   font-size: 0.8rem;
   line-height: 1.9;
 }
+
+.steps button.reset {
+  margin-left: auto;
+  border-style: dashed;
+}
+
+.pi-state {
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+  padding: 0.75rem 0.9rem;
+  margin: 0.75rem 0;
+  line-height: 1.5;
+}
+
+.pi-state.move {
+  border-color: var(--accent);
+}
+
+.pi-state .k {
+  display: block;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.check {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin: 0.5rem 0;
+}
+
+.check input {
+  width: auto;
+  margin-top: 0.25rem;
+}

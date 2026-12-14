@@ -12,13 +12,10 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 
 ## Wizard (`setup/`)
 
-- [ ] **Passo 6:** detectar Pi já registrada (`EDGE_TOKEN` no `edge.env`) e oferecer **"Manter device atual"** em vez de criar outro.
-- [ ] **Atalho "Só adicionar câmera":** após passos 3–4, ir direto a Rede → Câmeras → RF **mesclando** com o `cameras.json` existente (hoje o passo 8 regrava tudo).
-- [ ] **"Só atualizar agent"** (passo 5) também liberar o próximo passo.
-- [ ] **Lista de RF:** agrupar códigos repetidos ("7591105 · 3×").
-- [ ] **Rotação da câmera** no passo 8 (`rotation` 0/90/270 já existe no `cameras.json`).
+- [ ] **Atalho "Só adicionar câmera":** pular direto de 3–4 para Câmeras (o passo 8 já carrega o `cameras.json` da Pi; falta o atalho na navegação).
 - [ ] **Gravador (DVR/NVR):** "Descobrir RTSP" com escolha de **canal** (hoje fixo no canal 1).
-- [ ] Progresso do wizard só vive na aba aberta (recarregar volta ao início) — persistir em `localStorage`.
+- [ ] Modo A: um botão único "Procurar câmeras" juntando Scan cams, Scan factory e a descoberta do Modo B.
+- [ ] Painel: revogar em lote devices parados há muitos dias.
 
 ## Produto / comercial
 
