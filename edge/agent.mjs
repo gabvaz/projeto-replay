@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.8.0";
+const AGENT_VERSION = "0.8.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1571,7 +1571,8 @@ async function sendHeartbeat() {
     queue_len: (await listOutbox()).length,
     ffmpeg_restarts: ffmpegRestarts,
     ffmpeg_restarts_1h: ffmpegRestarts1h,
-    ...(BUTTON_SERIAL ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS } : {}),
+    // logo depois de ligar o ESP ainda está conectando: não reporta "botão sem sinal" nos 1ºs 90 s
+    ...(BUTTON_SERIAL && process.uptime() > 90 ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS } : {}),
     load1: loadavg()[0],
     mem_free_mb: Math.round(freemem() / 1048576),
     mem_total_mb: Math.round(totalmem() / 1048576),

@@ -240,6 +240,12 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
 - [ ] Tailscale da Pi logado (`tailscale` aparece no Diagnóstico com IP 100.x)
 - [ ] Fonte oficial da Pi (sem “throttled”) e cabo/switch firmes
 
+## Ensaio 14/12: roteador desligado → Pi sem DNS
+
+**Sintoma:** roteador desligado 13 min e religado; a Pi voltou pro Wi‑Fi, tinha internet por IP (ping 1.1.1.1 ok), mas não resolvia nomes → offline na nuvem.
+**Causa:** o Tailscale (MagicDNS) era dono do `/etc/resolv.conf` (`nameserver 100.100.100.100`); com o Tailscale desconectado, nenhum DNS funcionava.
+**Correção:** Tailscale sempre com `--accept-dns=false` (install, wizard e o vigia de rede corrige sozinho); o vigia também detecta "internet por IP sem DNS" e refaz o DNS na hora. Lição: em local sem acesso, nada além do roteador pode ser dono do DNS.
+
 ## Incidente 14/12: SSH sumindo em casa
 
 **Sintomas** (~1h perdida): SSH da Pi caía e voltava; “Procurar Pi” dizia “não encontrada”; reiniciar a Pi não resolvia; pelo cabo direto também não respondia; câmeras “falhando”.

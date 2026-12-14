@@ -151,6 +151,8 @@ if want remote; then
   install -o root -g root -m 644 "$HERE/loop-guard.timer" /etc/systemd/system/loop-guard.timer
   systemctl daemon-reload
   systemctl enable --now loop-netwatch.timer loop-guard.timer >/dev/null
+  # DNS nunca no Tailscale (100.100.100.100): se ele cai, a Pi fica sem resolver nomes (14/12)
+  command -v tailscale >/dev/null && tailscale set --accept-dns=false 2>/dev/null || true
   # Wi‑Fi da Pi 3 sem economia de energia (com ela, conexões de entrada às vezes não chegam)
   install -d /etc/NetworkManager/conf.d
   printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/loop-wifi-powersave.conf
@@ -169,13 +171,15 @@ if want tailscale; then
     fi
   fi
   if command -v tailscale >/dev/null; then
-    TS_ARGS=(--ssh)
+    # --accept-dns=false: com o DNS do Tailscale (100.100.100.100), a Pi perde a internet toda vez que o Tailscale cai
+    TS_ARGS=(--ssh --accept-dns=false)
     [[ -n "$HOSTNAME_ARG" ]] && TS_ARGS+=(--hostname "$HOSTNAME_ARG")
     if [[ -n "$TS_AUTHKEY" ]]; then
       tailscale up "${TS_ARGS[@]}" --authkey "$TS_AUTHKEY" ||
         echo "tailscale up falhou — rode manualmente: sudo tailscale up --ssh"
     else
-      echo "sem --tailscale-authkey: rode 'sudo tailscale up --ssh' e abra o link de login"
+      tailscale set --accept-dns=false 2>/dev/null || true
+      echo "sem --tailscale-authkey: rode 'sudo tailscale up --ssh --accept-dns=false' e abra o link de login"
     fi
   fi
 fi

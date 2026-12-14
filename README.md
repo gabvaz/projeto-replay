@@ -107,7 +107,7 @@ Config:
 Multi-cam: cada entrada tem `court_key` + `rtsp` (+ `mac` opcional); `buttons[]` mapeia código RF → `court_key`.  
 Sem RTSP → `testsrc`. Transport padrão: **tcp**.
 
-Agent atual: **0.8.0** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
+Agent atual: **0.8.1** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
 
 - 0.5.1: eventos `serial_*` / `rf_*` no heartbeat → painel.
 - 0.8.0: rede no painel (saída de internet, Wi‑Fi/sinal, reserva), failover cabo↔Wi‑Fi e hotspot de reserva, fila offline 1000 MB, `wifi_save` e `update_tools`.

@@ -459,15 +459,34 @@ export function mergeEnv(text, updates) {
   return `${out.join("\n")}\n`;
 }
 
+/** Host vai pro `ssh user@host`: nada de "-opção" nem espaço. */
+const HOST_RE = /^[A-Za-z0-9][A-Za-z0-9.:_-]{0,252}$/;
+
 function piOpts(body) {
+  const host = String(body.host ?? "").trim();
+  const user = String(body.user ?? "pi").trim() || "pi";
   return {
-    host: String(body.host ?? "").trim(),
-    user: String(body.user ?? "pi").trim() || "pi",
+    host: HOST_RE.test(host) ? host : "",
+    user: /^[a-z_][a-z0-9_-]{0,31}$/i.test(user) ? user : "pi",
     sudoPassword: body.sudo_password ?? body.password ?? "",
   };
 }
 
+/**
+ * O wizard roda SSH na Pi com a sua chave: só aceita pedidos da própria página.
+ * Bloqueia outro site aberto no navegador (CSRF) — POST com JSON força preflight e
+ * conferimos a origem.
+ */
+function localRequestOk(req) {
+  if (req.method === "GET") return true;
+  const origin = req.headers.origin;
+  if (origin && !/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)) return false;
+  const ct = String(req.headers["content-type"] || "");
+  return ct === "" || ct.startsWith("application/json");
+}
+
 async function handleApi(req, res, url) {
+  if (!localRequestOk(req)) return send(res, 403, { ok: false, error: "origem_nao_permitida" });
   try {
     if (req.method === "GET" && url.pathname === "/api/session") {
       return send(res, 200, { ok: true, logged_in: Boolean(session.cookie), email: session.email ?? null, api: API_BASE });
@@ -580,7 +599,7 @@ async function handleApi(req, res, url) {
       const install = await sshExec(
         host,
         user,
-        `bash ${JSON.stringify(`${remoteEdge}/pi/install.sh`)} --hostname ${JSON.stringify(hostname)}${phase ? ` --only ${phase}` : ""}`,
+        `bash ${sq(`${remoteEdge}/pi/install.sh`)} --hostname ${sq(hostname)}${phase ? ` --only ${phase}` : ""}`,
         { sudoPassword, timeoutMs: 600_000 },
       );
       if (!install.ok) {
@@ -757,8 +776,9 @@ async function handleApi(req, res, url) {
         "if ! command -v tailscale >/dev/null; then",
         "  curl -fsSL https://tailscale.com/install.sh | sh",
         "fi",
-        `hostnamectl set-hostname ${JSON.stringify(hostname)} || true`,
-        `tailscale up --ssh --hostname ${JSON.stringify(hostname)} --authkey ${JSON.stringify(authkey)}`,
+        `hostnamectl set-hostname ${sq(hostname)} || true`,
+        // --accept-dns=false: o DNS do Tailscale (100.100.100.100) derruba a internet da Pi quando o Tailscale cai (14/12)
+        `tailscale up --ssh --accept-dns=false --hostname ${sq(hostname)} --authkey ${sq(authkey)}`,
         "tailscale status || true",
       ].join("\n");
       const r = await sshExec(host, user, script, { sudoPassword, timeoutMs: 180_000 });
@@ -804,7 +824,7 @@ async function handleApi(req, res, url) {
         `IF=${JSON.stringify(eth)}`,
         "nmcli con delete cams 2>/dev/null || true",
         "nmcli con delete loop-eth 2>/dev/null || true",
-        `nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual ipv4.addresses ${JSON.stringify(address)} ipv4.never-default yes connection.autoconnect yes`,
+        `nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual ipv4.addresses ${sq(address)} ipv4.never-default yes connection.autoconnect yes`,
         // sem cabo o "up" falha, mas o perfil fica salvo e sobe sozinho quando o cabo tiver sinal
         'nmcli con up cams >/dev/null 2>&1 || echo "AVISO: cabo sem sinal — configuração salva, ativa quando o cabo voltar"',
         "ip -br a",
@@ -833,12 +853,13 @@ async function handleApi(req, res, url) {
         lines.push(
           "nmcli con delete cams 2>/dev/null || true",
         "nmcli con delete loop-eth 2>/dev/null || true",
-          `nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual ipv4.addresses ${JSON.stringify(prepAddr)} ipv4.never-default yes connection.autoconnect yes`,
+          `nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual ipv4.addresses ${sq(prepAddr)} ipv4.never-default yes connection.autoconnect yes`,
           "nmcli con up cams",
           "sleep 1",
         );
       }
-      lines.push(`nmap -sn ${JSON.stringify(cidr)}`, "ip -br a");
+      if (!/^\d{1,3}(\.\d{1,3}){3}\/\d{1,2}$/.test(cidr)) return send(res, 400, { ok: false, error: "cidr_invalido" });
+      lines.push(`nmap -sn ${sq(cidr)}`, "ip -br a");
       const r = await sshExec(host, user, lines.join("\n"), { sudoPassword, timeoutMs: 120_000 });
       if (!r.ok) return send(res, 500, { ok: false, error: "scan_failed", detail: (r.stderr || r.stdout).slice(-3000) });
       const selfIps = new Set();
@@ -994,8 +1015,8 @@ async function handleApi(req, res, url) {
       const body = await readJson(req);
       const { host, user } = piOpts(body);
       const ip = String(body.ip ?? "").trim();
-      if (!host || !ip) return send(res, 400, { ok: false, error: "host_and_ip_required" });
-      const r = await sshExec(host, user, `ping -c 2 -W 2 ${JSON.stringify(ip)}`);
+      if (!host || !HOST_RE.test(ip)) return send(res, 400, { ok: false, error: "host_and_ip_required" });
+      const r = await sshExec(host, user, `ping -c 2 -W 2 ${sq(ip)}`);
       return send(res, 200, { ok: r.ok, detail: (r.stdout || r.stderr).slice(0, 1500) });
     }
 
