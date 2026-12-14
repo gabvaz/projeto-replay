@@ -24,6 +24,8 @@ export const COMMAND_TYPES = [
   "update_tools",
   "scan_cameras",
   "test_camera",
+  "rf_learn",
+  "trigger_clip",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -195,6 +197,11 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     const port = Number(a.port) || 554;
     if (port < 1 || port > 65535) return c.json({ error: "invalid_port" }, 400);
     args = { ip, port, user, password, path, brand };
+  }
+  if (type === "trigger_clip") {
+    const key = typeof body.args?.court_key === "string" ? body.args.court_key.trim() : "";
+    if (key && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(key)) return c.json({ error: "invalid_court" }, 400);
+    args = { court_key: key };
   }
   if (type === "set_cameras") {
     const cfg = body.args?.config as Row | undefined;

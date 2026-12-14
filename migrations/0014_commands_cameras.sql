@@ -1,4 +1,5 @@
--- Comandos remotos: + scan_cameras (procurar câmeras na porta delas) e test_camera (testar RTSP + foto).
+-- Comandos remotos: + scan_cameras (procurar câmeras na porta delas), test_camera (testar RTSP + foto),
+-- rf_learn (escutar o próximo botão RF) e trigger_clip (gravar replay pelo painel).
 -- SQLite não altera CHECK: recria a tabela mantendo os dados.
 CREATE TABLE device_commands_new (
   id          TEXT PRIMARY KEY,
@@ -6,7 +7,8 @@ CREATE TABLE device_commands_new (
   type        TEXT NOT NULL CHECK (type IN (
                 'diag', 'snapshot', 'restart_agent', 'reboot', 'update_agent',
                 'net_reset_eth', 'net_restart', 'get_cameras', 'set_cameras',
-                'wifi_save', 'update_tools', 'scan_cameras', 'test_camera'
+                'wifi_save', 'update_tools', 'scan_cameras', 'test_camera',
+                'rf_learn', 'trigger_clip'
               )),
   args        TEXT,
   status      TEXT NOT NULL DEFAULT 'pending'

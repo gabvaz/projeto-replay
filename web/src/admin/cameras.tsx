@@ -1,8 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, Eye, EyeOff, Search, Trash2 } from "lucide-react";
+import { Camera, Circle, Eye, EyeOff, Radio, Search, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { adminFetch, errorText, type CommandType, type DeviceCommand, type DeviceRow, type VenueDetail } from "./api";
 import { Badge, Button, ErrorNote, inputCls } from "../shared/ui";
+import { courtHref } from "../routes";
 
 /**
  * Câmeras pelo painel, com a Pi em qualquer lugar: ler o cameras.json, procurar câmeras na porta delas,
@@ -25,6 +26,8 @@ type ScanDevice = {
 };
 type ScanResult = { ok: boolean; reason?: string; networks?: { iface: string; cidr: string }[]; devices?: ScanDevice[]; errors?: string[] };
 type TestResult = { ok: boolean; ip: string; path?: string; rtsp?: string; reason?: string; tried?: string[] };
+type LearnResult = { ok: boolean; rf?: string; court_key?: string | null; reason?: string };
+type ClipResult = { ok: boolean; clip_id?: string; court_key?: string; enviado?: boolean; reason?: string };
 
 const BRANDS = [
   { v: "auto", t: "Não sei (tenta as comuns)" },
@@ -78,7 +81,10 @@ export function CamerasManager({
   const courts = venue.data?.courts ?? [];
   const courtName = (key: string) => courts.find((c) => c.public_key === key)?.name ?? key;
 
-  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string }>({});
+  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string }>({});
+  const [learnCourt, setLearnCourt] = useState("");
+  const [clipCourt, setClipCourt] = useState("");
+  const [learnNote, setLearnNote] = useState("");
   const byId = (id?: string) => (id ? commands.find((c) => c.id === id) : undefined);
   const send = useMutation({
     mutationFn: async ({ type, args }: { type: CommandType; args?: unknown; slot: keyof typeof ids }) =>
@@ -171,11 +177,47 @@ export function CamerasManager({
 
   const saveCmd = byId(ids.save);
   const readCmd = byId(ids.read);
+
+  /* ---- botão RF: escuta o próximo aperto e associa à quadra */
+  const learnCmd = byId(ids.learn);
+  const learnHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!learnCmd || learnHandled.current === learnCmd.id || !cfg) return;
+    if (learnCmd.status !== "done" && learnCmd.status !== "failed") return;
+    learnHandled.current = learnCmd.id;
+    const r = parse<LearnResult>(learnCmd.output);
+    if (!r?.ok || !r.rf) {
+      setLearnNote(r?.reason ?? learnCmd.output ?? "falhou");
+      return;
+    }
+    const rf = r.rf;
+    const prev = cfg.buttons.find((b) => b.rf === rf)?.court_key ?? r.court_key ?? null;
+    if (prev === learnCourt) {
+      setLearnNote(`Esse botão (${rf}) já é da quadra “${courtName(learnCourt)}”.`);
+      return;
+    }
+    setCfg({ ...cfg, buttons: [...cfg.buttons.filter((b) => b.rf !== rf), { rf, court_key: learnCourt }] });
+    setDirty(true);
+    setLearnNote(
+      `Botão ${rf} → “${courtName(learnCourt)}”${prev ? ` (era de “${courtName(prev)}”)` : ""}. Clique em Gravar na Pi.`,
+    );
+  }, [learnCmd?.id, learnCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function removeButton(rf: string) {
+    if (!cfg) return;
+    setCfg({ ...cfg, buttons: cfg.buttons.filter((b) => b.rf !== rf) });
+    setDirty(true);
+  }
+
+  const clipCmd = byId(ids.clip);
+  const clip = clipCmd && (clipCmd.status === "done" || clipCmd.status === "failed") ? parse<ClipResult>(clipCmd.output) : null;
+  const venueKey = (venue.data?.venue as { public_key?: string } | undefined)?.public_key;
   const rereadFor = useRef<string | null>(null);
   useEffect(() => {
     if (!saveCmd || rereadFor.current === saveCmd.id) return;
     if (saveCmd.status === "done") {
       rereadFor.current = saveCmd.id;
+      setLearnNote("");
       send.mutate({ type: "get_cameras", slot: "read" });
     } else if (saveCmd.status === "failed" || saveCmd.status === "expired") {
       rereadFor.current = saveCmd.id;
@@ -208,7 +250,7 @@ export function CamerasManager({
         {cfg && (
           <ul className="flex flex-col divide-y divide-line rounded-xl border border-line">
             {cfg.cameras.map((c) => {
-              const btns = cfg.buttons.filter((b) => b.court_key === c.court_key).length;
+              const btns = cfg.buttons.filter((b) => b.court_key === c.court_key);
               return (
                 <li key={c.court_key} className="flex flex-wrap items-center gap-3 px-3 py-2">
                   <Camera className="size-4 text-zinc-500" />
@@ -216,9 +258,44 @@ export function CamerasManager({
                     <span className="block text-sm font-semibold text-zinc-100">{courtName(c.court_key)}</span>
                     <span className="block font-mono text-[11px] text-zinc-500">
                       {hostOf(c.rtsp) || "sem RTSP"} · {c.court_key}
-                      {btns ? ` · ${btns} botão RF` : " · sem botão RF"}
+                    </span>
+                    <span className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {btns.length === 0 && <span className="text-[11px] text-amber-300">sem botão RF</span>}
+                      {btns.map((b) => (
+                        <span key={b.rf} className="inline-flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                          <Radio className="size-3 text-zinc-500" />
+                          {b.rf}
+                          <button type="button" aria-label={`Remover botão ${b.rf}`} className="text-zinc-500 hover:text-red-300" onClick={() => removeButton(b.rf)}>
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      ))}
+                      <button
+                        type="button"
+                        className="text-[11px] text-sky-300 hover:underline disabled:opacity-50"
+                        disabled={learnCmd?.status === "pending" || learnCmd?.status === "sent"}
+                        onClick={() => {
+                          setLearnCourt(c.court_key);
+                          setLearnNote("");
+                          send.mutate({ type: "rf_learn", slot: "learn" });
+                        }}
+                      >
+                        + botão
+                      </button>
                     </span>
                   </span>
+                  <button
+                    type="button"
+                    className="flex items-center gap-1 text-xs text-zinc-200 hover:underline disabled:opacity-50"
+                    disabled={dirty || clipCmd?.status === "pending" || clipCmd?.status === "sent"}
+                    title={dirty ? "Grave as alterações antes" : "A Pi grava os últimos segundos dessa câmera e envia"}
+                    onClick={() => {
+                      setClipCourt(c.court_key);
+                      send.mutate({ type: "trigger_clip", args: { court_key: c.court_key }, slot: "clip" });
+                    }}
+                  >
+                    <Circle className="size-3 fill-red-500 text-red-500" /> Disparar replay
+                  </button>
                   <label className="flex items-center gap-1 text-xs text-zinc-500">
                     girar
                     <select
@@ -278,6 +355,25 @@ export function CamerasManager({
               Descartar
             </Button>
           </div>
+        )}
+        {learnCmd?.status === "pending" && (
+          <p className="text-xs text-amber-300">Preparando pra escutar o botão da “{courtName(learnCourt)}” (até 1 min)…</p>
+        )}
+        {learnCmd?.status === "sent" && (
+          <p className="text-sm font-semibold text-sky-300">Aperte agora o botão da quadra “{courtName(learnCourt)}” (60 s).</p>
+        )}
+        {learnNote && <p className="text-xs text-zinc-300">{learnNote}</p>}
+        <StatusLine cmd={clipCmd} waiting={`Gravando replay da “${courtName(clipCourt)}”…`} />
+        {clip && !clip.ok && <ErrorNote>{clip.reason}</ErrorNote>}
+        {clip?.ok && (
+          <p className="text-xs text-ready">
+            Replay gravado{clip.enviado ? " e enviado" : " (na fila de envio)"}.{" "}
+            {clip.court_key && (
+              <a className="text-sky-300 hover:underline" href={courtHref(venueKey, clip.court_key)} target="_blank" rel="noreferrer">
+                Ver na página da quadra
+              </a>
+            )}
+          </p>
         )}
         <StatusLine cmd={saveCmd} waiting="Gravando…" />
         {saveCmd?.status === "failed" && <ErrorNote>{saveCmd.output || "falhou"}</ErrorNote>}

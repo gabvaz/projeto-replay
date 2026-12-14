@@ -114,7 +114,9 @@ export type CommandType =
   | "wifi_save"
   | "update_tools"
   | "scan_cameras"
-  | "test_camera";
+  | "test_camera"
+  | "rf_learn"
+  | "trigger_clip";
 
 export type DeviceCommand = {
   id: string;

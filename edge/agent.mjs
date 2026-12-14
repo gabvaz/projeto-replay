@@ -1492,6 +1492,34 @@ async function runCommand(cmd) {
         const r = await testCamera(id, args);
         return commandResult(id, r.ok, r.text);
       }
+      case "rf_learn": {
+        // Escuta o próximo botão apertado (até 60 s) e devolve o código — o painel associa à quadra.
+        if (!BUTTON_SERIAL) throw new Error("esta Pi não tem receptor de botão configurado (BUTTON_SERIAL)");
+        if (Date.now() - lastButtonHb > BUTTON_HB_TIMEOUT_MS) {
+          return commandResult(id, false, JSON.stringify({ ok: false, reason: "receptor do botão (ESP) sem sinal — confira o USB do ESP na Pi" }));
+        }
+        const start = Date.now();
+        const before = recentRf[0];
+        while (Date.now() - start < 60_000) {
+          const n = recentRf[0];
+          if (n && n !== before) {
+            const mapped = buttonMap.get(n.rf) ?? null;
+            return commandResult(id, true, JSON.stringify({ ok: true, rf: n.rf, court_key: mapped }));
+          }
+          await new Promise((r) => setTimeout(r, 300));
+        }
+        return commandResult(id, false, JSON.stringify({ ok: false, reason: "nenhum botão apertado em 60 s" }));
+      }
+      case "trigger_clip": {
+        const key = String(args.court_key ?? "").trim();
+        if (key && !cameras.some((c) => c.court_key === key)) throw new Error(`quadra ${key} não tem câmera nesta Pi`);
+        const r = await replayAndUpload("painel", key || null);
+        if (!r.ok) {
+          const why = r.error === "busy" ? "ocupada gerando outro replay — tente em alguns segundos" : r.error === "no_camera" ? "sem câmera" : r.error;
+          return commandResult(id, false, JSON.stringify({ ok: false, reason: why }));
+        }
+        return commandResult(id, true, JSON.stringify({ ok: true, clip_id: r.clip_id, court_key: r.court_key, enviado: !r.queued }));
+      }
       case "get_cameras": {
         const cfg = await readCamerasFile();
         for (const c of cfg.cameras || []) if (c.rtsp) c.rtsp = redactRtsp(c.rtsp);
@@ -1513,15 +1541,30 @@ async function runCommand(cmd) {
   }
 }
 
+/** Fila: a nuvem já marcou como entregue, então nada pode ser descartado se outro comando ainda roda. */
+const commandQueue = [];
+const queuedIds = new Set();
 async function runCommands(list) {
-  if (runningCommands || !Array.isArray(list) || !list.length) return;
+  if (!Array.isArray(list)) return;
+  for (const cmd of list) {
+    if (!cmd?.id || queuedIds.has(cmd.id)) continue;
+    queuedIds.add(cmd.id);
+    commandQueue.push(cmd);
+  }
+  if (runningCommands) return;
   runningCommands = true;
   try {
-    for (const cmd of list) await runCommand(cmd);
+    while (commandQueue.length) await runCommand(commandQueue.shift());
   } finally {
     runningCommands = false;
+    if (queuedIds.size > 500) queuedIds.clear();
   }
 }
+
+/** Painel em uso: heartbeat a cada 5 s por 5 min depois de um comando (respostas rápidas). */
+const FAST_HEARTBEAT_SEC = 5;
+const FAST_WINDOW_MS = 5 * 60_000;
+let fastUntil = 0;
 
 /* --------------------------------------------------------------- heartbeat */
 
@@ -1695,7 +1738,10 @@ async function sendHeartbeat() {
     pendingEvents = pendingEvents.slice(events.length);
     await saveEvents();
     const reply = await res.json().catch(() => ({}));
-    if (Array.isArray(reply.commands) && reply.commands.length) void runCommands(reply.commands);
+    if (Array.isArray(reply.commands) && reply.commands.length) {
+      fastUntil = Date.now() + FAST_WINDOW_MS;
+      void runCommands(reply.commands);
+    }
     if (Date.now() >= nextUploadAt) void flushOutbox();
   } catch (err) {
     log("heartbeat falhou:", err.message ?? err);
@@ -1703,8 +1749,12 @@ async function sendHeartbeat() {
 }
 
 function startHeartbeat() {
-  void sendHeartbeat();
-  setInterval(() => void sendHeartbeat(), HEARTBEAT_SEC * 1000);
+  const tick = async () => {
+    await sendHeartbeat();
+    const sec = Date.now() < fastUntil || runningCommands ? Math.min(FAST_HEARTBEAT_SEC, HEARTBEAT_SEC) : HEARTBEAT_SEC;
+    setTimeout(() => void tick(), sec * 1000);
+  };
+  void tick();
 }
 
 /* ---------------------------------------------------------------- UI local */
