@@ -215,7 +215,7 @@ sudo systemctl restart replay-agent
 A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém pra mexer). Três camadas, da mais simples à mais forte:
 
 1. **Painel → Dispositivos → Remoto** (sem rede local, sem SSH). O comando sai na resposta do próximo heartbeat (≤ 1 min):
-   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Atualizar scripts** (vigia de rede e helper; o `loop-guard` desfaz se a Pi perder a internet) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Ler/Gravar câmeras** (`cameras.json`; senha pode ir como `***`) · **Salvar rede Wi‑Fi** (sem trocar — ex.: a arena vai mudar a senha; a senha some do servidor quando a Pi recebe).
+   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Atualizar scripts** (vigia de rede, helper e trava `loop-guard`, um lado por vez — se a resposta disser "fica pra depois", rode de novo em ~30 min) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Ler/Gravar câmeras** (`cameras.json`; senha pode ir como `***`) · **Salvar rede Wi‑Fi** (sem trocar — ex.: a arena vai mudar a senha; a senha some do servidor quando a Pi recebe).
    O painel mostra **por onde a internet sai** (cabo, Wi‑Fi com sinal em dBm, ou **rede reserva**) e alerta Wi‑Fi fraco (≤ −80 dBm).
    Pi offline? O comando espera até 24 h.
 2. **Autocura** (`loop-netwatch`, a cada 2 min):
@@ -226,7 +226,7 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
    - cabo das câmeras na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`;
    - agent novo que não sobe em 5 min → volta o anterior.
    Fila offline: **1000 MB** (~200 replays). Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
-   O `loop-guard` (5 min) só existe pra desfazer **atualização remota de scripts** que deixe a Pi sem internet por 20 min; ele mesmo nunca é atualizado pela nuvem.
+   O `loop-guard` (5 min) só existe pra desfazer **atualização remota de scripts** que deixe a Pi sem internet por 20 min. Ele também é atualizado pela nuvem, mas nunca junto com o vigia: quando é ele que muda, o vigia volta o anterior se o novo parar de rodar ou a Pi cair.
 3. **Tailscale**: a Pi tem um IP `100.x` que funciona de qualquer rede. Com o Tailscale no notebook (mesma conta), o wizard e o SSH alcançam a Pi de casa; o **Procurar Pi** já tenta esse IP (aprendido no passo 3).
 
 **Internet por cabo (recomendado em local sem acesso):** adaptador **USB‑Ethernet** (RTL8153/AX88179) da Pi até o roteador da arena = internet principal; a porta da própria Pi (eth0) continua nas câmeras; o Wi‑Fi fica de reserva (failover automático). O wizard (passo 7) mostra "Internet por cabo (eth1)".

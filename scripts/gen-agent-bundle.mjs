@@ -9,9 +9,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const source = readFileSync(path.join(root, "edge/agent.mjs"), "utf8").replace(/\r/g, "");
 const version = (source.match(/const AGENT_VERSION = "([^"]+)"/) || [])[1] || "0.0.0";
 const sha256 = createHash("sha256").update(source).digest("hex");
-// Scripts de sistema atualizáveis pela nuvem (comando update_tools). loop-guard fica de fora DE PROPÓSITO:
-// é a trava que desfaz uma atualização ruim, então só muda pelo install.sh.
-const tools = ["loop-netwatch", "loop-ctl"].map((name) => {
+// Scripts de sistema atualizáveis pela nuvem (comando update_tools). O loop-guard também vai, mas o
+// loop-ctl só troca UM lado por vez (guard OU vigia/helper), e cada lado desfaz o outro se der errado.
+const tools = ["loop-netwatch", "loop-ctl", "loop-guard"].map((name) => {
   const src = readFileSync(path.join(root, "edge/pi", name), "utf8").replace(/\r/g, "");
   return { name, sha256: createHash("sha256").update(src).digest("hex"), source: src };
 });

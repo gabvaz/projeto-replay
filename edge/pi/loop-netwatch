@@ -16,6 +16,8 @@
 #  3. Cabo das câmeras na MESMA faixa do Wi‑Fi, sem rota própria e sem alcançar o roteador do Wi‑Fi
 #     (= switch isolado, incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1.
 #  4. Agent parado 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
+#  5. loop-guard novo (atualização remota) parou de rodar 15 min ou a Pi ficou 20 min sem internet
+#     → volta o anterior; 30 min ok → confirmado.
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -193,6 +195,30 @@ if [[ -n "$clash" ]]; then
   fi
 else
   put clash_since 0
+fi
+
+# ------------------------------- 5. loop-guard novo com defeito → volta o anterior
+GMARK=/var/lib/loop-ctl/guard-updated-at
+if [[ -f "$GMARK" ]]; then
+  gup=$(cat "$GMARK" 2>/dev/null || echo 0)
+  gran=$(stat -c %Y "$DIR/guard_ran" 2>/dev/null || echo 0)
+  goff=$(get offline_since)
+  why=""
+  if (( now - gup >= 900 && now - gran >= 900 )); then why="parou de rodar"
+  elif (( goff != 0 && goff >= gup && now - goff >= 1200 )); then why="Pi sem internet há $(( (now - goff) / 60 )) min"
+  fi
+  if [[ -n "$why" ]]; then
+    if [[ -f /opt/replay/bin/prev/loop-guard ]]; then
+      install -o root -g root -m 755 /opt/replay/bin/prev/loop-guard /opt/replay/bin/loop-guard
+      log "loop-guard novo: $why → voltou o anterior"
+    else
+      log "loop-guard novo: $why (sem anterior pra voltar)"
+    fi
+    rm -f "$GMARK"
+  elif (( goff == 0 && now - gup >= 1800 )); then
+    rm -f "$GMARK"
+    log "loop-guard novo ok há 30 min → confirmado"
+  fi
 fi
 
 # -------------------------------- 4. agent novo não sobe → volta o anterior

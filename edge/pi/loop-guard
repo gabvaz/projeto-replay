@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Trava de segurança das atualizações remotas de scripts (timer a cada 5 min, root).
-# Este arquivo NÃO é atualizado pela nuvem (só pelo install.sh): se um loop-netwatch/loop-ctl novo
-# deixar a Pi sem internet, é ele que desfaz — e ele não pode ter vindo com o defeito.
+# Se um loop-netwatch/loop-ctl novo deixar a Pi sem internet, é ele que desfaz.
+# Ele também é atualizável pela nuvem, mas nunca junto com eles: o `loop-ctl install-tools` troca
+# um lado por vez (30 min de intervalo) e o loop-netwatch desfaz um loop-guard novo que pare de
+# rodar ou deixe a Pi sem internet. Assim sempre há um lado já testado vigiando o outro.
 #
 # Depois de um `loop-ctl install-tools` (marca /var/lib/loop-ctl/tools-updated-at):
 #   sem internet por 20 min dentro de 3 h → volta os anteriores (/opt/replay/bin/prev) e reinicia a rede;
@@ -14,6 +16,12 @@ DIR=/var/lib/loop-netwatch
 install -d -m 755 "$DIR"
 LOG="$DIR/guard.log"
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
+if [[ "${1:-}" == selftest ]]; then
+  command -v curl >/dev/null && command -v nmcli >/dev/null && echo "loop-guard ok"
+  exit 0
+fi
+# sinal de vida: o loop-netwatch desfaz um loop-guard novo que pare de rodar
+touch "$DIR/guard_ran"
 [[ -f "$MARK" ]] || { rm -f "$DIR/guard_offline_since"; exit 0; }
 
 now=$(date +%s)

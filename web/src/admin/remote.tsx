@@ -37,8 +37,8 @@ const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: strin
   {
     type: "update_tools",
     label: "Atualizar scripts",
-    hint: "Vigia de rede e helper da Pi; volta sozinho se ela perder a internet",
-    confirm: "Atualizar os scripts de sistema da Pi? Se ela ficar sem internet depois, a trava (loop-guard) volta os anteriores em ~20 min.",
+    hint: "Vigia de rede, helper e trava (um lado por vez); volta sozinho se der errado",
+    confirm: "Atualizar os scripts de sistema da Pi? Troca um lado por vez (trava ou vigia/helper); se o novo falhar ou a Pi ficar sem internet, volta o anterior em ~20 min. Se a resposta disser “fica pra depois”, rode de novo em ~30 min.",
   },
   {
     type: "net_reset_eth",

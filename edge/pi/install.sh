@@ -135,7 +135,7 @@ if want remote; then
   install -d -o root -g root -m 755 /opt/replay/bin
   install -o root -g root -m 755 "$HERE/loop-ctl" /opt/replay/bin/loop-ctl
   install -o root -g root -m 755 "$HERE/loop-netwatch" /opt/replay/bin/loop-netwatch
-  # loop-guard só é instalado aqui (nunca pela nuvem): desfaz atualização remota que derrube a rede
+  # loop-guard: desfaz atualização remota que derrube a rede (pela nuvem só troca sozinho, ver loop-ctl install-tools)
   install -o root -g root -m 755 "$HERE/loop-guard" /opt/replay/bin/loop-guard
   # sudoers: valida antes de ativar (arquivo quebrado em sudoers.d trava o sudo inteiro)
   install -o root -g root -m 440 "$HERE/sudoers-loop-replay" /etc/sudoers.d/.loop-replay.new

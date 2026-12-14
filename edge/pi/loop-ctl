@@ -146,8 +146,9 @@ PY
     ;;
 
   install-tools)
-    # Scripts de sistema vindos da nuvem. O loop-guard (instalado só pelo install.sh, nunca por aqui)
-    # desfaz a troca se a Pi ficar sem internet depois dela.
+    # Scripts de sistema vindos da nuvem. Um lado por vez, com 30 min entre eles:
+    #   loop-netwatch/loop-ctl novos → o loop-guard (já testado) desfaz se a Pi ficar sem internet;
+    #   loop-guard novo              → o loop-netwatch (já testado) desfaz se ele parar ou a Pi cair.
     SRC=/var/lib/replay/tools.new
     [[ -d "$SRC" ]] || { echo "sem $SRC" >&2; exit 2; }
     PREV=/opt/replay/bin/prev
@@ -156,26 +157,50 @@ PY
     for f in "$SRC"/*; do
       name=$(basename "$f")
       case "$name" in
-        loop-netwatch|loop-ctl) ;;
+        loop-netwatch|loop-ctl|loop-guard) ;;
         *) echo "ignorado: $name" ; continue ;;
       esac
       bash -n "$f" || { echo "sintaxe inválida em $name — nada instalado" >&2; exit 3; }
-      if [[ "$name" == loop-ctl ]]; then
+      if [[ "$name" == loop-ctl || "$name" == loop-guard ]]; then
         out=$(bash "$f" selftest 2>&1) || true
-        [[ "$out" == *"loop-ctl ok"* ]] || { echo "loop-ctl novo falhou no autoteste — nada instalado" >&2; exit 3; }
+        [[ "$out" == *"$name ok"* ]] || { echo "$name novo falhou no autoteste — nada instalado" >&2; exit 3; }
       fi
       if cmp -s "$f" "/opt/replay/bin/$name"; then continue; fi
-      [[ -f "/opt/replay/bin/$name" ]] && cp -f "/opt/replay/bin/$name" "$PREV/$name"
       changed+=("$name")
     done
-    for name in "${changed[@]}"; do
-      install -o root -g root -m 755 "$SRC/$name" "/opt/replay/bin/$name"
+    # um lado por vez: nunca trocar a trava e o que ela vigia juntos
+    recent() { local t; t=$(cat "$1" 2>/dev/null || echo 0); (( $(date +%s) - t < 1800 )); }
+    guard=0; others=()
+    for name in "${changed[@]}"; do [[ "$name" == loop-guard ]] && guard=1 || others+=("$name"); done
+    later_msg=""
+    if (( guard )) && recent "$STATE/tools-updated-at"; then
+      guard=0; later_msg="loop-guard fica pra depois: vigia/helper trocados há menos de 30 min. Rode “Atualizar scripts” de novo em ~30 min."
+    elif (( guard )) && ((${#others[@]})); then
+      later_msg="${others[*]} fica(m) pra depois (um lado por vez). Rode “Atualizar scripts” de novo em ~30 min."; others=()
+    elif ((${#others[@]})) && recent "$STATE/guard-updated-at"; then
+      later_msg="${others[*]} fica(m) pra depois: loop-guard trocado há menos de 30 min. Rode “Atualizar scripts” de novo em ~30 min."; others=()
+    fi
+    done_list=()
+    keep_prev() { [[ -f "/opt/replay/bin/$1" ]] && cp -f "/opt/replay/bin/$1" "$PREV/$1"; return 0; }
+    for name in "${others[@]}"; do
+      keep_prev "$name"; install -o root -g root -m 755 "$SRC/$name" "/opt/replay/bin/$name"; done_list+=("$name")
     done
+    if (( guard )); then
+      keep_prev loop-guard; install -o root -g root -m 755 "$SRC/loop-guard" /opt/replay/bin/loop-guard; done_list+=(loop-guard)
+      date +%s > "$STATE/guard-updated-at"
+    fi
+    ((${#others[@]})) && date +%s > "$STATE/tools-updated-at"
     rm -rf "$SRC"
-    if ((${#changed[@]})); then
-      date +%s > "$STATE/tools-updated-at"
-      log "install-tools ${changed[*]}"
-      echo "atualizado: ${changed[*]} (anteriores em $PREV; o loop-guard volta sozinho se a Pi perder a internet)"
+    if ((${#done_list[@]})); then
+      log "install-tools ${done_list[*]}"
+      if (( guard )); then
+        echo "atualizado: loop-guard (anterior em $PREV; o vigia volta o antigo se o novo parar ou a Pi perder a internet)"
+      else
+        echo "atualizado: ${done_list[*]} (anteriores em $PREV; o loop-guard volta sozinho se a Pi perder a internet)"
+      fi
+      [[ -n "$later_msg" ]] && echo "$later_msg"
+    elif [[ -n "$later_msg" ]]; then
+      echo "$later_msg"
     else
       echo "scripts já estavam em dia"
     fi
