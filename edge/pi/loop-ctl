@@ -198,7 +198,7 @@ PY
       else
         echo "atualizado: ${done_list[*]} (anteriores em $PREV; o loop-guard volta sozinho se a Pi perder a internet)"
       fi
-      [[ -n "$later_msg" ]] && echo "$later_msg"
+      if [[ -n "$later_msg" ]]; then echo "$later_msg"; fi
     elif [[ -n "$later_msg" ]]; then
       echo "$later_msg"
     else
