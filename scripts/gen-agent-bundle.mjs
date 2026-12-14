@@ -11,8 +11,10 @@ const version = (source.match(/const AGENT_VERSION = "([^"]+)"/) || [])[1] || "0
 const sha256 = createHash("sha256").update(source).digest("hex");
 // Scripts de sistema atualizáveis pela nuvem (comando update_tools). O loop-guard também vai, mas o
 // loop-ctl só troca UM lado por vez (guard OU vigia/helper), e cada lado desfaz o outro se der errado.
-const tools = ["loop-netwatch", "loop-ctl", "loop-guard"].map((name) => {
-  const src = readFileSync(path.join(root, "edge/pi", name), "utf8").replace(/\r/g, "");
+// loop_discover.py é o mesmo do wizard (descoberta de câmeras) — o painel usa pelo comando scan_cameras.
+const toolPaths = { "loop-netwatch": "edge/pi", "loop-ctl": "edge/pi", "loop-guard": "edge/pi", "loop_discover.py": "setup/pi-tools" };
+const tools = Object.keys(toolPaths).map((name) => {
+  const src = readFileSync(path.join(root, toolPaths[name], name), "utf8").replace(/\r/g, "");
   return { name, sha256: createHash("sha256").update(src).digest("hex"), source: src };
 });
 const toolsVersion = createHash("sha256").update(tools.map((t) => t.sha256).join("")).digest("hex").slice(0, 12);

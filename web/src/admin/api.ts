@@ -112,7 +112,9 @@ export type CommandType =
   | "get_cameras"
   | "set_cameras"
   | "wifi_save"
-  | "update_tools";
+  | "update_tools"
+  | "scan_cameras"
+  | "test_camera";
 
 export type DeviceCommand = {
   id: string;

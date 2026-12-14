@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.8.1";
+const AGENT_VERSION = "0.9.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1312,17 +1312,109 @@ async function snapshotCameras(id) {
   return { ok: lines.some((l) => l.includes(": ok")), text: lines.join("\n") || "nenhuma câmera configurada" };
 }
 
+/* ------------------------------------------- câmeras pelo painel (scan/teste) */
+
+/** RTSP testado pelo painel (com senha) fica só na Pi: o "Gravar câmeras" manda `user:***@ip` e ele completa. */
+const TESTED_FILE = path.join(STATE_DIR, "tested-cams.json");
+const TESTED_TTL_MS = 24 * 3600_000;
+const RTSP_PATHS = {
+  hikvision: ["/Streaming/Channels/102", "/Streaming/Channels/101"],
+  dahua: ["/cam/realmonitor?channel=1&subtype=1", "/cam/realmonitor?channel=1&subtype=0"],
+  generic: ["/stream1", "/live/ch0", "/h264/ch1/sub/av_stream", "/onvif1"],
+};
+
+async function readTested() {
+  try {
+    const all = JSON.parse(await readFile(TESTED_FILE, "utf8"));
+    const now = Date.now();
+    return Object.fromEntries(Object.entries(all).filter(([, v]) => now - Date.parse(v.at) < TESTED_TTL_MS));
+  } catch {
+    return {};
+  }
+}
+
+function rtspFailure(out) {
+  const t = String(out).toLowerCase();
+  if (/\b401\b|unauthorized/.test(t)) return { stop: true, reason: "usuário ou senha errados (parei aqui pra não bloquear a conta da câmera)" };
+  if (/\b40[34]\b|\b454\b|not found|describe failed|invalid data/.test(t)) return { stop: false, reason: "caminho RTSP não existe nessa câmera" };
+  if (/connection refused/.test(t)) return { stop: true, reason: "câmera recusou a porta RTSP (RTSP desligado ou porta diferente)" };
+  if (/no route|network is unreachable/.test(t)) return { stop: true, reason: "sem rota até esse IP (câmera fora da faixa da porta das câmeras)" };
+  return { stop: true, reason: "câmera não respondeu (desligada, IP errado ou cabo)" };
+}
+
+async function testCamera(id, args) {
+  const ip = String(args.ip ?? "").trim();
+  if (!/^(\d{1,3})(\.\d{1,3}){3}$/.test(ip) || ip.split(".").some((n) => Number(n) > 255)) throw new Error("IP inválido");
+  const port = Number(args.port ?? 554) || 554;
+  if (port < 1 || port > 65535) throw new Error("porta inválida");
+  const user = String(args.user ?? "");
+  const pass = String(args.password ?? "");
+  if (!user || user.length > 64 || pass.length > 64) throw new Error("usuário/senha inválidos");
+  const custom = String(args.path ?? "").trim();
+  if (custom && (!custom.startsWith("/") || /\s/.test(custom) || custom.length > 200)) throw new Error("caminho inválido (começa com /)");
+  const brand = String(args.brand ?? "auto");
+  const paths = custom ? [custom] : RTSP_PATHS[brand === "intelbras" ? "dahua" : brand] ?? [...RTSP_PATHS.hikvision, ...RTSP_PATHS.dahua, ...RTSP_PATHS.generic];
+  const auth = `${encodeURIComponent(user)}:${encodeURIComponent(pass)}@`;
+  const out = path.join(STATE_DIR, `test-${ip}.jpg`);
+  const tried = [];
+  for (const p of paths) {
+    const url = `rtsp://${auth}${ip}${port === 554 ? "" : `:${port}`}${p}`;
+    await rm(out, { force: true });
+    const r = await runProc(FFMPEG_BIN, ["-hide_banner", "-loglevel", "error", "-y", "-rtsp_transport", "tcp", "-timeout", "8000000", "-i", url, "-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "4", out], { timeoutMs: 20_000 });
+    if (r.code === 0 && existsSync(out)) {
+      const tested = await readTested();
+      tested[ip] = { rtsp: url, at: new Date().toISOString() };
+      await writeFile(TESTED_FILE, JSON.stringify(tested), { mode: 0o600 });
+      await commandFile(id, `camera-${ip.replace(/\./g, "-")}.jpg`, readFileSync(out), "image/jpeg");
+      await rm(out, { force: true });
+      return { ok: true, text: JSON.stringify({ ok: true, ip, path: p, rtsp: redactRtsp(url), tried: [...tried, p] }) };
+    }
+    const f = rtspFailure(r.out);
+    tried.push(p);
+    if (f.stop) return { ok: false, text: JSON.stringify({ ok: false, ip, reason: f.reason, tried }) };
+  }
+  return { ok: false, text: JSON.stringify({ ok: false, ip, reason: "nenhum caminho RTSP conhecido funcionou — informe o caminho da câmera", tried }) };
+}
+
+async function scanCameras() {
+  const r = await loopCtl("scan-cams", 150_000);
+  let data;
+  try {
+    data = JSON.parse(r.out.slice(r.out.indexOf("{")));
+  } catch {
+    return { ok: false, text: JSON.stringify({ ok: false, reason: redactRtsp(r.out).trim().slice(-400) || `exit ${r.code}` }) };
+  }
+  const current = cameras.map((c) => ({ court_key: c.court_key, ip: rtspHost(c.rtsp), mac: c.mac }));
+  const devices = (data.devices || []).map((d) => {
+    const mac = normMac(d.mac);
+    const used = current.find((c) => (c.ip && (d.ips || [d.ip]).includes(c.ip)) || (mac && c.mac === mac));
+    return {
+      ip: d.ip,
+      mac: mac || null,
+      vendor: d.vendor || "",
+      label: d.label || "",
+      brand: d.brand_guess || "",
+      likely_camera: Boolean(d.likely_camera),
+      in_subnet: Boolean(d.in_subnet),
+      ports: d.ports || [],
+      configured_as: used?.court_key ?? null,
+    };
+  });
+  return { ok: true, text: JSON.stringify({ ok: true, networks: data.networks || [], devices, errors: data.errors || [] }) };
+}
+
 async function readCamerasFile() {
   return JSON.parse(await readFile(CAMERAS_JSON, "utf8"));
 }
 
-/** Config nova do painel vem com senhas mascaradas (***): recupera da config atual. */
-function restorePasswords(next, current) {
+/** Config nova do painel vem com senhas mascaradas (***): recupera da config atual ou de um teste recente. */
+function restorePasswords(next, current, tested = {}) {
   const byKey = new Map((current.cameras || []).map((c) => [c.court_key, c]));
   const byHost = new Map((current.cameras || []).map((c) => [rtspHost(c.rtsp || ""), c]));
   for (const cam of next.cameras) {
     if (typeof cam.rtsp !== "string" || !/:\*\*\*@/.test(cam.rtsp)) continue;
-    const old = byKey.get(cam.court_key) || byHost.get(rtspHost(cam.rtsp));
+    const host = rtspHost(cam.rtsp);
+    const old = byKey.get(cam.court_key) || byHost.get(host) || (tested[host] && { rtsp: tested[host].rtsp });
     const pass = old && (String(old.rtsp).match(/^rtsps?:\/\/[^:/@\s]+:([^@\s]+)@/i) || [])[1];
     if (!pass) throw new Error(`senha de ${cam.court_key} não encontrada na config atual — mande o RTSP completo`);
     cam.rtsp = cam.rtsp.replace(":***@", `:${pass}@`);
@@ -1392,6 +1484,14 @@ async function runCommand(cmd) {
         const r = await loopCtl("install-tools", 120_000);
         return commandResult(id, r.code === 0, `${pkg.version || ""}\n${r.out}`.trim());
       }
+      case "scan_cameras": {
+        const r = await scanCameras();
+        return commandResult(id, r.ok, r.text);
+      }
+      case "test_camera": {
+        const r = await testCamera(id, args);
+        return commandResult(id, r.ok, r.text);
+      }
       case "get_cameras": {
         const cfg = await readCamerasFile();
         for (const c of cfg.cameras || []) if (c.rtsp) c.rtsp = redactRtsp(c.rtsp);
@@ -1400,7 +1500,7 @@ async function runCommand(cmd) {
       case "set_cameras": {
         const next = args.config;
         if (!next || !Array.isArray(next.cameras) || !next.cameras.length) throw new Error("config sem câmeras");
-        const merged = restorePasswords(JSON.parse(JSON.stringify(next)), await readCamerasFile().catch(() => ({ cameras: [] })));
+        const merged = restorePasswords(JSON.parse(JSON.stringify(next)), await readCamerasFile().catch(() => ({ cameras: [] })), await readTested());
         await writeFile(path.join(STATE_DIR, "cameras.new.json"), `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
         const r = await loopCtl("put-cameras");
         return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);

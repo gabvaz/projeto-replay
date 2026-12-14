@@ -73,6 +73,16 @@ PY
     echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); agent reinicia em 3 s"
     ;;
 
+  scan-cams)
+    # Descoberta de câmeras só na porta das câmeras (painel → Procurar câmeras). Precisa de root (ARP/multicast).
+    T=/opt/replay/bin/loop_discover.py
+    [[ -f "$T" ]] || { echo "falta $T — rode “Atualizar scripts”" >&2; exit 2; }
+    IF="$(eth_name)"
+    [[ -n "$IF" ]] || { echo "sem porta de cabo" >&2; exit 2; }
+    log "scan-cams $IF"
+    timeout 100 python3 "$T" --listen 15 --iface "$IF"
+    ;;
+
   eth-cams)
     IF="$(eth_name)"
     [[ -n "$IF" ]] || { echo "sem interface de cabo" >&2; exit 2; }
@@ -157,10 +167,14 @@ PY
     for f in "$SRC"/*; do
       name=$(basename "$f")
       case "$name" in
-        loop-netwatch|loop-ctl|loop-guard) ;;
+        loop-netwatch|loop-ctl|loop-guard|loop_discover.py) ;;
         *) echo "ignorado: $name" ; continue ;;
       esac
-      bash -n "$f" || { echo "sintaxe inválida em $name — nada instalado" >&2; exit 3; }
+      if [[ "$name" == *.py ]]; then
+        python3 -c 'import ast,sys; ast.parse(open(sys.argv[1]).read())' "$f" || { echo "sintaxe inválida em $name — nada instalado" >&2; exit 3; }
+      else
+        bash -n "$f" || { echo "sintaxe inválida em $name — nada instalado" >&2; exit 3; }
+      fi
       if [[ "$name" == loop-ctl || "$name" == loop-guard ]]; then
         out=$(bash "$f" selftest 2>&1) || true
         [[ "$out" == *"$name ok"* ]] || { echo "$name novo falhou no autoteste — nada instalado" >&2; exit 3; }
@@ -241,7 +255,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|wifi-save|install-tools|diag|selftest|eth-name" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|wifi-save|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

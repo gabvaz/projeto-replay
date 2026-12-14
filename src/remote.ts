@@ -22,6 +22,8 @@ export const COMMAND_TYPES = [
   "set_cameras",
   "wifi_save",
   "update_tools",
+  "scan_cameras",
+  "test_camera",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -57,8 +59,15 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 }
 
 /** Senha de Wi‑Fi nunca volta pro painel. */
+const redactRtsp = (s: string) => s.replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
+
+/** Tipos cujo args leva senha: mascarados na listagem e apagados do banco quando a Pi recebe. */
+const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras"]);
+
 function maskArgs(type: string, args: Row | null): Row | null {
-  if (type === "wifi_save" && args) return { ...args, password: args.password ? "***" : "" };
+  if (!args) return args;
+  if (type === "wifi_save" || type === "test_camera") return { ...args, password: args.password ? "***" : "" };
+  if (type === "set_cameras") return JSON.parse(redactRtsp(JSON.stringify(args))) as Row;
   return args;
 }
 
@@ -86,10 +95,10 @@ export async function takePendingCommands(db: D1Database, deviceId: string) {
     .bind(deviceId)
     .all<{ id: string; type: CommandType; args: string | null }>();
   if (!results.length) return [];
-  // Entregue = sai da fila; a senha de Wi‑Fi é apagada do banco nesse momento (só a Pi precisava dela).
+  // Entregue = sai da fila; senhas (Wi‑Fi, câmera) são apagadas do banco nesse momento (só a Pi precisava delas).
   await db.batch(
     results.map((r) =>
-      r.type === "wifi_save"
+      SECRET_TYPES.has(r.type)
         ? db
             .prepare("UPDATE device_commands SET status = 'sent', sent_at = datetime('now'), args = ? WHERE id = ?")
             .bind(JSON.stringify(maskArgs(r.type, parseJson<Row>(r.args, {}))), r.id)
@@ -172,6 +181,20 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     if (!ssid.trim() || new TextEncoder().encode(ssid).length > 32) return c.json({ error: "invalid_ssid" }, 400);
     if (password && (password.length < 8 || password.length > 63)) return c.json({ error: "invalid_password" }, 400);
     args = { ssid, password, role: body.args?.role === "reserva" ? "reserva" : "arena" };
+  }
+  if (type === "test_camera") {
+    const a = body.args ?? {};
+    const ip = typeof a.ip === "string" ? a.ip.trim() : "";
+    if (!/^(\d{1,3})(\.\d{1,3}){3}$/.test(ip)) return c.json({ error: "invalid_ip" }, 400);
+    const user = typeof a.user === "string" ? a.user : "";
+    const password = typeof a.password === "string" ? a.password : "";
+    if (!user || user.length > 64 || password.length > 64) return c.json({ error: "invalid_credentials" }, 400);
+    const path = typeof a.path === "string" ? a.path.trim() : "";
+    if (path && (!path.startsWith("/") || /\s/.test(path) || path.length > 200)) return c.json({ error: "invalid_path" }, 400);
+    const brand = ["hikvision", "dahua", "intelbras", "generic"].includes(String(a.brand)) ? String(a.brand) : "auto";
+    const port = Number(a.port) || 554;
+    if (port < 1 || port > 65535) return c.json({ error: "invalid_port" }, 400);
+    args = { ip, port, user, password, path, brand };
   }
   if (type === "set_cameras") {
     const cfg = body.args?.config as Row | undefined;

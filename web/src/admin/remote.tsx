@@ -3,6 +3,7 @@ import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { adminFetch, ago, errorText, type CommandType, type DeviceCommand, type DeviceRow } from "./api";
 import { Badge, Button, ErrorNote, inputCls, Modal } from "../shared/ui";
+import { CamerasManager } from "./cameras";
 
 /** Qualidade do sinal pelo dBm (o % do nmcli varia por driver). */
 export function signalLabel(dbm: number | null | undefined): { text: string; tone: string } | null {
@@ -73,6 +74,8 @@ const LABEL: Record<CommandType, string> = {
   set_cameras: "Gravar câmeras",
   wifi_save: "Salvar Wi‑Fi",
   update_tools: "Atualizar scripts",
+  scan_cameras: "Procurar câmeras",
+  test_camera: "Testar câmera",
 };
 
 const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
@@ -331,17 +334,17 @@ export function RemoteModal({ device, onClose }: { device: DeviceRow | null; onC
 
         <section>
           <div className="mb-2 flex items-center justify-between gap-2">
-            <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">Câmeras (cameras.json)</h3>
-            <div className="flex gap-2">
-              <Button size="sm" variant="ghost" onClick={() => run.mutate("get_cameras")}>
-                Ler câmeras
-              </Button>
-              <Button size="sm" variant="ghost" onClick={() => setShowCams((v) => !v)}>
-                {showCams ? "Fechar editor" : "Editar"}
-              </Button>
-            </div>
+            <h3 className="text-xs font-semibold tracking-wider text-zinc-500 uppercase">Câmeras</h3>
+            <Button size="sm" variant="ghost" onClick={() => setShowCams((v) => !v)}>
+              {showCams ? "Fechar JSON" : "Avançado (JSON)"}
+            </Button>
           </div>
-          {showCams && <CamerasEditor device={device} onSent={() => qc.invalidateQueries({ queryKey: key })} />}
+          <CamerasManager device={device} commands={q.data?.commands ?? []} onSent={() => qc.invalidateQueries({ queryKey: key })} />
+          {showCams && (
+            <div className="mt-3">
+              <CamerasEditor device={device} onSent={() => qc.invalidateQueries({ queryKey: key })} />
+            </div>
+          )}
         </section>
 
         <section>

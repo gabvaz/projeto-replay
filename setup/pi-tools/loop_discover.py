@@ -514,10 +514,15 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--listen", type=int, default=20, help="segundos escutando ARP (5–120)")
     ap.add_argument("--no-nmap", action="store_true")
+    ap.add_argument("--iface", default="", help="só esta interface (ex.: eth0 = porta das câmeras)")
     args = ap.parse_args()
     listen = min(max(args.listen, 5), 120)
 
     nets = local_networks()
+    if args.iface:
+        nets = [n for n in nets if n["iface"] == args.iface]
+        if not nets:
+            errors.append("%s sem IPv4 (cabo das câmeras desligado?)" % args.iface)
     gws = default_gateways()
     mymacs = own_macs()
     myips = {n["ip"] for n in nets}
@@ -539,7 +544,11 @@ def main():
     t.join(timeout=max(0, deadline - time.time()) + 2)
 
     with lock:
+        if args.iface:
+            arp_seen = {m: e for m, e in arp_seen.items() if e.get("iface") == args.iface}
         devices = merge(nets, arp_seen, nm, wsd, sadp, gws, mymacs, myips)
+    if args.iface:
+        devices = [d for d in devices if d.get("iface") in ("", args.iface)]
     print(json.dumps({
         "ok": True,
         "listen_sec": listen,
