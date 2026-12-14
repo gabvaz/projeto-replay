@@ -1,6 +1,6 @@
 # Loop Replay — referência técnica
 
-> Fonte de verdade do que está **implementado** (dez/2026, agent 0.6.0).
+> Fonte de verdade do que está **implementado** (dez/2026, agent 0.6.1).
 > Substitui `docs/guia-replay.html` / `Replay-guia-sistema.pdf` (out/2026, agent 0.4.5 — histórico).
 > Instalação passo a passo: [setup.md](setup.md) · visão geral e comandos: [README](../README.md).
 
@@ -84,7 +84,8 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 - **Buffer:** ffmpeg contínuo por câmera, `-c:v copy -an`, segmentos MPEG‑TS com `segment_wrap`. Backoff de restart 1/2/5/10/30 s (zera após 60 s vivo). Watchdog de stall mata o ffmpeg sem segmento novo há `max(3×SEGMENT, 6)` s.
 - **Clip:** espera post-roll, concat dos segmentos pela duração real, gera MP4 + thumb, grava na outbox (`.json` por último = atômico), upload com backoff 5 s → 5 min.
 - **Reencontro por MAC (0.6.0):** 3 falhas rápidas (<30 s) → varre as faixas IPv4 da Pi (conexão TCP 554 por host força ARP), acha o MAC, troca o host na URL, salva no `cam-state.json`, evento `camera_relocated`. Cooldown 2 min. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando (`camera_mac_learned`). Estado só vale enquanto o `rtsp` do `cameras.json` for o mesmo.
-- **HTTP local (`127.0.0.1:8788`):** `/health` (versão, botão, câmeras com `ip`/`mac`/`relocations`/`buffer_alive`, fila), `/ui`, `POST /local/replay?court=`, `/local/rf/recent`, `/local/serial-t`.
+- **Rede (0.6.1):** heartbeat e `/health` levam `net` (`{eth0: ["192.168.10.1/24"], wlan0: [...], tailscale0: [...]}`) e `net_clash` quando o cabo está na mesma /24 do Wi‑Fi (a Pi passa a responder pelo cabo e o SSH pelo Wi‑Fi cai).
+- **HTTP local (`127.0.0.1:8788`):** `/health` (versão, botão, câmeras com `ip`/`mac`/`relocations`/`buffer_alive`, fila, `net`), `/ui`, `POST /local/replay?court=`, `/local/rf/recent`, `/local/serial-t`.
 - **Heartbeat:** `POST /edge/heartbeat` a cada 60 s com estado + eventos (`boot`, `press`, `clip_ok`, `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up`/`serial_down`, `rf_learn`/`rf_ignore`, `camera_relocated`/`camera_mac_learned`). Tipo fora de `DEVICE_EVENT_TYPES` é descartado pelo Worker.
 
 Instalação: `edge/pi/install.sh` (fases `pkgs|node|app|udev|journal|service|watchdog|tailscale`, idempotente, não sobrescreve `edge.env`/`cameras.json`). Watchdog de hardware + journald 50 MB.

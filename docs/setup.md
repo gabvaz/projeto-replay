@@ -179,6 +179,7 @@ sudo systemctl restart replay-agent
 
 | Sintoma | Causa / fix |
 |---------|-------------|
+| **SSH some do nada** (Procurar Pi: “está na rede mas não aceita conexão”), Pi continua online no painel | **Cabo da Pi com IP na mesma faixa do Wi‑Fi** (ex.: eth0 `192.168.1.50` e Wi‑Fi `192.168.1.6`): a Pi responde pelo cabo e a resposta se perde. Tire o cabo da Pi → SSH volta pelo Wi‑Fi → passo 7 **Configurar eth0 192.168.10.1** → recoloque o cabo. Ver [incidente 14/12](#incidente-1412-ssh-sumindo-em-casa). |
 | `REMOTE HOST IDENTIFICATION HAS CHANGED` | Pi reimageada: `ssh-keygen -R IP`. O setup ignora known_hosts. |
 | `sudo: no password was provided` | Senha Imager no passo 3; setup manda senha via base64 no remoto. |
 | `install.sh: No such file` em `/root/edge` | Path absoluto (home do user); sudo não usa `~` do pi. |
@@ -208,3 +209,25 @@ sudo systemctl restart replay-agent
 - [ ] Modo A: eth0 sobe com `192.168.10.1` após reboot (`nmcli con cams` autoconnect) · Modo B: `loop-eth` (DHCP) ou só Wi‑Fi
 - [ ] `/health`: cada câmera com `mac` preenchido (reencontro por MAC)
 - [ ] Tailscale (se usado): `tailscale status`
+
+## Incidente 14/12: SSH sumindo em casa
+
+**Sintomas** (~1h perdida): SSH da Pi caía e voltava; “Procurar Pi” dizia “não encontrada”; reiniciar a Pi não resolvia; pelo cabo direto também não respondia; câmeras “falhando”.
+
+**Causa raiz:** o `eth0` da Pi ficou com IP **na mesma faixa do Wi‑Fi** (192.168.1.x). O **Scan factory** troca o cabo pra `192.168.1.50/24` e o perfil ficava gravado. Com o cabo com sinal (switch ligado), o Linux manda as respostas pra 192.168.1.x **pelo cabo** — que não leva ao roteador — e toda conexão de entrada dá timeout. A saída pra internet (heartbeat) seguia pelo Wi‑Fi, por isso a Pi parecia “online” no painel. Quando o cabo ficava sem sinal, o SSH voltava — daí o “intermitente”.
+
+**O que confundiu o diagnóstico:**
+- “Pi não encontrada”, quando ela estava na rede (o nome `loop-arcoplay.local` resolvia) — só a porta 22 não abria.
+- Suspeitas erradas: Wi‑Fi 5 GHz × 2,4 GHz isolado (notebook estava em 2,4 GHz), IP trocado pelo DHCP (era o mesmo), energia (sem undervoltage).
+- Câmeras “falhando” = estavam **desconectadas** do switch.
+- Sem ver os IPs da Pi de fora: só deu pra fechar o diagnóstico tirando o cabo.
+
+**O que mudou** (wizard + agent 0.6.1):
+- Scan factory sem câmera de fábrica devolve o cabo pra `192.168.10.1`; com câmera, avisa pra devolver.
+- Passo 7 mostra alerta vermelho quando cabo e Wi‑Fi estão na mesma faixa.
+- “Configurar eth0” funciona sem cabo (perfil salvo, sobe quando houver sinal).
+- Procurar Pi diferencia **“não está na rede”** de **“está na rede mas não aceita conexão”** (com a instrução de tirar o cabo) e tenta o **Tailscale** da Pi (aprendido no passo 3; o notebook precisa estar no Tailscale).
+- Agent 0.6.1 manda `net` (IPs por interface) e `net_clash` no heartbeat e no `/health` — dá pra ver no banco/painel em que rede a Pi está.
+
+**Regra:** o cabo da Pi **nunca** fica na faixa do Wi‑Fi dela, exceto no Modo B quando cabo e Wi‑Fi são **da mesma rede do local** (aí não há problema).
+

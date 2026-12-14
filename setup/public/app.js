@@ -79,6 +79,8 @@ const state = {
   piConfig: null,
   devices: null,
   camsLoaded: false,
+  /** IP do Tailscale da Pi (100.x), aprendido do status de rede — fallback do Procurar Pi */
+  piTailscale: "",
   done: new Set(),
 };
 
@@ -86,7 +88,7 @@ const state = {
 const LS_KEY = "loop-setup-v1";
 const PERSIST_KEYS = [
   "step", "email", "venueId", "venueName", "venueKey", "host", "user", "hostname",
-  "deviceName", "netMode", "piHostname", "listenSec", "aliasPersist",
+  "deviceName", "netMode", "piHostname", "listenSec", "aliasPersist", "piTailscale",
 ];
 
 function saveProgress() {
@@ -388,7 +390,7 @@ function renderPi() {
   $("#findPi").onclick = (ev) =>
     withBusy(ev.currentTarget, async () => {
       setMsg("Procurando a Pi na rede do notebook… (até ~1 min)", true);
-      const r = await api("/api/pi/find", "POST", piBody({ pi_hostname: state.piHostname }));
+      const r = await api("/api/pi/find", "POST", piBody({ pi_hostname: state.piHostname, tailscale_host: state.piTailscale }));
       state.host = r.host;
       if (r.hostname) state.piHostname = r.hostname;
       render();
@@ -396,13 +398,14 @@ function renderPi() {
       setMsg(`Pi achada: ${r.host} (${r.hostname}) via ${r.via}`, true);
     }, "Procurando…").catch((e) => {
       showLog(JSON.stringify(e.data?.tried || e.message, null, 2));
-      setMsg("Pi não encontrada na rede do notebook. O notebook está na mesma rede que ela? (hotspot / Wi‑Fi do local)", false);
+      setMsg(e.data?.hint || "Pi não encontrada na rede do notebook. O notebook está na mesma rede que ela? (hotspot / Wi‑Fi do local)", false);
     });
   $("#go").onclick = (ev) =>
     withBusy(ev.currentTarget, async () => {
       if (!state.sudoPassword) throw new Error("Preenche a senha do usuário do Pi (Imager)");
       const r = await api("/api/ssh/test", "POST", piBody());
       state.piHostname = r.stdout.split("\n")[0].trim() || state.piHostname;
+      if (r.tailscale_ip) state.piTailscale = r.tailscale_ip;
       setMsg(`SSH+sudo ok · ${state.piHostname}`, true);
       state.done.add("pi");
       state.step = "wifi";
@@ -559,7 +562,7 @@ function renderWifi() {
     if (!b) return;
     b.onclick = (ev) =>
       withBusy(ev.currentTarget, async () => {
-        const r = await api("/api/pi/find", "POST", piBody({ pi_hostname: state.piHostname }));
+        const r = await api("/api/pi/find", "POST", piBody({ pi_hostname: state.piHostname, tailscale_host: state.piTailscale }));
         state.host = r.host;
         state.switching = null;
         await refresh();
@@ -568,7 +571,7 @@ function renderWifi() {
         setMsg(`Pi de volta: ${r.host} · Wi‑Fi “${state.wifi?.active?.ssid || "?"}”`, true);
       }, "Procurando…").catch((e) => {
         showLog(JSON.stringify(e.data?.tried || e.message, null, 2));
-        setMsg("Ainda não achei a Pi. Notebook na mesma rede que ela? Tente de novo em 30 s.", false);
+        setMsg(e.data?.hint || "Ainda não achei a Pi. Notebook na mesma rede que ela? Tente de novo em 30 s.", false);
       });
   };
   bindFindAfter();

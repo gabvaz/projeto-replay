@@ -17,6 +17,13 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 - [ ] Modo A: um botão único "Procurar câmeras" juntando Scan cams, Scan factory e a descoberta do Modo B.
 - [ ] Painel: revogar em lote devices parados há muitos dias.
 
+## Diagnóstico remoto (pós-incidente 14/12)
+
+- [ ] **Painel:** mostrar `net` (IPs da Pi) no detalhe do device e virar alerta quando vier `net_clash` (`payloadIssues` em `src/index.ts` — exige deploy do Worker).
+- [ ] Instalar **Tailscale no notebook** de campo (o Procurar Pi já tenta o 100.x da Pi).
+- [ ] Wizard: botão “Tirar cabo da faixa do Wi‑Fi” direto no aviso do passo 7.
+- [ ] Atualizar o agent da Pi para 0.6.1 (passo 5 → Atualizar agent).
+
 ## Produto / comercial
 
 - [ ] Tabela de custo do Loop por quadra (Pi, ESP, câmera, switch PoE, botões) e proposta comparável à concorrência (referência vista: entrada ~R$ 800–1.000 e R$ 200/quadra/mês com equipamento em comodato).

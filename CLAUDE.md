@@ -44,6 +44,7 @@ npm run setup              # wizard
 - **Rota de servidor fora de `/api/*`** (redirects, OG) precisa estar em `assets.run_worker_first` no `wrangler.jsonc`, senão o SPA responde antes.
 - **Outbox do agent:** todo `.json` em `OUTBOX_DIR` é tratado como clip. Estado extra vai em outro lugar (`CAM_STATE_FILE`).
 - **Agent é arquivo único:** `install.sh` e o "Só atualizar agent" do wizard (`/api/agent/update` em `setup/server.mjs`) copiam só `agent.mjs`. Módulo novo exige mudar os dois.
+- **Rede da Pi:** o `eth0` nunca pode ficar na mesma /24 do Wi‑Fi (salvo Modo B com cabo e Wi‑Fi na mesma rede do local) — a Pi responde pelo cabo e todo SSH dá timeout, mas o heartbeat segue (parece “online”). Diagnóstico: `net`/`net_clash` no `last_payload`; teste: tirar o cabo. Ver docs/setup.md › Incidente 14/12.
 - **Pi 3 B+:** ~900 MB RAM, `MemoryMax=500M`; buffer em `/dev/shm`. Nada de deps pesadas.
 - **Wizard → Pi:** `sshExec` manda script e senha sudo em base64 (OpenSSH do Windows quebra stdin). Linha de comando do Windows tem limite (~32 k): scripts grandes vão por `scp` pra `/tmp/<nome>` (`pushPiTool`), não inline.
 - **`scp -r` numa pasta que já existe** copia pra dentro dela (`~/edge/edge`). O bootstrap copia pra `~/edge.new` e troca.

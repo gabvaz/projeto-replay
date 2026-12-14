@@ -220,13 +220,22 @@ function notebookSubnetHosts() {
  * Acha a Pi na rede em que o NOTEBOOK está: último IP → <hostname>.local → MAC de Raspberry no ARP →
  * varredura da porta 22. Só aceita quem responde à SUA chave SSH (e, se souber, com o mesmo hostname).
  */
-async function findPi({ user, hostname, lastHost }) {
+async function findPi({ user, hostname, lastHost, tailscaleHost }) {
   const tried = [];
   const seen = new Set();
+  const closed = new Set();
+  /** Sinais de que a Pi ESTÁ na rede (respondeu pelo nome ou pelo MAC) mas a porta 22 não abre. */
+  const alive = [];
   const check = async (host, via) => {
-    if (!host || seen.has(host)) return null;
+    if (!host) return null;
+    if (seen.has(host)) {
+      if (closed.has(host) && via !== "último IP") alive.push({ host, via });
+      return null;
+    }
     seen.add(host);
-    if (!(await tcpOpen(host, 22, 1500))) {
+    if (!(await tcpOpen(host, 22, 2500))) {
+      closed.add(host);
+      if (via !== "último IP" && via !== "Tailscale") alive.push({ host, via });
       tried.push({ host, via, result: "porta 22 fechada" });
       return null;
     }
@@ -246,6 +255,11 @@ async function findPi({ user, hostname, lastHost }) {
 
   let hit = await check(lastHost, "último IP");
   if (hit) return { ok: true, ...hit, tried };
+  // Tailscale: funciona em qualquer rede, se o notebook também estiver no Tailscale
+  if (tailscaleHost && tailscaleHost !== lastHost) {
+    hit = await check(tailscaleHost, "Tailscale");
+    if (hit) return { ok: true, ...hit, tried };
+  }
   if (hostname) {
     try {
       const { address } = await lookup(`${hostname}.local`, { family: 4 });
@@ -273,6 +287,18 @@ async function findPi({ user, hostname, lastHost }) {
   for (const ip of open.slice(0, 20)) {
     hit = await check(ip, "varredura porta 22");
     if (hit) return { ok: true, ...hit, tried };
+  }
+  if (alive.length) {
+    const ip = alive[0].host;
+    return {
+      ok: false,
+      error: "pi_sem_ssh",
+      host: ip,
+      hint: `A Pi está na rede (${ip}, achada por ${alive[0].via}), mas não aceita conexão. Causa mais comum: o cabo da Pi ligado no switch com IP na MESMA faixa do Wi‑Fi — ela responde pelo cabo e a resposta se perde. Tire o cabo da Pi do switch e tente de novo; depois, no passo 7, “Configurar eth0 192.168.10.1”.`,
+      scanned: hosts.length,
+      ssh_hosts: open.length,
+      tried,
+    };
   }
   return { ok: false, error: "pi_nao_encontrada", scanned: hosts.length, ssh_hosts: open.length, tried };
 }
@@ -495,8 +521,9 @@ async function handleApi(req, res, url) {
       if (!sudoPassword) {
         return send(res, 400, { ok: false, error: "sudo_password_required", detail: "Preencha a senha do usuário do Pi (a do Imager)." });
       }
-      const r = await sshExec(host, user, "hostname; uptime");
+      const r = await sshExec(host, user, "hostname; uptime; ip -4 -br addr show tailscale0 2>/dev/null || true");
       if (!r.ok) return send(res, 400, { ok: false, error: "ssh_failed", detail: r.stderr || r.stdout });
+      const tailscale_ip = (String(r.stdout).match(/tailscale0\s+\S+\s+(100\.\d+\.\d+\.\d+)/) || [])[1] || "";
       const s = await sshExec(host, user, "whoami", { sudoPassword });
       const sudo_ok = s.ok && /\broot\b/.test(s.stdout);
       if (!sudo_ok) {
@@ -506,7 +533,7 @@ async function handleApi(req, res, url) {
           detail: (s.stderr || s.stdout || "senha sudo incorreta").slice(-2000),
         });
       }
-      return send(res, 200, { ok: true, stdout: r.stdout.trim(), sudo_ok: true });
+      return send(res, 200, { ok: true, stdout: r.stdout.trim(), sudo_ok: true, tailscale_ip });
     }
 
     if (req.method === "POST" && url.pathname === "/api/bootstrap") {
@@ -925,6 +952,7 @@ async function handleApi(req, res, url) {
         user,
         hostname: String(body.pi_hostname ?? "").trim(),
         lastHost: String(body.host ?? "").trim(),
+        tailscaleHost: /^100\.\d+\.\d+\.\d+$/.test(String(body.tailscale_host ?? "")) ? String(body.tailscale_host) : "",
       });
       return send(res, r.ok ? 200 : 404, r);
     }

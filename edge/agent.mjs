@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.6.0";
+const AGENT_VERSION = "0.6.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1211,6 +1211,24 @@ let serialSend = null;
 
 /* --------------------------------------------------------------- heartbeat */
 
+/**
+ * IPs da Pi por interface + alerta de conflito: cabo e Wi‑Fi na mesma faixa /24 faz a Pi
+ * responder pelo cabo e o SSH pelo Wi‑Fi cair (incidente de 14/12/2026). Vai no heartbeat
+ * pra dar pra ver de fora em que rede a Pi está.
+ */
+function netSummary() {
+  const net = {};
+  for (const [name, addrs] of Object.entries(networkInterfaces())) {
+    const v4 = (addrs || []).filter((a) => a.family === "IPv4" && !a.internal).map((a) => a.cidr || a.address);
+    if (v4.length) net[name] = v4;
+  }
+  const net24 = (a) => String(a).split("/")[0].split(".").slice(0, 3).join(".");
+  const wired = Object.entries(net).filter(([n]) => /^(eth|end|enx)/.test(n)).flatMap(([, a]) => a);
+  const wifi = new Set(Object.entries(net).filter(([n]) => /^wl/.test(n)).flatMap(([, a]) => a.map(net24)));
+  const clash = wired.find((a) => wifi.has(net24(a))) || null;
+  return { net, ...(clash ? { net_clash: clash } : {}) };
+}
+
 function readPiHealth() {
   const out = {};
   try {
@@ -1261,6 +1279,7 @@ async function sendHeartbeat() {
     mem_total_mb: Math.round(totalmem() / 1048576),
     rss_mb: Math.round(process.memoryUsage().rss / 1048576),
     ...readPiHealth(),
+    ...netSummary(),
     events,
   };
   try {
@@ -1390,6 +1409,7 @@ function startHttp() {
           buffer_alive: cams.some((c) => c.buffer_alive),
           queue_len: (await listOutbox()).length,
           pending_events: pendingEvents.length,
+          ...netSummary(),
           button_alive: BUTTON_SERIAL
             ? Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS
             : undefined,
