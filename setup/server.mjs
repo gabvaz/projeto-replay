@@ -763,7 +763,8 @@ async function handleApi(req, res, url) {
         "nmcli con delete cams 2>/dev/null || true",
         "nmcli con delete loop-eth 2>/dev/null || true",
         `nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual ipv4.addresses ${JSON.stringify(address)} ipv4.never-default yes connection.autoconnect yes`,
-        "nmcli con up cams",
+        // sem cabo o "up" falha, mas o perfil fica salvo e sobe sozinho quando o cabo tiver sinal
+        'nmcli con up cams >/dev/null 2>&1 || echo "AVISO: cabo sem sinal — configuração salva, ativa quando o cabo voltar"',
         "ip -br a",
       ].join("\n");
       const r = await sshExec(host, user, script, { sudoPassword, timeoutMs: 60_000 });

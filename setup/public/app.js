@@ -208,7 +208,7 @@ function renderSteps() {
 function field(label, key, opts = {}) {
   const val = state[key] ?? "";
   if (opts.type === "password") {
-    return `<label>${label}<input type="password" data-key="${key}" value="${escapeAttr(val)}" autocomplete="off" /></label>`;
+    return `<label>${label}<span class="pw"><input type="password" data-key="${key}" value="${escapeAttr(val)}" autocomplete="off" /><button type="button" class="eye" data-eye title="Mostrar/ocultar">👁</button></span></label>`;
   }
   return `<label>${label}<input data-key="${key}" value="${escapeAttr(val)}" ${opts.placeholder ? `placeholder="${opts.placeholder}"` : ""} /></label>`;
 }
@@ -911,7 +911,10 @@ function renderNetStatus() {
   const s = state.netStatus;
   if (!s) return `<p class="hint">Ainda sem status — clica em Atualizar status.</p>`;
   const ethOk = s.eth_up && (s.eth_ipv4 || []).some((a) => a.startsWith("192.168.10."));
-  return `
+  const net24 = (a) => String(a).split("/")[0].split(".").slice(0, 3).join(".");
+  const wl = new Set((s.wlan_ipv4 || []).map(net24));
+  const clash = (s.eth_ipv4 || []).find((a) => wl.has(net24(a)));
+  return `${clash ? `<p class="msg err">O cabo da Pi está em <strong>${escapeHtml(clash)}</strong>, a mesma faixa do Wi‑Fi. Assim a Pi responde pelo cabo e o SSH pelo Wi‑Fi cai. Clique em <strong>Configurar eth0 192.168.10.1</strong> assim que terminar o que precisava nessa faixa.</p>` : ""}
     <div class="status-grid">
       <div class="status-item ${s.eth_up ? "ok" : "bad"}">
         <span class="k">Ethernet (${escapeHtml(s.eth || "?")})</span>
@@ -1387,7 +1390,13 @@ function renderNet() {
       state.scanHosts = r.hosts || [];
       refreshHosts();
       showLog(r.detail || "");
-      setMsg(`${state.scanHosts.length} host(s) em 192.168.1.0/24`, true);
+      if (!state.scanHosts.length) {
+        // nada de fábrica: devolve o cabo pra 192.168.10.1 (não deixa o eth0 na faixa do Wi‑Fi)
+        await api("/api/net/cams-ip", "POST", piBody({ address: "192.168.10.1/24" })).catch(() => {});
+        setMsg("Nenhuma câmera de fábrica · cabo da Pi de volta em 192.168.10.1", true);
+      } else {
+        setMsg(`${state.scanHosts.length} host(s) em 192.168.1.0/24 · o cabo da Pi ficou em 192.168.1.50: ao terminar, clique em Configurar eth0 192.168.10.1`, true);
+      }
     }, "Escaneando…").catch((e) => {
       showLog(e.detail || e.message || String(e));
       setMsg(String(e.message || e).split("\n")[0], false);
@@ -1531,7 +1540,7 @@ function renderCameras() {
         <div class="row-3">
           <label>IP<input data-cam="ip" value="${escapeAttr(c.ip || "")}" placeholder="${state.netMode === "arena" ? "da descoberta" : "192.168.10.10"}" /></label>
           <label>User<input data-cam="cam_user" value="${escapeAttr(c.cam_user || "admin")}" /></label>
-          <label>Senha cam<input data-cam="cam_password" type="password" value="${escapeAttr(c.cam_password || "")}" autocomplete="off" /></label>
+          <label>Senha cam<span class="pw"><input data-cam="cam_password" type="password" value="${escapeAttr(c.cam_password || "")}" autocomplete="off" /><button type="button" class="eye" data-eye title="Mostrar/ocultar">👁</button></span></label>
         </div>
         <div class="row">
           <label>Transport
@@ -2030,6 +2039,18 @@ function render() {
     );
   }
 }
+
+// 👁 mostra/oculta qualquer campo de senha
+document.addEventListener("click", (ev) => {
+  const btn = ev.target.closest?.("[data-eye]");
+  if (!btn) return;
+  ev.preventDefault();
+  const input = btn.parentElement?.querySelector("input");
+  if (!input) return;
+  const show = input.type === "password";
+  input.type = show ? "text" : "password";
+  btn.classList.toggle("on", show);
+});
 
 loadProgress();
 api("/api/session")
