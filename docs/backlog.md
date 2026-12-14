@@ -4,16 +4,13 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 
 ## Repositório / produção
 
-- [ ] Revisar e mergear `feat/modo-arena-wifi-pi` na `main` (produção já roda este branch).
 - [ ] Branch antigo `feat/delete-clip` (24/09) no GitHub: conferir se já foi absorvido e apagar.
-- [ ] Token Cloudflare "loop-replay-deploy" não expira — decidir expiração/rotação.
-- [ ] Apagar no painel o device duplicado "Pi Arcoplay" (agent 0.5.0, parado desde 10/12).
-- [ ] Clips de teste gravados em casa estão públicos em `/arenas/arcoplay` — apagar (portal `/arena` → Clips).
+- [ ] Arena de teste **Arcoplay 2** (a Pi de teste está registrada nela): apagar ou pausar quando a Pi voltar pra Arcoplay.
+- Token Cloudflare "loop-replay-deploy": **sem validade** (decisão de 14/12).
 
-## Pendente de decisão / produção
+## Na Pi / campo
 
-- [ ] **Deploy** de `feat/wizard-mudanca-arena` (migration 0012 + Worker com o painel Remoto).
-- [ ] Na Pi: passo 5 → **Instalar manutenção remota** + **Atualizar agent** (0.7.0).
+- [ ] Passo 5 → **Instalar manutenção remota** + **Atualizar agent** (0.7.0). Depois, painel → Remoto → Diagnóstico.
 - [ ] Instalar **Tailscale no notebook** de campo (o Procurar Pi já tenta o 100.x da Pi).
 
 ## Ideias (não combinadas)

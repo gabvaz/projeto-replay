@@ -39,7 +39,7 @@ Duas topologias de rede (wizard, passo 7):
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
 Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
 
-> **Estado (14/12/2026):** produção roda o branch `feat/modo-arena-wifi-pi`, ainda **não mergeado na `main`**; `feat/wizard-mudanca-arena` (wizard, manutenção remota, migration **0012**) aguarda deploy. Migrations aplicadas em produção até a **0011**.
+> **Estado (14/12/2026):** produção = `main` (deploy `c56f3681`, manutenção remota). Migrations aplicadas em produção até a **0012**. Bookmark do Time Travel antes da 0012: `00003da1-0000006a-00005141-461f1964d98d88bd16bedca48ff81602`.
 
 URLs públicas:
 
