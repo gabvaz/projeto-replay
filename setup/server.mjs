@@ -109,9 +109,17 @@ const RTSP_PATHS = {
   ],
 };
 
-function rtspCandidates(brand) {
+/**
+ * Caminhos a testar. `channel` > 1 = câmera N de um gravador (DVR/NVR):
+ * Hikvision/HiLook usa /Streaming/Channels/N02 (sub) e N01 (principal); Intelbras/Dahua, channel=N.
+ */
+function rtspCandidates(brand, channel = 1) {
+  const n = Math.min(Math.max(Number(channel) || 1, 1), 64);
+  const forChannel = (list) =>
+    list.map((p) => p.replace(/\/Streaming\/Channels\/1(0[12])/, `/Streaming/Channels/${n}$1`).replace(/channel=1/g, `channel=${n}`));
   const order = brand === "hilook" ? ["hilook", "intelbras"] : brand === "intelbras" ? ["intelbras", "hilook"] : ["hilook", "intelbras"];
-  return [...RTSP_PATHS[order[0]], ...RTSP_PATHS[order[1]], ...RTSP_PATHS.generico];
+  const vendor = forChannel([...RTSP_PATHS[order[0]], ...RTSP_PATHS[order[1]]]);
+  return n > 1 ? vendor : [...vendor, ...RTSP_PATHS.generico];
 }
 
 /** Copia um script de setup/pi-tools pra /tmp da Pi. */
@@ -540,6 +548,8 @@ async function handleApi(req, res, url) {
       const body = await readJson(req);
       const { host, user, sudoPassword } = piOpts(body);
       const hostname = String(body.hostname ?? "loop-arcoplay").trim();
+      // só uma fase do install.sh (ex.: "remote" numa Pi já instalada)
+      const phase = ["remote", "udev", "service", "watchdog"].includes(String(body.phase)) ? String(body.phase) : "";
       if (!host) return send(res, 400, { ok: false, error: "host_required" });
       if (!sudoPassword) {
         return send(res, 400, { ok: false, error: "sudo_password_required", detail: "Volte no passo 3 e preencha a senha sudo." });
@@ -567,7 +577,7 @@ async function handleApi(req, res, url) {
       const install = await sshExec(
         host,
         user,
-        `bash ${JSON.stringify(`${remoteEdge}/pi/install.sh`)} --hostname ${JSON.stringify(hostname)}`,
+        `bash ${JSON.stringify(`${remoteEdge}/pi/install.sh`)} --hostname ${JSON.stringify(hostname)}${phase ? ` --only ${phase}` : ""}`,
         { sudoPassword, timeoutMs: 600_000 },
       );
       if (!install.ok) {
@@ -995,7 +1005,9 @@ async function handleApi(req, res, url) {
       const camPass = String(body.cam_password ?? "");
       const transport = body.transport === "udp" ? "udp" : "tcp";
       const brand = String(body.brand ?? "");
-      const skipOnvif = Boolean(body.skip_onvif);
+      const channel = Math.min(Math.max(Number(body.channel) || 1, 1), 64);
+      // canal > 1 = gravador: o ONVIF do gravador lista vários canais em ordem própria → vai direto pelos caminhos
+      const skipOnvif = Boolean(body.skip_onvif) || channel > 1;
       if (!host || !IPV4_RE.test(ip)) return send(res, 400, { ok: false, error: "host_and_ip_required" });
 
       const ffprobeLine = (u) =>
@@ -1058,7 +1070,7 @@ async function handleApi(req, res, url) {
 
       // 2) Caminhos conhecidos — porta 554 ou 8554, um SSH só.
       const enc = encodeURIComponent(camPass);
-      const paths = rtspCandidates(brand);
+      const paths = rtspCandidates(brand, channel);
       const portScript = [
         `P=""; for port in ${Number(body.rtsp_port) || 554} 554 8554; do if timeout 3 bash -c "</dev/tcp/${ip}/$port" 2>/dev/null; then P=$port; break; fi; done`,
         'echo "@@PORT $P"',
@@ -1205,6 +1217,8 @@ async function handleApi(req, res, url) {
         "echo SVC:$(systemctl is-active replay-agent 2>/dev/null)",
         "echo NODE:$(node -v 2>/dev/null)",
         "echo UDEV:$(test -f /etc/udev/rules.d/99-replay-button.rules && echo ok)",
+        // manutenção remota (agent ≥ 0.6.1): helper + vigia de rede
+        "echo REMOTE:$(test -x /opt/replay/bin/loop-ctl && test -f /etc/sudoers.d/loop-replay && systemctl is-enabled loop-netwatch.timer 2>/dev/null)",
         "echo HEALTH:$(curl -sS --max-time 4 http://127.0.0.1:8788/health 2>/dev/null | head -c 4000)",
       ].join("\n");
       const r = await sshExec(host, user, script, { timeoutMs: 30_000 });
@@ -1225,6 +1239,7 @@ async function handleApi(req, res, url) {
         running: get("SVC") === "active" && Boolean(health),
         node: get("NODE"),
         udev: get("UDEV") === "ok",
+        remote: get("REMOTE") === "enabled",
         remote_version: health?.agent_version || "",
         local_version: localVersion,
       });

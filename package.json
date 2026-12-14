@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "npm run build:agent && wrangler dev",
     "dev:web": "vite --config web/vite.config.ts",
     "build:web": "vite build --config web/vite.config.ts",
-    "deploy": "npm run build:web && wrangler deploy",
+    "deploy": "npm run build:agent && npm run build:web && wrangler deploy",
     "types": "wrangler types",
-    "typecheck": "tsc --noEmit -p . && tsc --noEmit -p web",
+    "typecheck": "npm run build:agent && tsc --noEmit -p . && tsc --noEmit -p web",
     "db:migrate:local": "wrangler d1 migrations apply replay-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply replay-db --remote",
     "edge": "node edge/agent.mjs",
@@ -18,7 +18,8 @@
     "edge:loadtest-6cam:encode": "node edge/loadtest-6cam.mjs --mode=encode",
     "edge:loadtest-pi3": "powershell -ExecutionPolicy Bypass -File edge/run-loadtest-pi3.ps1",
     "admin:device": "node scripts/create-device.mjs",
-    "setup": "node setup/server.mjs"
+    "setup": "node setup/server.mjs",
+    "build:agent": "node scripts/gen-agent-bundle.mjs"
   },
   "repository": {
     "type": "git",

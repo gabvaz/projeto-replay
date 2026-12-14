@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+# Ações de manutenção que o agent (usuário "replay", sem privilégio) pode pedir como root.
+# Liberado só este arquivo via /etc/sudoers.d/loop-replay. Sem shell livre: subcomandos fixos,
+# entradas vêm de arquivos em /var/lib/replay com nome fixo e são validadas aqui.
+#
+#   sudo /opt/replay/bin/loop-ctl <restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|diag>
+set -euo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+STATE=/var/lib/loop-ctl
+install -d -m 755 "$STATE"
+log() { echo "$(date -u +%FT%TZ) loop-ctl $*" >> "$STATE/loop-ctl.log"; }
+
+later() {
+  # roda depois que o agent já respondeu à nuvem (senão o resultado se perde no restart)
+  local delay="$1"; shift
+  systemd-run --quiet --collect --on-active="$delay" "$@" >/dev/null 2>&1 || (sleep "${delay%s}" && "$@") &
+}
+
+eth_name() {
+  ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1; exit}'
+}
+
+case "${1:-}" in
+  restart-agent)
+    log restart-agent
+    later 3s systemctl restart replay-agent
+    echo "agent reinicia em 3 s"
+    ;;
+
+  reboot)
+    log reboot
+    later 5s systemctl reboot
+    echo "Pi reinicia em 5 s"
+    ;;
+
+  install-agent)
+    NEW=/var/lib/replay/agent.new.mjs
+    [[ -f "$NEW" ]] || { echo "sem $NEW" >&2; exit 2; }
+    /usr/local/bin/node --check "$NEW"
+    grep -q 'const AGENT_VERSION = "' "$NEW" || { echo "não parece o agent" >&2; exit 2; }
+    cp -f /opt/replay/agent.mjs /opt/replay/agent.prev.mjs
+    install -o root -g root -m 644 "$NEW" /opt/replay/agent.mjs
+    rm -f "$NEW"
+    date +%s > "$STATE/agent-updated-at"
+    log "install-agent $(grep -o 'AGENT_VERSION = "[^"]*"' /opt/replay/agent.mjs)"
+    later 3s systemctl restart replay-agent
+    echo "agent instalado; reinicia em 3 s (anterior salvo em /opt/replay/agent.prev.mjs)"
+    ;;
+
+  put-cameras)
+    NEW=/var/lib/replay/cameras.new.json
+    [[ -f "$NEW" ]] || { echo "sem $NEW" >&2; exit 2; }
+    python3 - "$NEW" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert isinstance(d.get("cameras"), list) and d["cameras"], "cameras vazio"
+for c in d["cameras"]:
+    assert isinstance(c.get("court_key"), str) and c["court_key"], "court_key faltando"
+    assert isinstance(c.get("rtsp", ""), str), "rtsp inválido"
+assert isinstance(d.get("buttons", []), list), "buttons inválido"
+PY
+    [[ -f /etc/replay/cameras.json ]] && cp -f /etc/replay/cameras.json /etc/replay/cameras.prev.json
+    install -o root -g replay -m 640 "$NEW" /etc/replay/cameras.json
+    rm -f "$NEW"
+    log put-cameras
+    later 3s systemctl restart replay-agent
+    echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); agent reinicia em 3 s"
+    ;;
+
+  eth-cams)
+    IF="$(eth_name)"
+    [[ -n "$IF" ]] || { echo "sem interface de cabo" >&2; exit 2; }
+    nmcli con delete cams >/dev/null 2>&1 || true
+    nmcli con delete loop-eth >/dev/null 2>&1 || true
+    nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual \
+      ipv4.addresses 192.168.10.1/24 ipv4.never-default yes connection.autoconnect yes >/dev/null
+    nmcli con up cams >/dev/null 2>&1 || echo "aviso: cabo sem sinal — perfil salvo, sobe quando houver sinal"
+    log "eth-cams $IF"
+    ip -br a
+    ;;
+
+  net-restart)
+    log net-restart
+    later 2s bash -c 'nmcli networking off; sleep 5; nmcli networking on'
+    echo "rede reinicia em 2 s (volta em ~20 s)"
+    ;;
+
+  diag)
+    set +e  # diagnóstico mostra tudo que der, mesmo com um comando faltando
+    sec() { echo; echo "===== $* ====="; }
+    sec "hora / uptime"; date -u; uptime
+    sec "ip"; ip -br a; ip route
+    sec "nmcli conexões"; nmcli -f NAME,TYPE,DEVICE,AUTOCONNECT,AUTOCONNECT-PRIORITY con show 2>&1 || true
+    sec "nmcli dispositivos"; nmcli dev status 2>&1 || true
+    sec "wifi atual"; nmcli -f IN-USE,SSID,SIGNAL,FREQ dev wifi list --rescan no 2>/dev/null | head -12 || true
+    sec "cams (perfil do cabo)"; nmcli -g ipv4.method,ipv4.addresses con show cams 2>/dev/null || echo "(sem perfil cams)"
+    sec "internet"; curl -sS -o /dev/null -w 'API %{http_code} em %{time_total}s\n' --max-time 8 \
+      "$(grep -m1 '^API_BASE=' /etc/replay/edge.env 2>/dev/null | cut -d= -f2- || echo https://loopreplay.com.br)/api/health" 2>&1 || true
+    sec "tailscale"; (tailscale status 2>&1 | head -8) || echo "(sem tailscale)"
+    sec "serviços"; systemctl is-active replay-agent loop-netwatch.timer 2>&1 || true
+    sec "energia / temperatura"; vcgencmd get_throttled 2>/dev/null || true; vcgencmd measure_temp 2>/dev/null || true
+    sec "disco / memória"; df -h / /dev/shm 2>/dev/null; free -m
+    sec "usb (botão)"; ls -l /dev/replay-button 2>&1 || true
+    sec "netwatch (últimas)"; tail -n 20 /var/lib/loop-netwatch/netwatch.log 2>/dev/null || echo "(vazio)"
+    sec "loop-ctl (últimas)"; tail -n 10 "$STATE/loop-ctl.log" 2>/dev/null || true
+    sec "agent (journal)"; journalctl -u replay-agent -n 60 --no-pager 2>&1 | sed -E 's#(rtsps?://[^:/@ ]+):[^@ ]+@#\1:***@#g'
+    ;;
+
+  *)
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|diag" >&2
+    exit 64
+    ;;
+esac

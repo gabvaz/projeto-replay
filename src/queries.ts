@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import { brtDayStartUtc, deviceOfflineSec, randomHex, todayBrt, type Bindings, type Env } from "./lib";
+import { AGENT_BUNDLE } from "./generated/agent-bundle";
 
 /** Helpers e queries usados pelo painel admin e pelo portal da arena. */
 
@@ -70,6 +71,10 @@ export function payloadIssueList(p: Row | null): Issue[] {
     issues.push({ code: "queue", text: `${p.queue_len} clips na fila` });
   }
   if (p.button_alive === false) issues.push({ code: "button", text: "botão sem sinal" });
+  if (typeof p.net_clash === "string") {
+    // cabo e Wi‑Fi na mesma faixa: SSH pela rede local cai (incidente 14/12)
+    issues.push({ code: "net_clash", text: `cabo na faixa do Wi‑Fi (${p.net_clash})` });
+  }
   if (typeof p.ffmpeg_restarts_1h === "number" && p.ffmpeg_restarts_1h >= FFMPEG_RESTARTS_ALERT) {
     issues.push({ code: "camera", text: `câmera reiniciou ${p.ffmpeg_restarts_1h}x/h` });
   }
@@ -82,7 +87,13 @@ export function payloadIssues(p: Row | null): string[] {
 
 export function withDeviceStatus(d: Row): Row {
   const payload = parsePayload(d.last_payload);
-  return { ...d, online: Boolean(d.online), last_payload: payload, issues: payloadIssues(payload) };
+  return {
+    ...d,
+    online: Boolean(d.online),
+    last_payload: payload,
+    issues: payloadIssues(payload),
+    agent_latest: AGENT_BUNDLE.version,
+  };
 }
 
 export function withInvoiceStatus(i: Row): Row {

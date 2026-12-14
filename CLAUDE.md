@@ -17,7 +17,7 @@ Português do Brasil em UI, docs, mensagens de erro, comentários e commits (`fe
 | `web/` | SPA React + Vite + TanStack Query + Tailwind v4 | navegador |
 | `migrations/` | D1, numeradas `NNNN_nome.sql` | D1 |
 | `edge/agent.mjs` | Agent (arquivo único, **sem deps npm**, Node 22) | Pi |
-| `edge/pi/` | `install.sh`, systemd, udev | Pi |
+| `edge/pi/` | `install.sh`, systemd, udev, `loop-ctl` (ações root via sudo restrito), `loop-netwatch` (autocura) | Pi |
 | `firmware/button/` | ESP32 + RXB6 433 MHz | ESP32 |
 | `setup/` | Wizard local (`npm run setup` → `127.0.0.1:8799`), fala com a Pi por SSH | notebook (Windows) |
 | `setup/pi-tools/*.py` | Descoberta, ONVIF, Wi‑Fi — **Python stdlib só** | Pi |
@@ -45,6 +45,8 @@ npm run setup              # wizard
 - **Outbox do agent:** todo `.json` em `OUTBOX_DIR` é tratado como clip. Estado extra vai em outro lugar (`CAM_STATE_FILE`).
 - **Agent é arquivo único:** `install.sh` e o "Só atualizar agent" do wizard (`/api/agent/update` em `setup/server.mjs`) copiam só `agent.mjs`. Módulo novo exige mudar os dois.
 - **Rede da Pi:** o `eth0` nunca pode ficar na mesma /24 do Wi‑Fi (salvo Modo B com cabo e Wi‑Fi na mesma rede do local) — a Pi responde pelo cabo e todo SSH dá timeout, mas o heartbeat segue (parece “online”). Diagnóstico: `net`/`net_clash` no `last_payload`; teste: tirar o cabo. Ver docs/setup.md › Incidente 14/12.
+- **Comando remoto novo = 4 lugares:** CHECK de `device_commands` (migration), `COMMAND_TYPES` em `src/remote.ts`, `runCommand` no agent (+ subcomando em `edge/pi/loop-ctl` se precisar de root) e `ACTIONS`/`LABEL` em `web/src/admin/remote.tsx`. Nada de shell livre: tipos fechados.
+- **`src/generated/agent-bundle.ts` é gerado** (`npm run build:agent`, já incluso em dev/typecheck/deploy) — não editar nem commitar.
 - **Pi 3 B+:** ~900 MB RAM, `MemoryMax=500M`; buffer em `/dev/shm`. Nada de deps pesadas.
 - **Wizard → Pi:** `sshExec` manda script e senha sudo em base64 (OpenSSH do Windows quebra stdin). Linha de comando do Windows tem limite (~32 k): scripts grandes vão por `scp` pra `/tmp/<nome>` (`pushPiTool`), não inline.
 - **`scp -r` numa pasta que já existe** copia pra dentro dela (`~/edge/edge`). O bootstrap copia pra `~/edge.new` e troca.

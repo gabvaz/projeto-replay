@@ -10,19 +10,16 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 - [ ] Apagar no painel o device duplicado "Pi Arcoplay" (agent 0.5.0, parado desde 10/12).
 - [ ] Clips de teste gravados em casa estão públicos em `/arenas/arcoplay` — apagar (portal `/arena` → Clips).
 
-## Wizard (`setup/`)
+## Pendente de decisão / produção
 
-- [ ] **Atalho "Só adicionar câmera":** pular direto de 3–4 para Câmeras (o passo 8 já carrega o `cameras.json` da Pi; falta o atalho na navegação).
-- [ ] **Gravador (DVR/NVR):** "Descobrir RTSP" com escolha de **canal** (hoje fixo no canal 1).
-- [ ] Modo A: um botão único "Procurar câmeras" juntando Scan cams, Scan factory e a descoberta do Modo B.
-- [ ] Painel: revogar em lote devices parados há muitos dias.
-
-## Diagnóstico remoto (pós-incidente 14/12)
-
-- [ ] **Painel:** mostrar `net` (IPs da Pi) no detalhe do device e virar alerta quando vier `net_clash` (`payloadIssues` em `src/index.ts` — exige deploy do Worker).
+- [ ] **Deploy** de `feat/wizard-mudanca-arena` (migration 0012 + Worker com o painel Remoto).
+- [ ] Na Pi: passo 5 → **Instalar manutenção remota** + **Atualizar agent** (0.7.0).
 - [ ] Instalar **Tailscale no notebook** de campo (o Procurar Pi já tenta o 100.x da Pi).
-- [ ] Wizard: botão “Tirar cabo da faixa do Wi‑Fi” direto no aviso do passo 7.
-- [ ] Atualizar o agent da Pi para 0.6.1 (passo 5 → Atualizar agent).
+
+## Ideias (não combinadas)
+
+- Painel: editor visual do `cameras.json` (hoje é JSON) e botão "trocar Wi‑Fi" remoto (arriscado: se errar, só o hotspot salva).
+- Comando remoto pra salvar uma rede Wi‑Fi nova *sem* trocar (prepara a troca de senha da arena).
 
 ## Produto / comercial
 

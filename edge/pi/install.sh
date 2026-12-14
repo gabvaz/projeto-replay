@@ -3,7 +3,7 @@
 #
 #   sudo bash edge/pi/install.sh [--hostname NAME] [--tailscale-authkey KEY] [--only PHASE]
 #
-# Fases --only: pkgs|node|app|udev|journal|service|watchdog|tailscale|all
+# Fases --only: pkgs|node|app|udev|journal|service|remote|watchdog|tailscale|all
 # Watchdog por último (daemon-reexec derruba SSH).
 #
 # Idempotente: não sobrescreve edge.env / cameras.json existentes.
@@ -128,6 +128,28 @@ if want service; then
   else
     systemctl restart replay-agent
   fi
+fi
+
+if want remote; then
+  step "manutenção remota (loop-ctl via sudo restrito + vigia de rede)"
+  install -d -o root -g root -m 755 /opt/replay/bin
+  install -o root -g root -m 755 "$HERE/loop-ctl" /opt/replay/bin/loop-ctl
+  install -o root -g root -m 755 "$HERE/loop-netwatch" /opt/replay/bin/loop-netwatch
+  # sudoers: valida antes de ativar (arquivo quebrado em sudoers.d trava o sudo inteiro)
+  install -o root -g root -m 440 "$HERE/sudoers-loop-replay" /etc/sudoers.d/.loop-replay.new
+  if visudo -cf /etc/sudoers.d/.loop-replay.new >/dev/null; then
+    mv -f /etc/sudoers.d/.loop-replay.new /etc/sudoers.d/loop-replay
+  else
+    rm -f /etc/sudoers.d/.loop-replay.new
+    echo "sudoers inválido — manutenção remota desativada" >&2
+  fi
+  install -o root -g root -m 644 "$HERE/loop-netwatch.service" /etc/systemd/system/loop-netwatch.service
+  install -o root -g root -m 644 "$HERE/loop-netwatch.timer" /etc/systemd/system/loop-netwatch.timer
+  systemctl daemon-reload
+  systemctl enable --now loop-netwatch.timer >/dev/null
+  # Wi‑Fi da Pi 3 sem economia de energia (com ela, conexões de entrada às vezes não chegam)
+  install -d /etc/NetworkManager/conf.d
+  printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/loop-wifi-powersave.conf
 fi
 
 if want tailscale; then

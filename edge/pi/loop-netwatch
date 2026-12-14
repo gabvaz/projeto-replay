@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# Vigia de rede da Pi (timer a cada 2 min, root). A Pi fica em lugar sem acesso: o que der
+# pra consertar sozinha, conserta — sempre com limite de frequência pra não entrar em loop.
+#
+#  1. Sem internet (API) por 10 min → reinicia o NetworkManager (no máx. 1x/30 min).
+#     Sem internet por 30 min → reboot (no máx. 1x/6 h, e só com a Pi ligada há > 30 min).
+#  2. Cabo na MESMA faixa do Wi‑Fi e o roteador do Wi‑Fi NÃO responde pelo cabo (= cabo
+#     num switch isolado, caso do incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1.
+#     (Modo B com cabo e Wi‑Fi na mesma rede do local: o roteador responde pelo cabo → não mexe.)
+#  3. Agent parado por 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+DIR=/var/lib/loop-netwatch
+install -d -m 755 "$DIR"
+LOG="$DIR/netwatch.log"
+now=$(date +%s)
+log() {
+  echo "$(date -u +%FT%TZ) $*" >> "$LOG"
+  # log curto: últimas 300 linhas
+  if [[ $(wc -l < "$LOG") -gt 400 ]]; then tail -n 300 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi
+}
+get() { cat "$DIR/$1" 2>/dev/null || echo 0; }
+put() { echo "$2" > "$DIR/$1"; }
+
+API_BASE=$(grep -m1 '^API_BASE=' /etc/replay/edge.env 2>/dev/null | cut -d= -f2-)
+API_BASE=${API_BASE:-https://loopreplay.com.br}
+uptime_s=$(cut -d. -f1 /proc/uptime)
+
+# ---------------------------------------------------------------- 1. internet
+if curl -fsS -o /dev/null --max-time 10 "$API_BASE/api/health"; then
+  if [[ $(get offline_since) != 0 ]]; then log "internet voltou"; fi
+  put offline_since 0
+else
+  since=$(get offline_since)
+  if [[ $since == 0 ]]; then put offline_since "$now"; log "sem internet (API não responde)"; since=$now; fi
+  down=$(( now - since ))
+  if (( down >= 1800 )) && (( uptime_s > 1800 )) && (( now - $(get last_reboot) > 21600 )); then
+    put last_reboot "$now"
+    log "sem internet há $((down / 60)) min → reboot"
+    systemctl reboot
+    exit 0
+  elif (( down >= 600 )) && (( now - $(get last_net_restart) > 1800 )); then
+    put last_net_restart "$now"
+    log "sem internet há $((down / 60)) min → reiniciando a rede"
+    nmcli networking off; sleep 5; nmcli networking on
+  fi
+fi
+
+# -------------------------------------------------- 2. cabo na faixa do Wi‑Fi
+ETH=$(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1; exit}')
+WL=$(ip -br link | awk '$1 ~ /^wl/ {print $1; exit}')
+clash=""
+if [[ -n "$ETH" && -n "$WL" ]]; then
+  net24() { awk -F'[./]' '{print $1"."$2"."$3}'; }
+  wl_nets=$(ip -4 -o addr show dev "$WL" | awk '{print $4}' | net24 | sort -u)
+  for a in $(ip -4 -o addr show dev "$ETH" | awk '{print $4}'); do
+    n=$(echo "$a" | net24)
+    if grep -qx "$n" <<< "$wl_nets"; then clash="$a"; fi
+  done
+fi
+if [[ -n "$clash" ]]; then
+  gw=$(ip route show dev "$WL" default 2>/dev/null | awk '{print $3; exit}')
+  harmful=1
+  # roteador do Wi‑Fi responde pelo cabo → cabo e Wi‑Fi são a mesma rede (Modo B) → ok
+  if [[ -n "$gw" ]] && ping -c 2 -W 1 -I "$ETH" "$gw" >/dev/null 2>&1; then harmful=0; fi
+  if (( harmful )); then
+    since=$(get clash_since)
+    if [[ $since == 0 ]]; then put clash_since "$now"; log "cabo $ETH em $clash, mesma faixa do Wi‑Fi (switch isolado)"; since=$now; fi
+    if (( now - since >= 900 )); then
+      log "conflito há $(( (now - since) / 60 )) min → cabo volta pra 192.168.10.1"
+      /opt/replay/bin/loop-ctl eth-cams >> "$LOG" 2>&1
+      put clash_since 0
+    fi
+  else
+    put clash_since 0
+  fi
+else
+  put clash_since 0
+fi
+
+# ------------------------------------- 3. agent novo não sobe → volta o anterior
+if ! systemctl is-active --quiet replay-agent; then
+  since=$(get agent_down_since)
+  [[ $since == 0 ]] && { put agent_down_since "$now"; since=$now; }
+  updated=$(cat /var/lib/loop-ctl/agent-updated-at 2>/dev/null || echo 0)
+  if (( now - since >= 300 )) && (( now - updated < 7200 )) && [[ -f /opt/replay/agent.prev.mjs ]]; then
+    log "agent parado há $(( (now - since) / 60 )) min após atualização → voltando o anterior"
+    cp -f /opt/replay/agent.prev.mjs /opt/replay/agent.mjs
+    rm -f /var/lib/loop-ctl/agent-updated-at
+    systemctl restart replay-agent
+    put agent_down_since 0
+  fi
+else
+  put agent_down_since 0
+fi
+exit 0

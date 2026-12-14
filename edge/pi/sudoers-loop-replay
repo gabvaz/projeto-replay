@@ -1,0 +1,3 @@
+# O agent (usuário replay) só pode rodar o helper de manutenção, sem senha.
+# Tudo que ele faz está em /opt/replay/bin/loop-ctl (subcomandos fixos).
+replay ALL=(root) NOPASSWD: /opt/replay/bin/loop-ctl

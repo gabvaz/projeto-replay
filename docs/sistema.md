@@ -1,6 +1,6 @@
 # Loop Replay — referência técnica
 
-> Fonte de verdade do que está **implementado** (dez/2026, agent 0.6.1).
+> Fonte de verdade do que está **implementado** (dez/2026, agent 0.7.0).
 > Substitui `docs/guia-replay.html` / `Replay-guia-sistema.pdf` (out/2026, agent 0.4.5 — histórico).
 > Instalação passo a passo: [setup.md](setup.md) · visão geral e comandos: [README](../README.md).
 
@@ -90,9 +90,17 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 
 Instalação: `edge/pi/install.sh` (fases `pkgs|node|app|udev|journal|service|watchdog|tailscale`, idempotente, não sobrescreve `edge.env`/`cameras.json`). Watchdog de hardware + journald 50 MB.
 
+## 4b. Manutenção remota
+
+- **Canal:** `device_commands` (migration 0012). Admin cria (`POST /admin/devices/:id/commands`), o heartbeat devolve até 5 pendentes em `commands` e marca `sent`; o agent executa e manda `POST /edge/commands/:id/result` e arquivos em `PUT /edge/commands/:id/files/:name` (R2 `diag/<device>/<cmd>/`, 7 dias). Pendente > 24 h expira.
+- **Tipos:** `diag`, `snapshot`, `update_agent`, `restart_agent`, `reboot`, `net_reset_eth`, `net_restart`, `get_cameras`, `set_cameras` (senha `***` é recuperada da config atual). Tipo novo = CHECK da migration + `COMMAND_TYPES` (`src/remote.ts`) + `runCommand` no agent + `ACTIONS`/`LABEL` em `web/src/admin/remote.tsx`.
+- **Root:** o agent (usuário `replay`) só pode `sudo -n /opt/replay/bin/loop-ctl <sub>` (`/etc/sudoers.d/loop-replay`); subcomandos fixos, entradas em `/var/lib/replay/{agent,cameras}.new.*`. Ações que derrubam o agent rodam com atraso (`systemd-run --on-active`) pra o resultado chegar antes.
+- **Update do agent:** `GET /edge/agent` devolve o `edge/agent.mjs` embutido no Worker (`scripts/gen-agent-bundle.mjs` → `src/generated/agent-bundle.ts`, gerado em dev/typecheck/deploy) com sha256. Anterior fica em `/opt/replay/agent.prev.mjs`.
+- **Autocura:** `loop-netwatch.timer` (2 min, root) — ver [setup.md](setup.md#pi-em-lugar-sem-acesso-manutenção-remota). Instalado pela fase `remote` do `install.sh` (wizard passo 5).
+
 ## 5. Nuvem (Worker `projeto-replay`)
 
-`src/index.ts` (público + edge), `src/admin.ts` (`/admin`, painel), `src/arena.ts` (`/portal`, portal da arena), `src/auth.ts` (PBKDF2‑SHA256 100k, cookie de sessão), `src/jobs.ts` (crons), `src/queries.ts`, `src/lib.ts`.
+`src/index.ts` (público + edge), `src/remote.ts` (comandos remotos), `src/admin.ts` (`/admin`, painel), `src/arena.ts` (`/portal`, portal da arena), `src/auth.ts` (PBKDF2‑SHA256 100k, cookie de sessão), `src/jobs.ts` (crons), `src/queries.ts`, `src/lib.ts`.
 
 Bindings: D1 `DB` (`replay-db`), R2 `CLIPS` (`replay-clips`), `ASSETS` (SPA `web/dist`), `EMAIL` (opcional). Vars: `RETENTION_DAYS=7`, `DEVICE_OFFLINE_SEC=180`, `APP_URL`, `SUPPORT_WHATSAPP`, `ALERT_EMAIL_FROM/TO`. Secrets: `SESSION_SECRET`, `IP_HASH_SALT`, `BOOTSTRAP_ADMIN_*`, `ADMIN_TOKEN`.
 

@@ -4,6 +4,16 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { adminFetch, ago, errorText, type DeviceEvents, type DeviceEventType, type DeviceRow } from "./api";
 import { Badge, Button, Empty, ErrorNote, Field, inputCls, Modal, StatusDot, Table } from "../shared/ui";
+import { RemoteModal } from "./remote";
+
+/** Parado há mais que isso e não revogado = candidato a limpeza (Pi trocada, duplicada…). */
+const STALE_DAYS = 7;
+function staleDays(d: DeviceRow): number | null {
+  if (d.revoked_at || d.online || !d.last_seen_at) return null;
+  const t = Date.parse(`${d.last_seen_at.replace(" ", "T")}Z`);
+  const days = (Date.now() - t) / 86_400_000;
+  return days >= STALE_DAYS ? Math.floor(days) : null;
+}
 
 function uptime(s?: number): string {
   if (!s) return "—";
@@ -145,8 +155,16 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
 export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow[]; showVenue?: boolean }) {
   const qc = useQueryClient();
   const [eventsOf, setEventsOf] = useState<DeviceRow | null>(null);
+  const [remoteOf, setRemoteOf] = useState<DeviceRow | null>(null);
   const revoke = useMutation({
     mutationFn: (id: string) => adminFetch(`/devices/${id}/revoke`, "POST"),
+    onSuccess: () => qc.invalidateQueries(),
+  });
+  const stale = devices.filter((d) => staleDays(d) !== null);
+  const revokeStale = useMutation({
+    mutationFn: async () => {
+      for (const d of stale) await adminFetch(`/devices/${d.id}/revoke`, "POST");
+    },
     onSuccess: () => qc.invalidateQueries(),
   });
 
@@ -155,6 +173,26 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
   return (
     <>
       <DeviceEventsModal device={eventsOf} onClose={() => setEventsOf(null)} />
+      <RemoteModal device={remoteOf ? devices.find((d) => d.id === remoteOf.id) ?? remoteOf : null} onClose={() => setRemoteOf(null)} />
+      {stale.length > 0 && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-line px-3 py-2 text-sm">
+          <span className="text-zinc-400">
+            {stale.length} dispositivo(s) parado(s) há mais de {STALE_DAYS} dias: {stale.map((d) => d.name).join(", ")}
+          </span>
+          <Button
+            size="sm"
+            variant="danger"
+            loading={revokeStale.isPending}
+            onClick={() => {
+              if (confirm(`Revogar ${stale.length} dispositivo(s) parado(s)?\n\n${stale.map((d) => `• ${d.name} (${staleDays(d)} dias sem contato)`).join("\n")}`)) {
+                revokeStale.mutate();
+              }
+            }}
+          >
+            Revogar parados
+          </Button>
+        </div>
+      )}
       <Table>
         <thead>
           <tr>
@@ -179,6 +217,14 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                 <td>
                   <p className="font-semibold">{d.name}</p>
                   <p className="font-mono text-[11px] text-zinc-600">{d.id.slice(0, 8)}</p>
+                  {p?.net && (
+                    <p className="font-mono text-[11px] text-zinc-500">
+                      {Object.entries(p.net)
+                        .filter(([i]) => !/^(lo|docker)/.test(i))
+                        .map(([i, a]) => `${i} ${a.map((x) => x.split("/")[0]).join(",")}`)
+                        .join(" · ")}
+                    </p>
+                  )}
                 </td>
                 {showVenue && (
                   <td>
@@ -214,11 +260,21 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                   {p?.queue_len === undefined ? "—" : <span className={p.queue_len > 0 ? "text-amber-300" : ""}>{p.queue_len}</span>}
                 </td>
                 <td className="tabular-nums">{uptime(p?.uptime_s)}</td>
-                <td className="font-mono text-xs">{d.agent_version ?? "—"}</td>
+                <td className="font-mono text-xs">
+                  {d.agent_version ?? "—"}
+                  {d.agent_version && d.agent_latest && d.agent_version !== d.agent_latest && !revoked && (
+                    <span className="block text-[10px] text-amber-300">→ {d.agent_latest}</span>
+                  )}
+                </td>
                 <td className="text-right whitespace-nowrap">
                   <Button size="sm" variant="ghost" onClick={() => setEventsOf(d)}>
                     Eventos
                   </Button>
+                  {!revoked && (
+                    <Button size="sm" variant="ghost" onClick={() => setRemoteOf(d)}>
+                      Remoto
+                    </Button>
+                  )}
                   {!revoked && (
                     <Button
                       size="sm"

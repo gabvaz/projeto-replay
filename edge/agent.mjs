@@ -18,7 +18,7 @@
  */
 
 import { spawn, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import {
   appendFile,
@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.6.1";
+const AGENT_VERSION = "0.7.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1209,6 +1209,175 @@ function startSerial() {
 /** Preenchido por startSerial; null se sem botão. */
 let serialSend = null;
 
+/* --------------------------------------------------------------- remoto */
+/*
+ * Comandos do painel chegam na resposta do heartbeat (a Pi não aceita conexão de entrada).
+ * Ações de root passam por /opt/replay/bin/loop-ctl (sudoers restrito, subcomandos fixos).
+ */
+const LOOP_CTL = "/opt/replay/bin/loop-ctl";
+const STATE_DIR = path.dirname(OUTBOX_DIR);
+let runningCommands = false;
+
+function runProc(cmd, args, { timeoutMs = 60_000, input } = {}) {
+  return new Promise((resolve) => {
+    let out = "";
+    let proc;
+    try {
+      proc = spawn(cmd, args, { stdio: [input ? "pipe" : "ignore", "pipe", "pipe"] });
+    } catch (err) {
+      resolve({ code: -1, out: String(err.message ?? err) });
+      return;
+    }
+    const timer = setTimeout(() => proc.kill("SIGKILL"), timeoutMs);
+    proc.stdout.on("data", (d) => (out += d));
+    proc.stderr.on("data", (d) => (out += d));
+    proc.on("error", (err) => (out += String(err.message ?? err)));
+    if (input) proc.stdin.end(input);
+    proc.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, out });
+    });
+  });
+}
+
+const loopCtl = (sub, timeoutMs = 90_000) => runProc("sudo", ["-n", LOOP_CTL, sub], { timeoutMs });
+const redactRtsp = (s) => String(s).replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
+
+async function commandFile(id, name, body, type) {
+  const res = await edgeFetch(`/edge/commands/${id}/files/${encodeURIComponent(name)}`, {
+    method: "PUT",
+    headers: { "content-type": type },
+    body,
+  });
+  if (!res.ok) throw new Error(`upload ${name} ${res.status}`);
+}
+
+async function commandResult(id, ok, output) {
+  try {
+    await edgeFetch(`/edge/commands/${id}/result`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ok, output: String(output ?? "").slice(0, 16_000) }),
+    });
+  } catch (err) {
+    log("resultado do comando não enviado:", err.message ?? err);
+  }
+}
+
+/** Foto de cada câmera: do buffer (sem nova conexão RTSP); sem buffer, direto do RTSP. */
+async function snapshotCameras(id) {
+  const lines = [];
+  for (const cam of cameras) {
+    const out = path.join(STATE_DIR, `snap-${cam.court_key.replace(/[^\w.-]+/g, "_")}.jpg`);
+    let src = null;
+    try {
+      const segs = await listSegmentsNewestFirst(cam.court_key);
+      src = segs[1] ?? segs[0] ?? null; // o mais novo pode estar sendo escrito
+    } catch {
+      /* sem buffer */
+    }
+    const input = src ? ["-i", src.full] : cam.rtsp ? ["-rtsp_transport", cam.transport || "tcp", "-timeout", "8000000", "-i", cam.rtsp] : null;
+    if (!input) {
+      lines.push(`${cam.court_key}: sem buffer e sem RTSP (testsrc)`);
+      continue;
+    }
+    const r = await runProc(FFMPEG_BIN, ["-hide_banner", "-loglevel", "error", "-y", ...input, "-frames:v", "1", "-vf", "scale=960:-2", "-q:v", "4", out], { timeoutMs: 25_000 });
+    if (r.code !== 0 || !existsSync(out)) {
+      lines.push(`${cam.court_key}: falhou (${redactRtsp(r.out).trim().split("\n").pop() || `exit ${r.code}`})`);
+      continue;
+    }
+    await commandFile(id, `${cam.court_key.replace(/[^\w.-]+/g, "_")}.jpg`, readFileSync(out), "image/jpeg");
+    await rm(out, { force: true });
+    lines.push(`${cam.court_key}: ok (${src ? "buffer" : "RTSP direto"})`);
+  }
+  return { ok: lines.some((l) => l.includes(": ok")), text: lines.join("\n") || "nenhuma câmera configurada" };
+}
+
+async function readCamerasFile() {
+  return JSON.parse(await readFile(CAMERAS_JSON, "utf8"));
+}
+
+/** Config nova do painel vem com senhas mascaradas (***): recupera da config atual. */
+function restorePasswords(next, current) {
+  const byKey = new Map((current.cameras || []).map((c) => [c.court_key, c]));
+  const byHost = new Map((current.cameras || []).map((c) => [rtspHost(c.rtsp || ""), c]));
+  for (const cam of next.cameras) {
+    if (typeof cam.rtsp !== "string" || !/:\*\*\*@/.test(cam.rtsp)) continue;
+    const old = byKey.get(cam.court_key) || byHost.get(rtspHost(cam.rtsp));
+    const pass = old && (String(old.rtsp).match(/^rtsps?:\/\/[^:/@\s]+:([^@\s]+)@/i) || [])[1];
+    if (!pass) throw new Error(`senha de ${cam.court_key} não encontrada na config atual — mande o RTSP completo`);
+    cam.rtsp = cam.rtsp.replace(":***@", `:${pass}@`);
+  }
+  return next;
+}
+
+async function runCommand(cmd) {
+  const { id, type, args = {} } = cmd;
+  log(`comando remoto ${type} (${id})`);
+  try {
+    switch (type) {
+      case "diag": {
+        const r = await loopCtl("diag", 60_000);
+        const health = JSON.stringify({ agent_version: AGENT_VERSION, ...netSummary(), cameras: cameras.map((c) => ({ court_key: c.court_key, ip: c.rtsp ? rtspHost(c.rtsp) : null, mac: c.mac || null })) }, null, 2);
+        const text = `${health}\n${redactRtsp(r.out)}`;
+        await commandFile(id, "diag.txt", text, "text/plain; charset=utf-8");
+        return commandResult(id, r.code === 0, text.slice(0, 6000));
+      }
+      case "snapshot": {
+        const r = await snapshotCameras(id);
+        return commandResult(id, r.ok, r.text);
+      }
+      case "restart_agent":
+      case "reboot":
+      case "net_restart":
+      case "net_reset_eth": {
+        const sub = { restart_agent: "restart-agent", reboot: "reboot", net_restart: "net-restart", net_reset_eth: "eth-cams" }[type];
+        const r = await loopCtl(sub);
+        return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);
+      }
+      case "update_agent": {
+        const res = await edgeFetch("/edge/agent", { method: "GET", headers: {} });
+        if (!res.ok) throw new Error(`/edge/agent ${res.status}`);
+        const pkg = await res.json();
+        const sha = createHash("sha256").update(pkg.source).digest("hex");
+        if (sha !== pkg.sha256) throw new Error("hash do agent não confere");
+        const mine = createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url), "utf8").replace(/\r/g, "")).digest("hex");
+        if (mine === pkg.sha256) return commandResult(id, true, `já está no agent ${pkg.version} (igual ao da nuvem)`);
+        await writeFile(path.join(STATE_DIR, "agent.new.mjs"), pkg.source, { mode: 0o600 });
+        const r = await loopCtl("install-agent");
+        return commandResult(id, r.code === 0, `${AGENT_VERSION} → ${pkg.version}\n${r.out}`);
+      }
+      case "get_cameras": {
+        const cfg = await readCamerasFile();
+        for (const c of cfg.cameras || []) if (c.rtsp) c.rtsp = redactRtsp(c.rtsp);
+        return commandResult(id, true, JSON.stringify(cfg, null, 2));
+      }
+      case "set_cameras": {
+        const next = args.config;
+        if (!next || !Array.isArray(next.cameras) || !next.cameras.length) throw new Error("config sem câmeras");
+        const merged = restorePasswords(JSON.parse(JSON.stringify(next)), await readCamerasFile().catch(() => ({ cameras: [] })));
+        await writeFile(path.join(STATE_DIR, "cameras.new.json"), `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
+        const r = await loopCtl("put-cameras");
+        return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);
+      }
+      default:
+        return commandResult(id, false, `comando desconhecido: ${type} (agent ${AGENT_VERSION})`);
+    }
+  } catch (err) {
+    return commandResult(id, false, redactRtsp(err.message ?? err));
+  }
+}
+
+async function runCommands(list) {
+  if (runningCommands || !Array.isArray(list) || !list.length) return;
+  runningCommands = true;
+  try {
+    for (const cmd of list) await runCommand(cmd);
+  } finally {
+    runningCommands = false;
+  }
+}
+
 /* --------------------------------------------------------------- heartbeat */
 
 /**
@@ -1295,6 +1464,8 @@ async function sendHeartbeat() {
     // Só tira da fila o que foi enviado; o que chegou durante o fetch fica pro próximo.
     pendingEvents = pendingEvents.slice(events.length);
     await saveEvents();
+    const reply = await res.json().catch(() => ({}));
+    if (Array.isArray(reply.commands) && reply.commands.length) void runCommands(reply.commands);
     if (Date.now() >= nextUploadAt) void flushOutbox();
   } catch (err) {
     log("heartbeat falhou:", err.message ?? err);

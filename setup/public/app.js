@@ -35,6 +35,8 @@ const emptyCam = () => ({
   rtsp: "",
   transport: "tcp",
   rotation: 0,
+  /** canal do gravador (DVR/NVR); 1 = câmera IP comum */
+  channel: 1,
   rtsp_ok: false,
   tunnel_url: "",
   // Modo B: preenchidos pela descoberta (qualquer marca)
@@ -286,7 +288,9 @@ function buildRtsp(cam) {
   if (!ip) return cam.rtsp || "";
   const brand = BRANDS[cam.brand] || BRANDS.generico;
   const enc = encodeURIComponent(pass);
-  return `rtsp://${user}:${enc}@${ip}:554${brand.path}`;
+  const n = Math.min(Math.max(Number(cam.channel) || 1, 1), 64);
+  const p = brand.path.replace(/\/Streaming\/Channels\/1(0[12])/, `/Streaming/Channels/${n}$1`).replace(/channel=1/, `channel=${n}`);
+  return `rtsp://${user}:${enc}@${ip}:554${p}`;
 }
 
 function syncCamFromRtspFields(cam) {
@@ -384,9 +388,40 @@ function renderPi() {
       ${field("Senha sudo (usuário do Pi)", "sudoPassword", { type: "password" })}
     </div>
     <p class="hint">Não sabe o IP (Pi em rede nova)? <strong>Procurar Pi</strong> varre a rede do notebook e só aceita a máquina que responde à sua chave SSH${state.piHostname ? ` com o nome <code>${escapeHtml(state.piHostname)}</code>` : ""}.</p>
-    ${actions("Testar SSH + sudo", `<button type="button" class="btn ghost" id="findPi">Procurar Pi</button>`)}
+    ${actions(
+      "Testar SSH + sudo",
+      `<button type="button" class="btn ghost" id="findPi">Procurar Pi</button>
+       <button type="button" class="btn ghost" id="onlyCams" title="Pi já instalada e registrada nesta arena: pula Wi‑Fi, instalação e device">Só câmeras (Pi já instalada)</button>`,
+    )}
   `;
   bindInputs(panel);
+  // Atalho: Pi já instalada e já é device desta arena → direto pra Rede/Câmeras/RF
+  $("#onlyCams").onclick = (ev) =>
+    withBusy(ev.currentTarget, async () => {
+      if (!state.sudoPassword) throw new Error("Preenche a senha do usuário do Pi (Imager)");
+      const t = await api("/api/ssh/test", "POST", piBody());
+      state.piHostname = t.stdout.split("\n")[0].trim() || state.piHostname;
+      if (t.tailscale_ip) state.piTailscale = t.tailscale_ip;
+      const [st, cfg] = await Promise.all([api("/api/agent/status", "POST", piBody()), loadPiConfig(true)]);
+      if (!st.installed) throw new Error("A Pi ainda não tem o Loop instalado — siga o fluxo completo (passo 4 em diante)");
+      if (!cfg.has_token) throw new Error("A Pi ainda não é um device — siga o fluxo (passo 6)");
+      state.done.add("pi");
+      state.done.add("wifi");
+      state.done.add("bootstrap");
+      if (cfg.device_venue_id && cfg.device_venue_id !== state.venueId) {
+        // é de outra arena: o device precisa ser trocado
+        state.step = "device";
+        render();
+        return setMsg("Esta Pi é device de OUTRA arena — crie o device desta arena (e revogue o antigo) antes das câmeras", false);
+      }
+      state.done.add("device");
+      state.done.add("net");
+      state.camsLoaded = false;
+      state.cameras = [emptyCam()];
+      state.step = "cameras";
+      render();
+      if (!st.same_agent) setMsg("Atalho ok · o agent da Pi está diferente do notebook: atualize no passo 5 quando der", false);
+    }, "Verificando…").catch((e) => setMsg(String(e.message || e).split("\n")[0], false));
   $("#findPi").onclick = (ev) =>
     withBusy(ev.currentTarget, async () => {
       setMsg("Procurando a Pi na rede do notebook… (até ~1 min)", true);
@@ -693,7 +728,7 @@ function drawBootstrap(st, err = "") {
   } else if (st.same_agent && st.running) {
     mode = "skip";
     primary = "Continuar (já está instalado)";
-    box = `<div class="pi-state"><span class="k">Tudo certo</span>Agent <strong>${escapeHtml(st.remote_version || st.local_version)}</strong> rodando e igual ao deste notebook. Não precisa instalar nem atualizar.</div>`;
+    box = `<div class="pi-state"><span class="k">${st.remote === false ? "Agent em dia" : "Tudo certo"}</span>Agent <strong>${escapeHtml(st.remote_version || st.local_version)}</strong> rodando e igual ao deste notebook.${st.remote === false ? " Falta só a manutenção remota (abaixo)." : " Não precisa instalar nem atualizar."}</div>`;
   } else if (st.same_agent) {
     mode = "update";
     primary = "Reiniciar agent";
@@ -707,7 +742,11 @@ function drawBootstrap(st, err = "") {
       : `A Pi tem ${st.remote_version ? `o agent <strong>${escapeHtml(st.remote_version)}</strong>` : "outra versão do agent"}; o notebook tem o <strong>${escapeHtml(st.local_version)}</strong>`;
     box = `<div class="pi-state move"><span class="k">Agent diferente do notebook${st.running ? "" : " · parado"}</span>${what}. Atualizar leva segundos e não mexe em config nem no token. Se preferir, dá pra pular.</div>`;
   }
-  const warn = st && st.installed && !st.udev ? `<p class="msg err">Regra do botão (udev) ausente — use <strong>Reinstalar tudo</strong> para o ESP aparecer como <code>/dev/replay-button</code>.</p>` : "";
+  const warn =
+    (st && st.installed && !st.udev ? `<p class="msg err">Regra do botão (udev) ausente — use <strong>Reinstalar tudo</strong> para o ESP aparecer como <code>/dev/replay-button</code>.</p>` : "") +
+    (st && st.installed && !st.remote
+      ? `<div class="pi-state move"><span class="k">Falta a manutenção remota</span>Sem ela, a Pi num lugar sem acesso não recebe comandos do painel (diagnóstico, foto, atualizar, reiniciar) nem se corrige sozinha quando perde a rede. Leva ~10 s. <button type="button" class="btn primary" id="remoteInstall">Instalar manutenção remota</button></div>`
+      : "");
 
   const extras = [
     mode !== "install" ? `<button type="button" class="btn ghost" id="full">Reinstalar tudo</button>` : "",
@@ -753,6 +792,18 @@ function drawBootstrap(st, err = "") {
     return install(ev.currentTarget);
   };
   $("#recheck").onclick = () => renderBootstrap();
+  if ($("#remoteInstall")) {
+    $("#remoteInstall").onclick = (ev) =>
+      withBusy(ev.currentTarget, async () => {
+        if (!state.sudoPassword) throw new Error("Preencha a senha sudo (passo 3 ou campo acima)");
+        const r = await api("/api/bootstrap", "POST", piBody({ hostname: state.hostname, phase: "remote" }));
+        showLog(r.log || "ok");
+        renderBootstrap();
+      }, "Instalando…").catch((e) => {
+        showLog(e.detail || e.message || String(e));
+        setMsg(String(e.message || e).split("\n")[0], false);
+      });
+  }
   if ($("#full")) {
     $("#full").onclick = (ev) => {
       if (!state.sudoPassword) {
@@ -917,7 +968,7 @@ function renderNetStatus() {
   const net24 = (a) => String(a).split("/")[0].split(".").slice(0, 3).join(".");
   const wl = new Set((s.wlan_ipv4 || []).map(net24));
   const clash = (s.eth_ipv4 || []).find((a) => wl.has(net24(a)));
-  return `${clash ? `<p class="msg err">O cabo da Pi está em <strong>${escapeHtml(clash)}</strong>, a mesma faixa do Wi‑Fi. Assim a Pi responde pelo cabo e o SSH pelo Wi‑Fi cai. Clique em <strong>Configurar eth0 192.168.10.1</strong> assim que terminar o que precisava nessa faixa.</p>` : ""}
+  return `${clash ? `<p class="msg err">O cabo da Pi está em <strong>${escapeHtml(clash)}</strong>, a mesma faixa do Wi‑Fi. Assim a Pi responde pelo cabo e o SSH pelo Wi‑Fi cai. Clique em <strong>Configurar eth0 192.168.10.1</strong> assim que terminar o que precisava nessa faixa. <button type="button" class="btn primary" data-fix-clash>Corrigir agora</button></p>` : ""}
     <div class="status-grid">
       <div class="status-item ${s.eth_up ? "ok" : "bad"}">
         <span class="k">Ethernet (${escapeHtml(s.eth || "?")})</span>
@@ -1316,8 +1367,9 @@ function renderNet() {
       <button type="button" class="btn primary" id="netCamsIp">Configurar eth0 192.168.10.1</button>
     </div>
     <div class="actions">
-      <button type="button" class="btn ghost" id="scanFactory">Scan factory 192.168.1.0/24</button>
+      <button type="button" class="btn primary" id="findCams" title="Varre 192.168.10.x e escuta a rede (ONVIF, SADP, ARP): acha câmera em qualquer faixa, inclusive de fábrica, sem mexer no cabo">Procurar câmeras</button>
       <button type="button" class="btn ghost" id="scanCams">Scan cams 192.168.10.0/24</button>
+      <button type="button" class="btn ghost" id="scanFactory">Scan factory 192.168.1.0/24</button>
     </div>
     <div id="hostList">${renderHostList()}</div>
     <p class="hint">Factory: cams novas costumam ser <code>192.168.1.108</code>. Depois do scan, no passo Câmeras abre a UI (túnel), seta IP <code>192.168.10.10</code>/<code>.11</code>, gw <code>.1</code>, e volta eth0 pra <code>10.1</code>.</p>
@@ -1337,6 +1389,7 @@ function renderNet() {
         if (!h) return;
         if (!state.cameras[0]) state.cameras[0] = emptyCam();
         state.cameras[0].ip = h.ip;
+        if (normMac(h.mac)) state.cameras[0].mac = normMac(h.mac);
         syncCamFromRtspFields(state.cameras[0]);
         setMsg(`Cam 1 IP = ${h.ip}`, true);
       };
@@ -1371,6 +1424,52 @@ function renderNet() {
       $("#netStatus").innerHTML = renderNetStatus();
       setMsg(`eth0 → ${r.address}`, true);
     }, "Configurando…").catch((e) => {
+      showLog(e.detail || e.message || String(e));
+      setMsg(String(e.message || e).split("\n")[0], false);
+    });
+
+  // alerta de conflito cabo × Wi‑Fi: corrige direto
+  panel.addEventListener("click", (ev) => {
+    const btn = ev.target.closest?.("[data-fix-clash]");
+    if (!btn) return;
+    withBusy(btn, async () => {
+      const r = await api("/api/net/cams-ip", "POST", piBody({ address: "192.168.10.1/24" }));
+      showLog(r.detail || "");
+      state.netStatus = await api("/api/net/status", "POST", piBody());
+      $("#netStatus").innerHTML = renderNetStatus();
+      setMsg("Cabo de volta em 192.168.10.1", true);
+    }, "Corrigindo…").catch((e) => setMsg(String(e.message || e).split("\n")[0], false));
+  });
+
+  // Um botão só: varredura da faixa das câmeras + escuta da rede (acha câmera de qualquer faixa)
+  $("#findCams").onclick = (ev) =>
+    withBusy(ev.currentTarget, async () => {
+      setMsg(`Procurando: 192.168.10.x + escuta de ${state.listenSec}s (ONVIF, SADP, ARP)… dá pra religar câmeras agora`, true);
+      const [scan, disc] = await Promise.all([
+        api("/api/net/scan", "POST", piBody({ cidr: "192.168.10.0/24" })).catch(() => ({ hosts: [] })),
+        api("/api/net/discover", "POST", piBody({ listen_sec: state.listenSec })).catch(() => ({ devices: [] })),
+      ]);
+      const byIp = new Map();
+      for (const h of scan.hosts || []) byIp.set(h.ip, { ...h });
+      for (const d of disc.devices || []) {
+        if (!d.likely_camera && !byIp.has(d.ip)) continue;
+        const prev = byIp.get(d.ip) || { ip: d.ip, mac: "", vendor: "" };
+        const tags = [d.onvif ? "ONVIF" : "", d.sadp ? "SADP" : "", !d.in_subnet ? "outra faixa" : "", d.sadp?.activated === false ? "não ativada" : ""].filter(Boolean);
+        byIp.set(d.ip, {
+          ip: d.ip,
+          mac: prev.mac || d.mac || "",
+          vendor: [prev.vendor || d.vendor || d.model || "", tags.length ? `(${tags.join(", ")})` : ""].filter(Boolean).join(" "),
+          out: !d.in_subnet,
+        });
+      }
+      state.scanHosts = [...byIp.values()].sort((a, b) => Number(a.out || 0) - Number(b.out || 0));
+      refreshHosts();
+      const out = state.scanHosts.filter((h) => h.out).length;
+      setMsg(
+        `${state.scanHosts.length} aparelho(s)${out ? ` · ${out} em outra faixa: abra a UI pelo passo Câmeras e mude o IP pra 192.168.10.x, ou use o Modo B (IP extra)` : ""}`,
+        state.scanHosts.length > 0,
+      );
+    }, "Procurando…").catch((e) => {
       showLog(e.detail || e.message || String(e));
       setMsg(String(e.message || e).split("\n")[0], false);
     });
@@ -1582,8 +1681,11 @@ function renderCameras() {
           </label>
           <label>RTSP manual (opcional)<input data-cam="rtsp" value="${escapeAttr(c.rtsp || "")}" placeholder="auto pela marca/IP/senha" /></label>
         </div>
-        <div class="row-3">
+        <div class="row-4">
           <label>MAC (reencontra a câmera se o IP mudar)<input data-cam="mac" value="${escapeAttr(c.mac || "")}" placeholder="AA:BB:CC:DD:EE:FF" /></label>
+          <label>Canal (gravador)
+            <input data-cam="channel" type="number" min="1" max="64" value="${escapeAttr(c.channel || 1)}" title="Câmera ligada num DVR/NVR: número do canal. Câmera IP comum: 1" />
+          </label>
           <label>Rotação
             <select data-cam="rotation">
               ${[0, 90, 270].map((r) => `<option value="${r}" ${Number(c.rotation) === r ? "selected" : ""}>${r === 0 ? "0° (normal)" : `${r}° (câmera deitada)`}</option>`).join("")}
@@ -1723,6 +1825,7 @@ function renderCameras() {
           onvif_xaddr: cam.onvif_xaddr || "",
           http_port: Number(cam.http_port) || undefined,
           rtsp_port: Number(cam.rtsp_port) || undefined,
+          channel: Number(cam.channel) || 1,
         }));
         cam.rtsp = r.rtsp;
         cam.rtsp_ok = true;

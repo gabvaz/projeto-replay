@@ -5,6 +5,7 @@ import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
 import { brandOf } from "./queries";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
+import { adminRemote, edgeRemote, takePendingCommands } from "./remote";
 import {
   brtDayStartUtc,
   pastTime,
@@ -73,8 +74,10 @@ async function recordEvent(
 }
 
 app.use("/edge/*", edgeAuth);
+app.route("/edge", edgeRemote);
 app.use("/admin/*", adminAuth);
 app.route("/admin", admin);
+app.route("/admin", adminRemote);
 app.use("/portal/*", arenaAuth);
 app.route("/portal", arena);
 
@@ -609,6 +612,8 @@ app.post("/edge/heartbeat", async (c) => {
     );
   }
   await c.env.DB.batch(stmts);
+  // Comandos remotos do painel saem aqui (a Pi não aceita conexão de entrada).
+  const commands = await takePendingCommands(c.env.DB, device.id);
 
   return c.json({
     ok: true,
@@ -616,6 +621,7 @@ app.post("/edge/heartbeat", async (c) => {
     history: historyDue || anomaly,
     events: events.length,
     server_time: new Date().toISOString(),
+    commands,
   });
 });
 

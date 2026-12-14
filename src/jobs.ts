@@ -1,5 +1,6 @@
 import { BRT_OFFSET_MS, type Bindings } from "./lib";
 import { ensureInvoices, parsePayload, payloadIssueList, type Row } from "./queries";
+import { purgeCommands } from "./remote";
 
 /** Rotinas do cron: alertas (5 min) e manutenção + resumo (diário). */
 
@@ -257,5 +258,6 @@ export async function runDaily(env: Bindings): Promise<Row> {
   const purge = await purgeExpired(env);
   const invoices = (await ensureInvoices(env.DB)).length;
   const mailed = await dailySummary(env);
-  return { ...purge, invoices, mailed };
+  const diag_files = await purgeCommands(env);
+  return { ...purge, invoices, mailed, diag_files };
 }

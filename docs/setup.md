@@ -11,11 +11,11 @@ Requisito na Pi: Raspberry Pi OS Bookworm+ (NetworkManager / `nmcli`) e `python3
 |---|--------|-----------|
 | 1 | Login | Conta admin do painel Loop |
 | 2 | Arena | Escolhe/cria venue |
-| 3 | Pi SSH | Host/IP + user + **senha do Imager** (sudo). **Procurar Pi** acha a Pi na rede do notebook (só aceita quem responde à sua chave SSH + mesmo hostname) |
+| 3 | Pi SSH | Host/IP + user + **senha do Imager** (sudo). **Procurar Pi** acha a Pi na rede do notebook (só aceita quem responde à sua chave SSH + mesmo hostname; tenta também o Tailscale). **Só câmeras (Pi já instalada)** pula direto pro passo 8 |
 | 4 | Wi‑Fi | **Rede de reserva** (hotspot do celular, prioridade 0), redes do local (prioridade 10), troca segura com volta automática, cabo → IP automático |
-| 5 | Install | Verifica a Pi sozinho: **sem o Loop** → instala (`scp edge/` + `install.sh`, minutos) · **agent igual ao do notebook e rodando** → só continua · **agent diferente** → atualiza em segundos (ou pula). "Reinstalar tudo" fica disponível |
+| 5 | Install | Verifica a Pi sozinho (inclui a **manutenção remota**: instala com um clique se faltar): **sem o Loop** → instala (`scp edge/` + `install.sh`, minutos) · **agent igual ao do notebook e rodando** → só continua · **agent diferente** → atualiza em segundos (ou pula). "Reinstalar tudo" fica disponível |
 | 6 | Device | Lê o device atual da Pi. Mesma arena → **Manter device atual**. Outra arena (ou Pi nova) → cria device, grava `EDGE_TOKEN`/`DEVICE_ID` no `edge.env` (mesclado: ajustes manuais ficam) e oferece **revogar o antigo** |
-| 7 | Rede cams | **Modo A** (eth0 `192.168.10.1/24`, scan factory/cams) ou **Modo B** (descoberta na rede da arena, IP extra) |
+| 7 | Rede cams | **Modo A** (eth0 `192.168.10.1/24`; **Procurar câmeras** = faixa 10.x + escuta ONVIF/SADP/ARP, acha câmera de qualquer faixa; alerta e **Corrigir agora** se o cabo cair na faixa do Wi‑Fi) ou **Modo B** (descoberta na rede da arena, IP extra) |
 | 8 | Câmeras | **Carrega o `cameras.json` da Pi** (câmeras, senhas, MAC, controles). **Descobrir RTSP** (ONVIF → caminhos conhecidos), MAC, rotação, túnel UI. COURT_KEY de **outra arena é bloqueado** (é único no sistema). Renomear quadra leva junto o mapa RF |
 | 9 | RF | Poll códigos → mapa RF→COURT_KEY |
 | 10 | Ativar | Health, replay por quadra, Tailscale opcional |
@@ -159,7 +159,7 @@ Como ler:
 
 Caso real (Arcoplay, 10/12/2026): nenhuma câmera nos dois Wi‑Fi do local. Havia um **DVR analógico** (conectores BNC + baluns, fonte 12 V central) atrás de um roteador separado (sem Wi‑Fi visível), e as câmeras de replay eram de **outra empresa em comodato**, numa rede isolada do gateway dela.
 
-- **DVR/NVR em rede:** ligar a Pi por cabo na mesma rede dele (porta livre do roteador/switch onde está o cabo do gravador). Vídeo por canal — Intelbras/Dahua: `rtsp://user:senha@IP:554/cam/realmonitor?channel=N&subtype=0` (`N` = canal; o "Descobrir RTSP" testa só o canal 1 → use "RTSP manual" pros outros). Hikvision: `/Streaming/Channels/N01` (main) ou `N02` (sub). DVR analógico rende 720p/1080p simples.
+- **DVR/NVR em rede:** ligar a Pi por cabo na mesma rede dele (porta livre do roteador/switch onde está o cabo do gravador). Vídeo por canal — Intelbras/Dahua: `rtsp://user:senha@IP:554/cam/realmonitor?channel=N&subtype=0`. No passo 8, campo **Canal (gravador)** = `N`: Montar/Descobrir RTSP já usam o canal. Hikvision: `/Streaming/Channels/N01` (main) ou `N02` (sub). DVR analógico rende 720p/1080p simples.
 - **Câmeras de outro sistema de replay** (comodato = pertencem à empresa, não à arena): **não usar** sem autorização dela. Caminho: Modo A com câmeras próprias.
 - Nunca mudar IP/senha de câmera ou gravador do local sem autorização.
 
@@ -209,6 +209,23 @@ sudo systemctl restart replay-agent
 - [ ] Modo A: eth0 sobe com `192.168.10.1` após reboot (`nmcli con cams` autoconnect) · Modo B: `loop-eth` (DHCP) ou só Wi‑Fi
 - [ ] `/health`: cada câmera com `mac` preenchido (reencontro por MAC)
 - [ ] Tailscale (se usado): `tailscale status`
+
+## Pi em lugar sem acesso: manutenção remota
+
+A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém pra mexer). Três camadas, da mais simples à mais forte:
+
+1. **Painel → Dispositivos → Remoto** (sem rede local, sem SSH). O comando sai na resposta do próximo heartbeat (≤ 1 min):
+   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Ler/Gravar câmeras** (`cameras.json`; senha pode ir como `***`).
+   Pi offline? O comando espera até 24 h.
+2. **Autocura** (`loop-netwatch`, a cada 2 min): sem internet 10 min → reinicia a rede; 30 min → reinicia a Pi (no máx. 1×/6 h); cabo na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`; agent novo que não sobe em 5 min → volta o anterior. Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
+3. **Tailscale**: a Pi tem um IP `100.x` que funciona de qualquer rede. Com o Tailscale no notebook (mesma conta), o wizard e o SSH alcançam a Pi de casa; o **Procurar Pi** já tenta esse IP (aprendido no passo 3).
+
+**Antes de deixar a Pi no local:**
+- [ ] Passo 5 sem pendência (agent em dia **e** “manutenção remota” instalada)
+- [ ] Painel → Remoto → **Diagnóstico** e **Foto das câmeras** funcionando
+- [ ] Wi‑Fi do local **e** hotspot reserva salvos (passo 4); se a arena trocar a senha do Wi‑Fi, só o hotspot salva — combine com o responsável
+- [ ] Tailscale da Pi logado (`tailscale` aparece no Diagnóstico com IP 100.x)
+- [ ] Fonte oficial da Pi (sem “throttled”) e cabo/switch firmes
 
 ## Incidente 14/12: SSH sumindo em casa
 

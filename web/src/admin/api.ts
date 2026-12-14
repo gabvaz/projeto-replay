@@ -93,6 +93,32 @@ export type DevicePayload = {
   button_alive?: boolean;
   ffmpeg_restarts?: number;
   ffmpeg_restarts_1h?: number;
+  /** agent ≥ 0.6.1: IPs por interface e conflito cabo × Wi‑Fi */
+  net?: Record<string, string[]>;
+  net_clash?: string;
+};
+
+export type CommandType =
+  | "diag"
+  | "snapshot"
+  | "restart_agent"
+  | "reboot"
+  | "update_agent"
+  | "net_reset_eth"
+  | "net_restart"
+  | "get_cameras"
+  | "set_cameras";
+
+export type DeviceCommand = {
+  id: string;
+  type: CommandType;
+  status: "pending" | "sent" | "done" | "failed" | "expired";
+  created_by: string | null;
+  created_at: string;
+  sent_at: string | null;
+  done_at: string | null;
+  output: string | null;
+  files: { name: string; type: string; size: number }[];
 };
 
 export type DeviceEventType =
@@ -130,6 +156,8 @@ export type DeviceRow = {
   press_7d: number;
   clip_ok_7d: number;
   clip_fail_7d: number;
+  /** versão do agent embutida no Worker (o que o "Atualizar agent" instala) */
+  agent_latest?: string;
 };
 
 export type EquipmentKind = "camera" | "pi" | "switch" | "esp32" | "button" | "adapter" | "other";

@@ -1,0 +1,219 @@
+/**
+ * Manutenção remota da Pi pela nuvem.
+ *
+ * A Pi só faz conexões de SAÍDA (fica atrás do roteador da arena, sem porta aberta): o admin
+ * cria um comando no painel, ele sai na resposta do próximo heartbeat (≤ 60 s), o agent executa
+ * e devolve saída/arquivos. Tipos fechados — nada de shell livre.
+ */
+import { Hono, type Context } from "hono";
+import { AGENT_BUNDLE } from "./generated/agent-bundle";
+import { audit, readBody, type Row } from "./queries";
+import { randomHex, type Env } from "./lib";
+
+export const COMMAND_TYPES = [
+  "diag",
+  "snapshot",
+  "restart_agent",
+  "reboot",
+  "update_agent",
+  "net_reset_eth",
+  "net_restart",
+  "get_cameras",
+  "set_cameras",
+] as const;
+export type CommandType = (typeof COMMAND_TYPES)[number];
+
+/** Comando pendente há mais que isso (Pi offline) expira em vez de rodar fora de hora. */
+const PENDING_TTL_HOURS = 24;
+const MAX_OUTPUT = 16_000;
+const MAX_FILE_BYTES = 5 * 1024 * 1024;
+const FILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/i;
+
+export const AGENT_LATEST = AGENT_BUNDLE.version;
+
+type CommandRow = {
+  id: string;
+  device_id: string;
+  type: CommandType;
+  args: string | null;
+  status: string;
+  created_by: string | null;
+  created_at: string;
+  sent_at: string | null;
+  done_at: string | null;
+  output: string | null;
+  files: string | null;
+};
+
+function parseJson<T>(raw: string | null, fallback: T): T {
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function present(r: CommandRow) {
+  return { ...r, args: parseJson<Row | null>(r.args, null), files: parseJson<Row[]>(r.files, []) };
+}
+
+/**
+ * Chamado pelo heartbeat: expira os velhos e entrega os pendentes (marca como enviados).
+ * Devolve o que vai na resposta pro agent.
+ */
+export async function takePendingCommands(db: D1Database, deviceId: string) {
+  await db
+    .prepare(
+      `UPDATE device_commands SET status = 'expired', done_at = datetime('now')
+       WHERE device_id = ? AND status = 'pending' AND created_at < datetime('now', ?)`,
+    )
+    .bind(deviceId, `-${PENDING_TTL_HOURS} hours`)
+    .run();
+  const { results } = await db
+    .prepare(
+      `SELECT id, type, args FROM device_commands
+       WHERE device_id = ? AND status = 'pending' ORDER BY created_at LIMIT 5`,
+    )
+    .bind(deviceId)
+    .all<{ id: string; type: CommandType; args: string | null }>();
+  if (!results.length) return [];
+  await db.batch(
+    results.map((r) =>
+      db.prepare("UPDATE device_commands SET status = 'sent', sent_at = datetime('now') WHERE id = ?").bind(r.id),
+    ),
+  );
+  return results.map((r) => ({ id: r.id, type: r.type, args: parseJson<Row>(r.args, {}) }));
+}
+
+/* ------------------------------------------------------------- edge (Pi) */
+
+export const edgeRemote = new Hono<Env>();
+
+/** Agent atual embutido no Worker (gerado no deploy a partir de edge/agent.mjs). */
+edgeRemote.get("/agent", (c) =>
+  c.json({ version: AGENT_BUNDLE.version, sha256: AGENT_BUNDLE.sha256, source: AGENT_BUNDLE.source }),
+);
+
+async function ownCommand(c: Context<Env>): Promise<CommandRow | null> {
+  return c.env.DB.prepare("SELECT * FROM device_commands WHERE id = ? AND device_id = ?")
+    .bind(c.req.param("id"), c.get("device").id)
+    .first<CommandRow>();
+}
+
+edgeRemote.post("/commands/:id/result", async (c) => {
+  const cmd = await ownCommand(c);
+  if (!cmd) return c.json({ error: "command_not_found" }, 404);
+  const body = await readBody<{ ok: boolean; output: string }>(c);
+  const output = typeof body.output === "string" ? body.output.slice(0, MAX_OUTPUT) : null;
+  await c.env.DB.prepare(
+    "UPDATE device_commands SET status = ?, output = ?, done_at = datetime('now') WHERE id = ?",
+  )
+    .bind(body.ok === false ? "failed" : "done", output, cmd.id)
+    .run();
+  return c.json({ ok: true });
+});
+
+edgeRemote.put("/commands/:id/files/:name", async (c) => {
+  const cmd = await ownCommand(c);
+  if (!cmd) return c.json({ error: "command_not_found" }, 404);
+  const name = c.req.param("name");
+  if (!FILE_NAME_RE.test(name)) return c.json({ error: "invalid_name" }, 400);
+  const len = Number(c.req.header("content-length") ?? 0);
+  if (len > MAX_FILE_BYTES) return c.json({ error: "too_large" }, 413);
+  const type = (c.req.header("content-type") || "application/octet-stream").split(";")[0].trim();
+  const buf = await c.req.arrayBuffer();
+  if (buf.byteLength > MAX_FILE_BYTES) return c.json({ error: "too_large" }, 413);
+  const key = `diag/${cmd.device_id}/${cmd.id}/${name}`;
+  await c.env.CLIPS.put(key, buf, { httpMetadata: { contentType: type } });
+  const files = parseJson<Row[]>(cmd.files, []).filter((f) => f.name !== name);
+  files.push({ name, key, type, size: buf.byteLength });
+  await c.env.DB.prepare("UPDATE device_commands SET files = ? WHERE id = ?")
+    .bind(JSON.stringify(files), cmd.id)
+    .run();
+  return c.json({ ok: true, key });
+});
+
+/* ----------------------------------------------------------------- admin */
+
+export const adminRemote = new Hono<Env>();
+
+adminRemote.post("/devices/:id/commands", async (c) => {
+  const deviceId = c.req.param("id");
+  const body = await readBody<{ type: string; args: Row }>(c);
+  const type = String(body.type ?? "");
+  if (!(COMMAND_TYPES as readonly string[]).includes(type)) return c.json({ error: "invalid_type" }, 400);
+  const device = await c.env.DB.prepare("SELECT id, venue_id, revoked_at FROM devices WHERE id = ?")
+    .bind(deviceId)
+    .first<{ id: string; venue_id: string; revoked_at: string | null }>();
+  if (!device) return c.json({ error: "device_not_found" }, 404);
+  if (device.revoked_at) return c.json({ error: "device_revoked" }, 409);
+
+  let args: Row | null = null;
+  if (type === "set_cameras") {
+    const cfg = body.args?.config as Row | undefined;
+    if (!cfg || !Array.isArray(cfg.cameras)) return c.json({ error: "config_required" }, 400);
+    const json = JSON.stringify({ config: { cameras: cfg.cameras, buttons: Array.isArray(cfg.buttons) ? cfg.buttons : [] } });
+    if (json.length > 20_000) return c.json({ error: "config_too_large" }, 400);
+    args = JSON.parse(json) as Row;
+  }
+
+  const id = `cmd_${randomHex(8)}`;
+  const actor = c.get("accountEmail") ?? "admin";
+  await c.env.DB.batch([
+    c.env.DB.prepare(
+      "INSERT INTO device_commands (id, device_id, type, args, created_by) VALUES (?, ?, ?, ?, ?)",
+    ).bind(id, device.id, type, args ? JSON.stringify(args) : null, actor),
+    audit(c.env.DB, actor, `device.command.${type}`, device.id, device.venue_id),
+  ]);
+  return c.json({ id, status: "pending" }, 201);
+});
+
+adminRemote.get("/devices/:id/commands", async (c) => {
+  const { results } = await c.env.DB.prepare(
+    "SELECT * FROM device_commands WHERE device_id = ? ORDER BY created_at DESC LIMIT 30",
+  )
+    .bind(c.req.param("id"))
+    .all<CommandRow>();
+  return c.json({ commands: results.map(present), agent_latest: AGENT_LATEST });
+});
+
+adminRemote.post("/devices/:id/commands/:cid/cancel", async (c) => {
+  const r = await c.env.DB.prepare(
+    "UPDATE device_commands SET status = 'expired', done_at = datetime('now') WHERE id = ? AND device_id = ? AND status = 'pending'",
+  )
+    .bind(c.req.param("cid"), c.req.param("id"))
+    .run();
+  if (!r.meta.changes) return c.json({ error: "not_pending" }, 409);
+  return c.json({ ok: true });
+});
+
+adminRemote.get("/devices/:id/commands/:cid/files/:name", async (c) => {
+  const cmd = await c.env.DB.prepare("SELECT files FROM device_commands WHERE id = ? AND device_id = ?")
+    .bind(c.req.param("cid"), c.req.param("id"))
+    .first<{ files: string | null }>();
+  const file = parseJson<Row[]>(cmd?.files ?? null, []).find((f) => f.name === c.req.param("name"));
+  if (!file) return c.json({ error: "file_not_found" }, 404);
+  const obj = await c.env.CLIPS.get(String(file.key));
+  if (!obj) return c.json({ error: "file_not_found" }, 404);
+  const headers = new Headers();
+  obj.writeHttpMetadata(headers);
+  headers.set("cache-control", "private, max-age=300");
+  return new Response(obj.body, { headers });
+});
+
+/** Diárias: arquivos de diagnóstico ficam 7 dias; histórico de comandos, 60. */
+export async function purgeCommands(env: { DB: D1Database; CLIPS: R2Bucket }): Promise<number> {
+  const { results } = await env.DB.prepare(
+    "SELECT id, files FROM device_commands WHERE files IS NOT NULL AND created_at < datetime('now', '-7 days') LIMIT 200",
+  ).all<{ id: string; files: string }>();
+  const keys = results.flatMap((r) => parseJson<Row[]>(r.files, []).map((f) => String(f.key)));
+  if (keys.length) await env.CLIPS.delete(keys);
+  if (results.length) {
+    await env.DB.batch(
+      results.map((r) => env.DB.prepare("UPDATE device_commands SET files = NULL WHERE id = ?").bind(r.id)),
+    );
+  }
+  await env.DB.prepare("DELETE FROM device_commands WHERE created_at < datetime('now', '-60 days')").run();
+  return keys.length;
+}

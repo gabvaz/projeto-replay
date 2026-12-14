@@ -14,3 +14,4 @@ edge/.env
 web/dist/
 edge/cam-state.json
 __pycache__/
+src/generated/

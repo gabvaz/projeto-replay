@@ -1,0 +1,7 @@
+[Unit]
+Description=Loop: vigia de rede (internet, cabo na faixa do Wi-Fi, agent pós-atualização)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/replay/bin/loop-netwatch
