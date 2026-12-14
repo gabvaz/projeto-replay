@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.7.0";
+const AGENT_VERSION = "0.8.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -95,7 +95,12 @@ const PRE_ROLL_SEC = Number(process.env.PRE_ROLL_SEC ?? 15);
 const POST_ROLL_SEC = Number(process.env.POST_ROLL_SEC ?? 3);
 const SEGMENT_SEC = Number(process.env.SEGMENT_SEC ?? 2);
 const COOLDOWN_SEC = Number(process.env.COOLDOWN_SEC ?? 5);
-const OUTBOX_MAX_MB = Number(process.env.OUTBOX_MAX_MB ?? 200);
+// Fila offline: arena sem internet por uma noite não pode perder replays. 200 era o padrão antigo
+// gravado no edge.env (instalações até 12/2026) → vira 1000; outro valor explícito é respeitado.
+const OUTBOX_MAX_MB = (() => {
+  const v = Number(process.env.OUTBOX_MAX_MB ?? 1000);
+  return !Number.isFinite(v) || v <= 0 || v === 200 ? 1000 : v;
+})();
 const BUTTON_SERIAL = process.env.BUTTON_SERIAL?.trim() || "";
 /** Sem segmento novo nesse tempo = câmera travada mesmo com o ffmpeg vivo. */
 const STALL_SEC = Math.max(3 * SEGMENT_SEC, 6);
@@ -926,11 +931,21 @@ async function uploadEntry(entry) {
   }
 }
 
+const RESERVE_UPLOAD_WINDOW_MS = 30 * 60_000;
+let lastReserveLog = 0;
+
 /** Envia a fila em ordem. Uma execução por vez; quem chama durante uma execução espera a mesma. */
 function flushOutbox() {
   if (!flushing) {
     flushing = (async () => {
+      const reserve = onReserve();
+      let held = 0;
       for (const entry of await listOutbox()) {
+        // No hotspot/4G da reserva só sobem replays dos últimos 30 min; a fila antiga espera a rede da arena.
+        if (reserve && Date.parse(entry.recorded_at) < Date.now() - RESERVE_UPLOAD_WINDOW_MS) {
+          held += 1;
+          continue;
+        }
         try {
           await uploadEntry(entry);
           await removeEntry(entry.clip_id);
@@ -951,6 +966,10 @@ function flushOutbox() {
           log(`upload falhou (${err.message ?? err}) — tenta de novo em ${delay}s`);
           break;
         }
+      }
+      if (held && Date.now() - lastReserveLog > 600_000) {
+        lastReserveLog = Date.now();
+        log(`rede reserva: ${held} replay(s) antigo(s) esperando a rede da arena (poupa dados)`);
       }
     })().finally(() => {
       flushing = null;
@@ -1347,6 +1366,32 @@ async function runCommand(cmd) {
         const r = await loopCtl("install-agent");
         return commandResult(id, r.code === 0, `${AGENT_VERSION} → ${pkg.version}\n${r.out}`);
       }
+      case "wifi_save": {
+        // Salva a rede SEM trocar (ex.: senha nova da arena antes de ela mudar). Senha não vai pro log.
+        const ssid = String(args.ssid ?? "");
+        const password = String(args.password ?? "");
+        if (!ssid.trim() || Buffer.byteLength(ssid) > 32) throw new Error("nome da rede inválido");
+        if (password && (password.length < 8 || password.length > 63)) throw new Error("senha WPA tem de 8 a 63 caracteres");
+        await writeFile(path.join(STATE_DIR, "wifi.new.json"), JSON.stringify({ ssid, password, role: args.role === "reserva" ? "reserva" : "arena" }), { mode: 0o600 });
+        const r = await loopCtl("wifi-save");
+        return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);
+      }
+      case "update_tools": {
+        // Scripts de sistema (vigia de rede, helper) vindos da nuvem; o loop-guard (não atualizável) desfaz se a Pi perder a internet.
+        const res = await edgeFetch("/edge/tools", { method: "GET", headers: {} });
+        if (!res.ok) throw new Error(`/edge/tools ${res.status}`);
+        const pkg = await res.json();
+        const dir = path.join(STATE_DIR, "tools.new");
+        await rm(dir, { recursive: true, force: true });
+        await mkdir(dir, { recursive: true, mode: 0o700 });
+        for (const f of pkg.files || []) {
+          if (!/^[a-z0-9][a-z0-9._-]{0,60}$/i.test(f.name)) throw new Error(`nome inválido: ${f.name}`);
+          if (createHash("sha256").update(f.source).digest("hex") !== f.sha256) throw new Error(`hash de ${f.name} não confere`);
+          await writeFile(path.join(dir, f.name), f.source, { mode: 0o600 });
+        }
+        const r = await loopCtl("install-tools", 120_000);
+        return commandResult(id, r.code === 0, `${pkg.version || ""}\n${r.out}`.trim());
+      }
       case "get_cameras": {
         const cfg = await readCamerasFile();
         for (const c of cfg.cameras || []) if (c.rtsp) c.rtsp = redactRtsp(c.rtsp);
@@ -1385,17 +1430,101 @@ async function runCommands(list) {
  * responder pelo cabo e o SSH pelo Wi‑Fi cair (incidente de 14/12/2026). Vai no heartbeat
  * pra dar pra ver de fora em que rede a Pi está.
  */
+/** Separa campos do `nmcli -t` (":" escapado como "\:"). */
+function nmFields(line) {
+  const out = [];
+  let cur = "";
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] === "\\" && i + 1 < line.length) cur += line[++i];
+    else if (line[i] === ":") {
+      out.push(cur);
+      cur = "";
+    } else cur += line[i];
+  }
+  out.push(cur);
+  return out;
+}
+
+const run = (cmd, args) => {
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 4000 });
+  return r.status === 0 ? r.stdout : "";
+};
+
+/** Wi‑Fi conectado: rede, sinal e se é a reserva (hotspot "loop-reserva"). */
+function wifiInfo() {
+  const active = run("nmcli", ["-t", "-f", "NAME,TYPE,DEVICE", "con", "show", "--active"])
+    .split("\n")
+    .map(nmFields)
+    .find((f) => f[1] === "802-11-wireless");
+  if (!active) return null;
+  const dev = active[2];
+  const line = run("nmcli", ["-t", "-f", "ACTIVE,SSID,SIGNAL,FREQ", "dev", "wifi", "list", "ifname", dev, "--rescan", "no"])
+    .split("\n")
+    .map(nmFields)
+    .find((f) => f[0] === "yes");
+  let dbm = null;
+  try {
+    const w = readFileSync("/proc/net/wireless", "utf8").split("\n").find((l) => l.trim().startsWith(`${dev}:`));
+    const level = w ? Number(w.trim().split(/\s+/)[3]) : NaN;
+    if (Number.isFinite(level) && level < 0) dbm = Math.round(level);
+  } catch {
+    /* sem /proc/net/wireless */
+  }
+  return {
+    con: active[0],
+    reserve: active[0] === "loop-reserva",
+    ssid: line?.[1] || null,
+    signal: line ? Number(line[2]) || null : null,
+    freq: line?.[3] || null,
+    dbm,
+  };
+}
+
+let netCache = { at: 0, value: null };
+
+/**
+ * IPs por interface, por onde a internet sai (rota padrão de menor métrica), Wi‑Fi (rede/sinal/
+ * reserva) e conflito: cabo na MESMA faixa do Wi‑Fi sem rota própria (= switch isolado, incidente
+ * 14/12). Cabo com rota padrão na mesma rede do Wi‑Fi (adaptador USB no roteador da arena, Modo B)
+ * é legítimo e não conta.
+ */
 function netSummary() {
+  if (Date.now() - netCache.at < 20_000 && netCache.value) return netCache.value;
   const net = {};
   for (const [name, addrs] of Object.entries(networkInterfaces())) {
     const v4 = (addrs || []).filter((a) => a.family === "IPv4" && !a.internal).map((a) => a.cidr || a.address);
     if (v4.length) net[name] = v4;
   }
+  const defaults = run("ip", ["-4", "route", "show", "default"])
+    .split("\n")
+    .map((l) => ({ dev: (l.match(/\bdev (\S+)/) || [])[1], metric: Number((l.match(/\bmetric (\d+)/) || [])[1] ?? 0) }))
+    .filter((r) => r.dev)
+    .sort((a, b) => a.metric - b.metric);
+  const withDefault = new Set(defaults.map((r) => r.dev));
   const net24 = (a) => String(a).split("/")[0].split(".").slice(0, 3).join(".");
-  const wired = Object.entries(net).filter(([n]) => /^(eth|end|enx)/.test(n)).flatMap(([, a]) => a);
-  const wifi = new Set(Object.entries(net).filter(([n]) => /^wl/.test(n)).flatMap(([, a]) => a.map(net24)));
-  const clash = wired.find((a) => wifi.has(net24(a))) || null;
-  return { net, ...(clash ? { net_clash: clash } : {}) };
+  const wifiNets = new Set(Object.entries(net).filter(([n]) => /^wl/.test(n)).flatMap(([, a]) => a.map(net24)));
+  let clash = null;
+  for (const [name, addrs] of Object.entries(net)) {
+    if (!/^(eth|end|enx)/.test(name) || withDefault.has(name)) continue;
+    const hit = addrs.find((a) => wifiNets.has(net24(a)));
+    if (hit) clash = hit;
+  }
+  const wifi = Object.keys(net).some((n) => /^wl/.test(n)) ? wifiInfo() : null;
+  const uplink = defaults[0]?.dev ?? null;
+  const value = {
+    net,
+    ...(uplink ? { uplink } : {}),
+    ...(wifi ? { wifi } : {}),
+    ...(clash ? { net_clash: clash } : {}),
+  };
+  netCache = { at: Date.now(), value };
+  return value;
+}
+
+/** Internet saindo pelo hotspot da reserva (4G de alguém): poupa dados. */
+function onReserve() {
+  const n = netSummary();
+  return Boolean(n.wifi?.reserve && n.uplink && /^wl/.test(n.uplink));
 }
 
 function readPiHealth() {

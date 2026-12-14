@@ -71,6 +71,14 @@ export function payloadIssueList(p: Row | null): Issue[] {
     issues.push({ code: "queue", text: `${p.queue_len} clips na fila` });
   }
   if (p.button_alive === false) issues.push({ code: "button", text: "botão sem sinal" });
+  const wifi = p.wifi as Row | undefined;
+  const viaWifi = typeof p.uplink === "string" && /^wl/.test(p.uplink);
+  if (wifi && viaWifi && typeof wifi.dbm === "number" && wifi.dbm <= -80) {
+    issues.push({ code: "wifi_weak", text: `Wi‑Fi fraco (${wifi.dbm} dBm)` });
+  }
+  if (wifi?.reserve === true && viaWifi) {
+    issues.push({ code: "reserve", text: "na rede reserva (hotspot)" });
+  }
   if (typeof p.net_clash === "string") {
     // cabo e Wi‑Fi na mesma faixa: SSH pela rede local cai (incidente 14/12)
     issues.push({ code: "net_clash", text: `cabo na faixa do Wi‑Fi (${p.net_clash})` });

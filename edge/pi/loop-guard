@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Trava de segurança das atualizações remotas de scripts (timer a cada 5 min, root).
+# Este arquivo NÃO é atualizado pela nuvem (só pelo install.sh): se um loop-netwatch/loop-ctl novo
+# deixar a Pi sem internet, é ele que desfaz — e ele não pode ter vindo com o defeito.
+#
+# Depois de um `loop-ctl install-tools` (marca /var/lib/loop-ctl/tools-updated-at):
+#   sem internet por 20 min dentro de 3 h → volta os anteriores (/opt/replay/bin/prev) e reinicia a rede;
+#   3 h com internet → a atualização fica (apaga a marca).
+set -uo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+MARK=/var/lib/loop-ctl/tools-updated-at
+DIR=/var/lib/loop-netwatch
+install -d -m 755 "$DIR"
+LOG="$DIR/guard.log"
+log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG"; }
+[[ -f "$MARK" ]] || { rm -f "$DIR/guard_offline_since"; exit 0; }
+
+now=$(date +%s)
+updated=$(cat "$MARK" 2>/dev/null || echo 0)
+API_BASE=$(grep -m1 '^API_BASE=' /etc/replay/edge.env 2>/dev/null | cut -d= -f2-)
+API_BASE=${API_BASE:-https://loopreplay.com.br}
+
+if curl -fsS -o /dev/null --max-time 10 "$API_BASE/api/health"; then
+  rm -f "$DIR/guard_offline_since"
+  if (( now - updated >= 10800 )); then
+    rm -f "$MARK"
+    log "scripts novos ok há 3 h → atualização confirmada"
+  fi
+  exit 0
+fi
+
+since=$(cat "$DIR/guard_offline_since" 2>/dev/null || echo 0)
+(( since == 0 )) && { echo "$now" > "$DIR/guard_offline_since"; since=$now; }
+if (( now - since >= 1200 )); then
+  restored=()
+  for f in /opt/replay/bin/prev/*; do
+    [[ -f "$f" ]] || continue
+    name=$(basename "$f")
+    case "$name" in loop-netwatch|loop-ctl) ;; *) continue ;; esac
+    install -o root -g root -m 755 "$f" "/opt/replay/bin/$name"
+    restored+=("$name")
+  done
+  rm -f "$MARK" "$DIR/guard_offline_since"
+  log "sem internet há $(( (now - since) / 60 )) min após atualização de scripts → voltou: ${restored[*]:-nada}"
+  nmcli networking off; sleep 5; nmcli networking on
+fi
+exit 0

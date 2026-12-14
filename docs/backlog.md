@@ -10,10 +10,13 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit.
 
 ## Na Pi / campo
 
-- [ ] Passo 5 → **Instalar manutenção remota** + **Atualizar agent** (0.7.0). Depois, painel → Remoto → Diagnóstico.
+- [ ] Passo 5 → **Instalar manutenção remota** (de novo: agora inclui o `loop-guard`) + **Atualizar agent** (0.8.0). Depois, painel → Remoto → Diagnóstico.
 - [ ] Instalar **Tailscale no notebook** de campo (o Procurar Pi já tenta o 100.x da Pi).
 
 ## Ideias (não combinadas)
+
+- Roteador 4G de reserva como item comercial pra locais críticos.
+- Gráfico do sinal Wi‑Fi no tempo (histórico de `heartbeats`).
 
 - Painel: editor visual do `cameras.json` (hoje é JSON) e botão "trocar Wi‑Fi" remoto (arriscado: se errar, só o hotspot salva).
 - Comando remoto pra salvar uma rede Wi‑Fi nova *sem* trocar (prepara a troca de senha da arena).

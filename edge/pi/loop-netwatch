@@ -2,12 +2,15 @@
 # Vigia de rede da Pi (timer a cada 2 min, root). A Pi fica em lugar sem acesso: o que der
 # pra consertar sozinha, conserta — sempre com limite de frequência pra não entrar em loop.
 #
-#  1. Sem internet (API) por 10 min → reinicia o NetworkManager (no máx. 1x/30 min).
-#     Sem internet por 30 min → reboot (no máx. 1x/6 h, e só com a Pi ligada há > 30 min).
-#  2. Cabo na MESMA faixa do Wi‑Fi e o roteador do Wi‑Fi NÃO responde pelo cabo (= cabo
-#     num switch isolado, caso do incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1.
-#     (Modo B com cabo e Wi‑Fi na mesma rede do local: o roteador responde pelo cabo → não mexe.)
-#  3. Agent parado por 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
+#  0. Duas saídas de internet (adaptador USB no roteador + Wi‑Fi): se a principal não chega na
+#     nuvem e a outra chega, rebaixa a principal (failover); volta quando ela se recupera.
+#  1. Sem internet 5 min e o hotspot de reserva ("loop-reserva") visível → entra nele.
+#     Na reserva há 1 h → testa a rede da arena (1x/h); sem internet nela, volta pra reserva.
+#     (Técnico desligou o hotspot e foi embora → o NetworkManager volta pra arena sozinho.)
+#  2. Sem internet 10 min → reinicia a rede (1x/30 min); 30 min → reboot (1x/6 h, Pi ligada > 30 min).
+#  3. Cabo das câmeras na MESMA faixa do Wi‑Fi, sem rota própria e sem alcançar o roteador do Wi‑Fi
+#     (= switch isolado, incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1.
+#  4. Agent parado 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
 set -uo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -17,7 +20,6 @@ LOG="$DIR/netwatch.log"
 now=$(date +%s)
 log() {
   echo "$(date -u +%FT%TZ) $*" >> "$LOG"
-  # log curto: últimas 300 linhas
   if [[ $(wc -l < "$LOG") -gt 400 ]]; then tail -n 300 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi
 }
 get() { cat "$DIR/$1" 2>/dev/null || echo 0; }
@@ -25,16 +27,80 @@ put() { echo "$2" > "$DIR/$1"; }
 
 API_BASE=$(grep -m1 '^API_BASE=' /etc/replay/edge.env 2>/dev/null | cut -d= -f2-)
 API_BASE=${API_BASE:-https://loopreplay.com.br}
+HEALTH="$API_BASE/api/health"
 uptime_s=$(cut -d. -f1 /proc/uptime)
+online() { curl -fsS -o /dev/null --max-time 10 "$@" "$HEALTH"; }
+default_devs() { ip -4 route show default | awk '{d="";m=0; for(i=1;i<=NF;i++){if($i=="dev")d=$(i+1); if($i=="metric")m=$(i+1)}; if(d!="") print m" "d}' | sort -n | awk '{print $2}'; }
+wifi_dev() { ip -br link | awk '$1 ~ /^wl/ {print $1; exit}'; }
+active_wifi_con() { nmcli -t -f NAME,TYPE con show --active 2>/dev/null | awk -F: '$2=="802-11-wireless"{print $1; exit}'; }
+ssid_of() { nmcli -g 802-11-wireless.ssid con show "$1" 2>/dev/null; }
+visible() { nmcli -t -f SSID dev wifi list --rescan auto 2>/dev/null | grep -Fxq -- "$1"; }
 
-# ---------------------------------------------------------------- 1. internet
-if curl -fsS -o /dev/null --max-time 10 "$API_BASE/api/health"; then
+# ---------------------------------------------------- 0. failover entre saídas
+mapfile -t DEVS < <(default_devs)
+if (( ${#DEVS[@]} > 1 )); then
+  primary=${DEVS[0]}
+  if ! online --interface "$primary"; then
+    for alt in "${DEVS[@]:1}"; do
+      if online --interface "$alt"; then
+        nmcli dev modify "$primary" ipv4.route-metric 20000 >/dev/null 2>&1 && put "demoted_$primary" "$now"
+        log "saída $primary sem internet → internet por $alt"
+        break
+      fi
+    done
+  fi
+fi
+for f in "$DIR"/demoted_*; do
+  [[ -e "$f" ]] || continue
+  dev=${f##*/demoted_}
+  if online --interface "$dev"; then
+    nmcli dev reapply "$dev" >/dev/null 2>&1   # volta a métrica do perfil
+    rm -f "$f"
+    log "saída $dev voltou a ter internet → volta a ser a principal"
+  fi
+done
+
+# ------------------------------------------------- 1 e 2. internet e reserva
+WL=$(wifi_dev)
+cur=$(active_wifi_con)
+if online; then
   if [[ $(get offline_since) != 0 ]]; then log "internet voltou"; fi
   put offline_since 0
+  # 1b. na reserva há 1 h: tenta a arena (1x/h); se lá não tiver internet, volta
+  if [[ "$cur" == loop-reserva ]]; then
+    [[ $(get reserve_since) == 0 ]] && put reserve_since "$now"
+    if (( now - $(get reserve_since) >= 3600 && now - $(get last_failback) >= 3600 )); then
+      put last_failback "$now"
+      arena=$(nmcli -t -f NAME,TYPE,AUTOCONNECT-PRIORITY con show 2>/dev/null |
+        awk -F: '$2=="802-11-wireless" && $1!="loop-reserva" {print $3" "$1}' | sort -rn | awk '{ $1=""; sub(/^ /,""); print }' |
+        while read -r name; do ssid=$(ssid_of "$name"); [[ -n "$ssid" ]] && visible "$ssid" && { echo "$name"; break; }; done)
+      if [[ -n "$arena" ]]; then
+        log "na reserva há $(( (now - $(get reserve_since)) / 60 )) min → testando a arena ($arena)"
+        if nmcli con up "$arena" >/dev/null 2>&1 && sleep 20 && online; then
+          log "arena com internet de novo → saiu da reserva"
+          put reserve_since 0
+        else
+          log "arena ainda sem internet → volta pra reserva"
+          nmcli con up loop-reserva >/dev/null 2>&1
+        fi
+      fi
+    fi
+  else
+    put reserve_since 0
+  fi
 else
   since=$(get offline_since)
   if [[ $since == 0 ]]; then put offline_since "$now"; log "sem internet (API não responde)"; since=$now; fi
   down=$(( now - since ))
+  rssid=$(ssid_of loop-reserva)
+  if (( down >= 300 )) && [[ -n "$WL" && -n "$rssid" && "$cur" != loop-reserva ]] && visible "$rssid"; then
+    log "sem internet há $((down / 60)) min e o hotspot de reserva ($rssid) está visível → entrando nele"
+    if nmcli con up loop-reserva >/dev/null 2>&1; then
+      put reserve_since "$now"
+      exit 0
+    fi
+    log "não conectou na reserva"
+  fi
   if (( down >= 1800 )) && (( uptime_s > 1800 )) && (( now - $(get last_reboot) > 21600 )); then
     put last_reboot "$now"
     log "sem internet há $((down / 60)) min → reboot"
@@ -47,26 +113,28 @@ else
   fi
 fi
 
-# -------------------------------------------------- 2. cabo na faixa do Wi‑Fi
-ETH=$(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1; exit}')
-WL=$(ip -br link | awk '$1 ~ /^wl/ {print $1; exit}')
+# ----------------------------------------------- 3. cabo na faixa do Wi‑Fi
+CAMS=$(/opt/replay/bin/loop-ctl eth-name 2>/dev/null || true)
+[[ -z "$CAMS" ]] && CAMS=$(ip -br link | awk '$1 ~ /^(eth0|end0)$/ {print $1; exit}')
 clash=""
-if [[ -n "$ETH" && -n "$WL" ]]; then
+if [[ -n "$CAMS" && -n "$WL" ]]; then
   net24() { awk -F'[./]' '{print $1"."$2"."$3}'; }
   wl_nets=$(ip -4 -o addr show dev "$WL" | awk '{print $4}' | net24 | sort -u)
-  for a in $(ip -4 -o addr show dev "$ETH" | awk '{print $4}'); do
-    n=$(echo "$a" | net24)
-    if grep -qx "$n" <<< "$wl_nets"; then clash="$a"; fi
-  done
+  has_default=$(ip -4 route show default dev "$CAMS" 2>/dev/null)
+  if [[ -z "$has_default" ]]; then
+    for a in $(ip -4 -o addr show dev "$CAMS" | awk '{print $4}'); do
+      grep -qx "$(echo "$a" | net24)" <<< "$wl_nets" && clash="$a"
+    done
+  fi
 fi
 if [[ -n "$clash" ]]; then
   gw=$(ip route show dev "$WL" default 2>/dev/null | awk '{print $3; exit}')
   harmful=1
-  # roteador do Wi‑Fi responde pelo cabo → cabo e Wi‑Fi são a mesma rede (Modo B) → ok
-  if [[ -n "$gw" ]] && ping -c 2 -W 1 -I "$ETH" "$gw" >/dev/null 2>&1; then harmful=0; fi
+  # roteador do Wi‑Fi responde pelo cabo → mesma rede (Modo B) → ok
+  if [[ -n "$gw" ]] && ping -c 2 -W 1 -I "$CAMS" "$gw" >/dev/null 2>&1; then harmful=0; fi
   if (( harmful )); then
     since=$(get clash_since)
-    if [[ $since == 0 ]]; then put clash_since "$now"; log "cabo $ETH em $clash, mesma faixa do Wi‑Fi (switch isolado)"; since=$now; fi
+    if [[ $since == 0 ]]; then put clash_since "$now"; log "cabo $CAMS em $clash, mesma faixa do Wi‑Fi (switch isolado)"; since=$now; fi
     if (( now - since >= 900 )); then
       log "conflito há $(( (now - since) / 60 )) min → cabo volta pra 192.168.10.1"
       /opt/replay/bin/loop-ctl eth-cams >> "$LOG" 2>&1
@@ -79,7 +147,7 @@ else
   put clash_since 0
 fi
 
-# ------------------------------------- 3. agent novo não sobe → volta o anterior
+# -------------------------------- 4. agent novo não sobe → volta o anterior
 if ! systemctl is-active --quiet replay-agent; then
   since=$(get agent_down_since)
   [[ $since == 0 ]] && { put agent_down_since "$now"; since=$now; }

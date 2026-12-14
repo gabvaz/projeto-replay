@@ -2,7 +2,28 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { adminFetch, ago, errorText, type CommandType, type DeviceCommand, type DeviceRow } from "./api";
-import { Badge, Button, ErrorNote, Modal } from "../shared/ui";
+import { Badge, Button, ErrorNote, inputCls, Modal } from "../shared/ui";
+
+/** Qualidade do sinal pelo dBm (o % do nmcli varia por driver). */
+export function signalLabel(dbm: number | null | undefined): { text: string; tone: string } | null {
+  if (typeof dbm !== "number") return null;
+  if (dbm >= -60) return { text: "ótimo", tone: "text-ready" };
+  if (dbm >= -70) return { text: "bom", tone: "text-ready" };
+  if (dbm >= -79) return { text: "fraco", tone: "text-amber-300" };
+  return { text: "ruim", tone: "text-red-300" };
+}
+
+/** "internet por cabo (eth1)" / "Wi‑Fi “Arena” −62 dBm (bom)" / "rede reserva". */
+export function uplinkText(p: DeviceRow["last_payload"]): string | null {
+  if (!p?.uplink) return null;
+  if (/^wl/.test(p.uplink)) {
+    if (p.wifi?.reserve) return `rede reserva “${p.wifi.ssid ?? "loop"}”`;
+    const s = signalLabel(p.wifi?.dbm);
+    return `Wi‑Fi “${p.wifi?.ssid ?? "?"}”${p.wifi?.dbm != null ? ` ${p.wifi.dbm} dBm` : ""}${s ? ` (${s.text})` : ""}`;
+  }
+  if (p.uplink === "tailscale0") return "Tailscale";
+  return `cabo (${p.uplink})`;
+}
 
 /**
  * Manutenção remota: a Pi recebe o comando na resposta do próximo heartbeat (≤ 1 min),
@@ -13,6 +34,12 @@ const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: strin
   { type: "snapshot", label: "Foto das câmeras", hint: "Um quadro de cada câmera (confere enquadramento)" },
   { type: "update_agent", label: "Atualizar agent", hint: "Instala o agent da nuvem; volta sozinho se não subir" },
   { type: "restart_agent", label: "Reiniciar agent", hint: "Reinicia só o serviço de replay" },
+  {
+    type: "update_tools",
+    label: "Atualizar scripts",
+    hint: "Vigia de rede e helper da Pi; volta sozinho se ela perder a internet",
+    confirm: "Atualizar os scripts de sistema da Pi? Se ela ficar sem internet depois, a trava (loop-guard) volta os anteriores em ~20 min.",
+  },
   {
     type: "net_reset_eth",
     label: "Cabo → 192.168.10.1",
@@ -44,6 +71,8 @@ const LABEL: Record<CommandType, string> = {
   net_restart: "Reiniciar rede",
   get_cameras: "Ler câmeras",
   set_cameras: "Gravar câmeras",
+  wifi_save: "Salvar Wi‑Fi",
+  update_tools: "Atualizar scripts",
 };
 
 const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
@@ -59,8 +88,22 @@ function NetInfo({ device }: { device: DeviceRow }) {
   if (!p?.net) {
     return <p className="text-sm text-zinc-500">IPs da Pi aparecem com o agent ≥ 0.6.1 (use “Atualizar agent”).</p>;
   }
+  const up = uplinkText(p);
+  const sig = signalLabel(p.wifi?.dbm);
   return (
     <div className="flex flex-col gap-2">
+      {up && (
+        <p className="text-sm text-zinc-200">
+          Internet por <strong>{up}</strong>
+          {p.wifi?.reserve && <span className="ml-2 text-xs text-amber-300">poupa dados: só sobem replays recentes</span>}
+        </p>
+      )}
+      {p.wifi && !/^wl/.test(p.uplink ?? "") && (
+        <p className="text-xs text-zinc-500">
+          Wi‑Fi de reserva: “{p.wifi.ssid ?? "?"}”{p.wifi.dbm != null ? ` ${p.wifi.dbm} dBm` : ""}
+          {sig ? ` (${sig.text})` : ""}
+        </p>
+      )}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 font-mono text-xs">
         {Object.entries(p.net).map(([iface, addrs]) => (
           <div key={iface} className="contents">
@@ -167,6 +210,54 @@ function CamerasEditor({ device, onSent }: { device: DeviceRow; onSent: () => vo
   );
 }
 
+function WifiSaveForm({ device, onSent }: { device: DeviceRow; onSent: () => void }) {
+  const [ssid, setSsid] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<"arena" | "reserva">("arena");
+  const save = useMutation({
+    mutationFn: () => adminFetch(`/devices/${device.id}/commands`, "POST", { type: "wifi_save", args: { ssid, password, role } }),
+    onSuccess: () => {
+      setPassword("");
+      onSent();
+    },
+  });
+  return (
+    <form
+      className="flex flex-col gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        save.mutate();
+      }}
+    >
+      <p className="text-xs text-zinc-500">
+        A Pi <strong>salva sem trocar</strong> de rede. Uso típico: a arena vai mudar a senha do Wi‑Fi → cadastre a nova antes; quando
+        mudar, a Pi entra sozinha. A senha some do servidor assim que a Pi recebe.
+      </p>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+        <input className={inputCls} placeholder="Nome da rede (SSID)" value={ssid} onChange={(e) => setSsid(e.target.value)} />
+        <input
+          className={inputCls}
+          type="password"
+          autoComplete="off"
+          placeholder="Senha (vazio = aberta)"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <select className={inputCls} value={role} onChange={(e) => setRole(e.target.value as "arena" | "reserva")}>
+          <option value="arena">Rede do local</option>
+          <option value="reserva">Reserva (hotspot/4G)</option>
+        </select>
+      </div>
+      {save.error && <ErrorNote>{errorText(save.error)}</ErrorNote>}
+      <div>
+        <Button size="sm" type="submit" loading={save.isPending} disabled={!ssid.trim()}>
+          Salvar na Pi
+        </Button>
+      </div>
+    </form>
+  );
+}
+
 export function RemoteModal({ device, onClose }: { device: DeviceRow | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [showCams, setShowCams] = useState(false);
@@ -231,6 +322,11 @@ export function RemoteModal({ device, onClose }: { device: DeviceRow | null; onC
             ))}
           </div>
           {run.error && <ErrorNote>{errorText(run.error)}</ErrorNote>}
+        </section>
+
+        <section>
+          <h3 className="mb-2 text-xs font-semibold tracking-wider text-zinc-500 uppercase">Salvar rede Wi‑Fi</h3>
+          <WifiSaveForm device={device} onSent={() => qc.invalidateQueries({ queryKey: key })} />
         </section>
 
         <section>

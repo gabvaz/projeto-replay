@@ -978,6 +978,14 @@ function renderNetStatus() {
         <span class="k">Wi‑Fi (SSH)</span>
         ${escapeHtml((s.wlan_ipv4 || []).join(", ") || "—")}
       </div>
+      ${(s.wired_extra || [])
+        .map(
+          (w) => `<div class="status-item ${w.ipv4?.length ? "ok" : ""}">
+        <span class="k">Internet por cabo (${escapeHtml(w.name)})</span>
+        ${escapeHtml((w.ipv4 || []).join(", ") || "sem IP")} · ${w.state === "UP" ? "UP" : "DOWN"}
+      </div>`,
+        )
+        .join("")}
       <div class="status-item ${ethOk ? "ok" : ""}">
         <span class="k">Rede cams</span>
         ${ethOk ? "192.168.10.1/24 ok" : s.eth_up ? "configure eth0 → 192.168.10.1/24" : "aguardando cabo"}

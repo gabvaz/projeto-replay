@@ -311,8 +311,11 @@ async function findPi({ user, hostname, lastHost, tailscaleHost }) {
   return { ok: false, error: "pi_nao_encontrada", scanned: hosts.length, ssh_hosts: open.length, tried };
 }
 
+/** Porta das câmeras = a porta de rede DA PI (eth0/end0); adaptador USB (eth1/enx…) é internet por cabo. */
 function findEthName(ifaces) {
-  const prefer = ifaces.find((i) => /^(eth0|end0|enx)/i.test(i.name) && i.state === "UP");
+  const own = ifaces.find((i) => /^(eth0|end0)$/i.test(i.name));
+  if (own) return own.name;
+  const prefer = ifaces.find((i) => /^(eth|end|enx)/i.test(i.name) && i.state === "UP");
   if (prefer) return prefer.name;
   const any = ifaces.find((i) => /^(eth|en)/i.test(i.name) && !/^lo$/i.test(i.name));
   return any?.name || "eth0";
@@ -435,7 +438,7 @@ const DEFAULT_EDGE_ENV = [
   "HEARTBEAT_SEC=60",
   "BUTTON_SERIAL=/dev/replay-button",
   "OUTBOX_DIR=/var/lib/replay/outbox",
-  "OUTBOX_MAX_MB=200",
+  "OUTBOX_MAX_MB=1000",
   "CAMERAS_JSON=/etc/replay/cameras.json",
 ].join("\n");
 
@@ -780,6 +783,8 @@ async function handleApi(req, res, url) {
         eth_up: ethIface?.state === "UP",
         eth_ipv4: ethIface?.ipv4 || [],
         wlan_ipv4: wlan?.ipv4 || [],
+        // adaptador USB‑Ethernet no roteador do local = internet por cabo
+        wired_extra: ifaces.filter((i) => i.name !== eth && /^(eth|end|enx)/i.test(i.name)).map((i) => ({ name: i.name, state: i.state, ipv4: i.ipv4 })),
         ifaces,
         raw: r.stdout.trim(),
       });
@@ -1218,7 +1223,7 @@ async function handleApi(req, res, url) {
         "echo NODE:$(node -v 2>/dev/null)",
         "echo UDEV:$(test -f /etc/udev/rules.d/99-replay-button.rules && echo ok)",
         // manutenção remota (agent ≥ 0.6.1): helper + vigia de rede
-        "echo REMOTE:$(test -x /opt/replay/bin/loop-ctl && test -f /etc/sudoers.d/loop-replay && systemctl is-enabled loop-netwatch.timer 2>/dev/null)",
+        "echo REMOTE:$(test -x /opt/replay/bin/loop-ctl && test -x /opt/replay/bin/loop-guard && test -f /etc/sudoers.d/loop-replay && systemctl is-enabled loop-netwatch.timer loop-guard.timer 2>/dev/null | sort -u | tr -d '\\n')",
         "echo HEALTH:$(curl -sS --max-time 4 http://127.0.0.1:8788/health 2>/dev/null | head -c 4000)",
       ].join("\n");
       const r = await sshExec(host, user, script, { timeoutMs: 30_000 });

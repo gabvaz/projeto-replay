@@ -92,7 +92,7 @@ COOLDOWN_SEC=5
 HEARTBEAT_SEC=60
 BUTTON_SERIAL=/dev/replay-button
 OUTBOX_DIR=/var/lib/replay/outbox
-OUTBOX_MAX_MB=200
+OUTBOX_MAX_MB=1000
 CAMERAS_JSON=/etc/replay/cameras.json
 EOF
     echo "criado — preencha EDGE_TOKEN (+ COURT_KEY legado ou cameras.json)"
@@ -135,6 +135,8 @@ if want remote; then
   install -d -o root -g root -m 755 /opt/replay/bin
   install -o root -g root -m 755 "$HERE/loop-ctl" /opt/replay/bin/loop-ctl
   install -o root -g root -m 755 "$HERE/loop-netwatch" /opt/replay/bin/loop-netwatch
+  # loop-guard só é instalado aqui (nunca pela nuvem): desfaz atualização remota que derrube a rede
+  install -o root -g root -m 755 "$HERE/loop-guard" /opt/replay/bin/loop-guard
   # sudoers: valida antes de ativar (arquivo quebrado em sudoers.d trava o sudo inteiro)
   install -o root -g root -m 440 "$HERE/sudoers-loop-replay" /etc/sudoers.d/.loop-replay.new
   if visudo -cf /etc/sudoers.d/.loop-replay.new >/dev/null; then
@@ -145,8 +147,10 @@ if want remote; then
   fi
   install -o root -g root -m 644 "$HERE/loop-netwatch.service" /etc/systemd/system/loop-netwatch.service
   install -o root -g root -m 644 "$HERE/loop-netwatch.timer" /etc/systemd/system/loop-netwatch.timer
+  install -o root -g root -m 644 "$HERE/loop-guard.service" /etc/systemd/system/loop-guard.service
+  install -o root -g root -m 644 "$HERE/loop-guard.timer" /etc/systemd/system/loop-guard.timer
   systemctl daemon-reload
-  systemctl enable --now loop-netwatch.timer >/dev/null
+  systemctl enable --now loop-netwatch.timer loop-guard.timer >/dev/null
   # Wi‑Fi da Pi 3 sem economia de energia (com ela, conexões de entrada às vezes não chegam)
   install -d /etc/NetworkManager/conf.d
   printf '[connection]\nwifi.powersave = 2\n' > /etc/NetworkManager/conf.d/loop-wifi-powersave.conf

@@ -96,6 +96,9 @@ export type DevicePayload = {
   /** agent ≥ 0.6.1: IPs por interface e conflito cabo × Wi‑Fi */
   net?: Record<string, string[]>;
   net_clash?: string;
+  /** agent ≥ 0.8.0: interface por onde a internet sai e o Wi‑Fi conectado */
+  uplink?: string;
+  wifi?: { con: string; reserve: boolean; ssid: string | null; signal: number | null; freq: string | null; dbm: number | null };
 };
 
 export type CommandType =
@@ -107,7 +110,9 @@ export type CommandType =
   | "net_reset_eth"
   | "net_restart"
   | "get_cameras"
-  | "set_cameras";
+  | "set_cameras"
+  | "wifi_save"
+  | "update_tools";
 
 export type DeviceCommand = {
   id: string;

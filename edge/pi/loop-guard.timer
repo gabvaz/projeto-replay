@@ -1,0 +1,10 @@
+[Unit]
+Description=Loop: trava das atualizações remotas a cada 5 min
+
+[Timer]
+OnBootSec=4min
+OnUnitActiveSec=5min
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

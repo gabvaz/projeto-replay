@@ -1,6 +1,6 @@
 # Loop Replay — referência técnica
 
-> Fonte de verdade do que está **implementado** (dez/2026, agent 0.7.0).
+> Fonte de verdade do que está **implementado** (dez/2026, agent 0.8.0).
 > Substitui `docs/guia-replay.html` / `Replay-guia-sistema.pdf` (out/2026, agent 0.4.5 — histórico).
 > Instalação passo a passo: [setup.md](setup.md) · visão geral e comandos: [README](../README.md).
 
@@ -84,6 +84,7 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 - **Buffer:** ffmpeg contínuo por câmera, `-c:v copy -an`, segmentos MPEG‑TS com `segment_wrap`. Backoff de restart 1/2/5/10/30 s (zera após 60 s vivo). Watchdog de stall mata o ffmpeg sem segmento novo há `max(3×SEGMENT, 6)` s.
 - **Clip:** espera post-roll, concat dos segmentos pela duração real, gera MP4 + thumb, grava na outbox (`.json` por último = atômico), upload com backoff 5 s → 5 min.
 - **Reencontro por MAC (0.6.0):** 3 falhas rápidas (<30 s) → varre as faixas IPv4 da Pi (conexão TCP 554 por host força ARP), acha o MAC, troca o host na URL, salva no `cam-state.json`, evento `camera_relocated`. Cooldown 2 min. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando (`camera_mac_learned`). Estado só vale enquanto o `rtsp` do `cameras.json` for o mesmo.
+- **Rede (0.8.0):** `uplink` (interface da rota padrão = por onde a internet sai), `wifi` (`ssid`, `dbm`, `signal`, `con`, `reserve`). `net_clash` só conta cabo **sem rota padrão própria** (adaptador USB no roteador da arena é legítimo). Porta das câmeras = `eth0`/`end0` (helper e wizard).
 - **Rede (0.6.1):** heartbeat e `/health` levam `net` (`{eth0: ["192.168.10.1/24"], wlan0: [...], tailscale0: [...]}`) e `net_clash` quando o cabo está na mesma /24 do Wi‑Fi (a Pi passa a responder pelo cabo e o SSH pelo Wi‑Fi cai).
 - **HTTP local (`127.0.0.1:8788`):** `/health` (versão, botão, câmeras com `ip`/`mac`/`relocations`/`buffer_alive`, fila, `net`), `/ui`, `POST /local/replay?court=`, `/local/rf/recent`, `/local/serial-t`.
 - **Heartbeat:** `POST /edge/heartbeat` a cada 60 s com estado + eventos (`boot`, `press`, `clip_ok`, `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up`/`serial_down`, `rf_learn`/`rf_ignore`, `camera_relocated`/`camera_mac_learned`). Tipo fora de `DEVICE_EVENT_TYPES` é descartado pelo Worker.
@@ -93,8 +94,9 @@ Instalação: `edge/pi/install.sh` (fases `pkgs|node|app|udev|journal|service|wa
 ## 4b. Manutenção remota
 
 - **Canal:** `device_commands` (migration 0012). Admin cria (`POST /admin/devices/:id/commands`), o heartbeat devolve até 5 pendentes em `commands` e marca `sent`; o agent executa e manda `POST /edge/commands/:id/result` e arquivos em `PUT /edge/commands/:id/files/:name` (R2 `diag/<device>/<cmd>/`, 7 dias). Pendente > 24 h expira.
-- **Tipos:** `diag`, `snapshot`, `update_agent`, `restart_agent`, `reboot`, `net_reset_eth`, `net_restart`, `get_cameras`, `set_cameras` (senha `***` é recuperada da config atual). Tipo novo = CHECK da migration + `COMMAND_TYPES` (`src/remote.ts`) + `runCommand` no agent + `ACTIONS`/`LABEL` em `web/src/admin/remote.tsx`.
+- **Tipos:** `diag`, `snapshot`, `update_agent`, `update_tools`, `restart_agent`, `reboot`, `net_reset_eth`, `net_restart`, `get_cameras`, `set_cameras` (senha `***` é recuperada da config atual), `wifi_save` (senha apagada do D1 na entrega). Migrations 0012/0013. Tipo novo = CHECK da migration + `COMMAND_TYPES` (`src/remote.ts`) + `runCommand` no agent + `ACTIONS`/`LABEL` em `web/src/admin/remote.tsx`.
 - **Root:** o agent (usuário `replay`) só pode `sudo -n /opt/replay/bin/loop-ctl <sub>` (`/etc/sudoers.d/loop-replay`); subcomandos fixos, entradas em `/var/lib/replay/{agent,cameras}.new.*`. Ações que derrubam o agent rodam com atraso (`systemd-run --on-active`) pra o resultado chegar antes.
+- **Update de scripts:** `GET /edge/tools` (`loop-netwatch`, `loop-ctl`, com sha256) → `loop-ctl install-tools` (bash -n + autoteste do loop-ctl novo, anteriores em `/opt/replay/bin/prev`). `loop-guard` fica fora de propósito.
 - **Update do agent:** `GET /edge/agent` devolve o `edge/agent.mjs` embutido no Worker (`scripts/gen-agent-bundle.mjs` → `src/generated/agent-bundle.ts`, gerado em dev/typecheck/deploy) com sha256. Anterior fica em `/opt/replay/agent.prev.mjs`.
 - **Autocura:** `loop-netwatch.timer` (2 min, root) — ver [setup.md](setup.md#pi-em-lugar-sem-acesso-manutenção-remota). Instalado pela fase `remote` do `install.sh` (wizard passo 5).
 

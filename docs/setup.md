@@ -215,15 +215,28 @@ sudo systemctl restart replay-agent
 A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém pra mexer). Três camadas, da mais simples à mais forte:
 
 1. **Painel → Dispositivos → Remoto** (sem rede local, sem SSH). O comando sai na resposta do próximo heartbeat (≤ 1 min):
-   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Ler/Gravar câmeras** (`cameras.json`; senha pode ir como `***`).
+   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Atualizar scripts** (vigia de rede e helper; o `loop-guard` desfaz se a Pi perder a internet) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Ler/Gravar câmeras** (`cameras.json`; senha pode ir como `***`) · **Salvar rede Wi‑Fi** (sem trocar — ex.: a arena vai mudar a senha; a senha some do servidor quando a Pi recebe).
+   O painel mostra **por onde a internet sai** (cabo, Wi‑Fi com sinal em dBm, ou **rede reserva**) e alerta Wi‑Fi fraco (≤ −80 dBm).
    Pi offline? O comando espera até 24 h.
-2. **Autocura** (`loop-netwatch`, a cada 2 min): sem internet 10 min → reinicia a rede; 30 min → reinicia a Pi (no máx. 1×/6 h); cabo na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`; agent novo que não sobe em 5 min → volta o anterior. Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
+2. **Autocura** (`loop-netwatch`, a cada 2 min):
+   - duas saídas (cabo + Wi‑Fi): a principal sem internet e a outra com → troca (failover) e volta quando a principal se recupera;
+   - sem internet 5 min e o **hotspot de reserva visível** → entra nele; na reserva há 1 h → testa a rede da arena (1×/h) e volta se lá ainda não tiver internet. Na reserva só sobem replays dos últimos 30 min (poupa o 4G); o resto da fila espera;
+   - sem internet 10 min → reinicia a rede; 30 min → reinicia a Pi (no máx. 1×/6 h);
+   - cabo das câmeras na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`;
+   - agent novo que não sobe em 5 min → volta o anterior.
+   Fila offline: **1000 MB** (~200 replays). Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
+   O `loop-guard` (5 min) só existe pra desfazer **atualização remota de scripts** que deixe a Pi sem internet por 20 min; ele mesmo nunca é atualizado pela nuvem.
 3. **Tailscale**: a Pi tem um IP `100.x` que funciona de qualquer rede. Com o Tailscale no notebook (mesma conta), o wizard e o SSH alcançam a Pi de casa; o **Procurar Pi** já tenta esse IP (aprendido no passo 3).
+
+**Internet por cabo (recomendado em local sem acesso):** adaptador **USB‑Ethernet** (RTL8153/AX88179) da Pi até o roteador da arena = internet principal; a porta da própria Pi (eth0) continua nas câmeras; o Wi‑Fi fica de reserva (failover automático). O wizard (passo 7) mostra "Internet por cabo (eth1)".
+
+**Reserva permanente (locais críticos):** um roteador 4G pequeno no local com a rede salva como **reserva** (passo 4 ou Remoto → Salvar rede Wi‑Fi → "Reserva") vira failover sem ninguém presente.
 
 **Antes de deixar a Pi no local:**
 - [ ] Passo 5 sem pendência (agent em dia **e** “manutenção remota” instalada)
 - [ ] Painel → Remoto → **Diagnóstico** e **Foto das câmeras** funcionando
-- [ ] Wi‑Fi do local **e** hotspot reserva salvos (passo 4); se a arena trocar a senha do Wi‑Fi, só o hotspot salva — combine com o responsável
+- [ ] Wi‑Fi do local **e** hotspot reserva salvos (passo 4). Senha do Wi‑Fi vai mudar? Painel → Remoto → **Salvar rede Wi‑Fi** antes
+- [ ] Painel mostra a saída esperada (cabo ou Wi‑Fi) e sinal ≥ −70 dBm se for Wi‑Fi
 - [ ] Tailscale da Pi logado (`tailscale` aparece no Diagnóstico com IP 100.x)
 - [ ] Fonte oficial da Pi (sem “throttled”) e cabo/switch firmes
 

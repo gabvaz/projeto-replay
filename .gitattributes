@@ -7,3 +7,4 @@ edge/pi/loop-ctl text eol=lf
 edge/pi/loop-netwatch text eol=lf
 edge/pi/*.timer text eol=lf
 edge/pi/sudoers-* text eol=lf
+edge/pi/loop-guard text eol=lf

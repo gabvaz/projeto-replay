@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Link } from "react-router";
 import { adminFetch, ago, errorText, type DeviceEvents, type DeviceEventType, type DeviceRow } from "./api";
 import { Badge, Button, Empty, ErrorNote, Field, inputCls, Modal, StatusDot, Table } from "../shared/ui";
-import { RemoteModal } from "./remote";
+import { RemoteModal, uplinkText } from "./remote";
 
 /** Parado há mais que isso e não revogado = candidato a limpeza (Pi trocada, duplicada…). */
 const STALE_DAYS = 7;
@@ -217,6 +217,7 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                 <td>
                   <p className="font-semibold">{d.name}</p>
                   <p className="font-mono text-[11px] text-zinc-600">{d.id.slice(0, 8)}</p>
+                  {uplinkText(p) && <p className="text-[11px] text-zinc-400">internet: {uplinkText(p)}</p>}
                   {p?.net && (
                     <p className="font-mono text-[11px] text-zinc-500">
                       {Object.entries(p.net)

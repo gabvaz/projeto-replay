@@ -6,7 +6,7 @@
  * e devolve saída/arquivos. Tipos fechados — nada de shell livre.
  */
 import { Hono, type Context } from "hono";
-import { AGENT_BUNDLE } from "./generated/agent-bundle";
+import { AGENT_BUNDLE, TOOLS_BUNDLE } from "./generated/agent-bundle";
 import { audit, readBody, type Row } from "./queries";
 import { randomHex, type Env } from "./lib";
 
@@ -20,6 +20,8 @@ export const COMMAND_TYPES = [
   "net_restart",
   "get_cameras",
   "set_cameras",
+  "wifi_save",
+  "update_tools",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -54,8 +56,14 @@ function parseJson<T>(raw: string | null, fallback: T): T {
   }
 }
 
+/** Senha de Wi‑Fi nunca volta pro painel. */
+function maskArgs(type: string, args: Row | null): Row | null {
+  if (type === "wifi_save" && args) return { ...args, password: args.password ? "***" : "" };
+  return args;
+}
+
 function present(r: CommandRow) {
-  return { ...r, args: parseJson<Row | null>(r.args, null), files: parseJson<Row[]>(r.files, []) };
+  return { ...r, args: maskArgs(r.type, parseJson<Row | null>(r.args, null)), files: parseJson<Row[]>(r.files, []) };
 }
 
 /**
@@ -78,9 +86,14 @@ export async function takePendingCommands(db: D1Database, deviceId: string) {
     .bind(deviceId)
     .all<{ id: string; type: CommandType; args: string | null }>();
   if (!results.length) return [];
+  // Entregue = sai da fila; a senha de Wi‑Fi é apagada do banco nesse momento (só a Pi precisava dela).
   await db.batch(
     results.map((r) =>
-      db.prepare("UPDATE device_commands SET status = 'sent', sent_at = datetime('now') WHERE id = ?").bind(r.id),
+      r.type === "wifi_save"
+        ? db
+            .prepare("UPDATE device_commands SET status = 'sent', sent_at = datetime('now'), args = ? WHERE id = ?")
+            .bind(JSON.stringify(maskArgs(r.type, parseJson<Row>(r.args, {}))), r.id)
+        : db.prepare("UPDATE device_commands SET status = 'sent', sent_at = datetime('now') WHERE id = ?").bind(r.id),
     ),
   );
   return results.map((r) => ({ id: r.id, type: r.type, args: parseJson<Row>(r.args, {}) }));
@@ -94,6 +107,9 @@ export const edgeRemote = new Hono<Env>();
 edgeRemote.get("/agent", (c) =>
   c.json({ version: AGENT_BUNDLE.version, sha256: AGENT_BUNDLE.sha256, source: AGENT_BUNDLE.source }),
 );
+
+/** Scripts de sistema (loop-netwatch, loop-ctl) — comando update_tools. */
+edgeRemote.get("/tools", (c) => c.json({ version: TOOLS_BUNDLE.version, files: TOOLS_BUNDLE.files }));
 
 async function ownCommand(c: Context<Env>): Promise<CommandRow | null> {
   return c.env.DB.prepare("SELECT * FROM device_commands WHERE id = ? AND device_id = ?")
@@ -150,6 +166,13 @@ adminRemote.post("/devices/:id/commands", async (c) => {
   if (device.revoked_at) return c.json({ error: "device_revoked" }, 409);
 
   let args: Row | null = null;
+  if (type === "wifi_save") {
+    const ssid = typeof body.args?.ssid === "string" ? body.args.ssid : "";
+    const password = typeof body.args?.password === "string" ? body.args.password : "";
+    if (!ssid.trim() || new TextEncoder().encode(ssid).length > 32) return c.json({ error: "invalid_ssid" }, 400);
+    if (password && (password.length < 8 || password.length > 63)) return c.json({ error: "invalid_password" }, 400);
+    args = { ssid, password, role: body.args?.role === "reserva" ? "reserva" : "arena" };
+  }
   if (type === "set_cameras") {
     const cfg = body.args?.config as Row | undefined;
     if (!cfg || !Array.isArray(cfg.cameras)) return c.json({ error: "config_required" }, 400);
@@ -175,7 +198,7 @@ adminRemote.get("/devices/:id/commands", async (c) => {
   )
     .bind(c.req.param("id"))
     .all<CommandRow>();
-  return c.json({ commands: results.map(present), agent_latest: AGENT_LATEST });
+  return c.json({ commands: results.map(present), agent_latest: AGENT_LATEST, tools_version: TOOLS_BUNDLE.version });
 });
 
 adminRemote.post("/devices/:id/commands/:cid/cancel", async (c) => {

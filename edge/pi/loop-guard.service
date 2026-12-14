@@ -1,0 +1,6 @@
+[Unit]
+Description=Loop: trava das atualizações remotas de scripts
+
+[Service]
+Type=oneshot
+ExecStart=/opt/replay/bin/loop-guard

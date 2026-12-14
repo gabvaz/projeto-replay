@@ -102,9 +102,10 @@ Config:
 Multi-cam: cada entrada tem `court_key` + `rtsp` (+ `mac` opcional); `buttons[]` mapeia código RF → `court_key`.  
 Sem RTSP → `testsrc`. Transport padrão: **tcp**.
 
-Agent atual: **0.7.0** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
+Agent atual: **0.8.0** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
 
 - 0.5.1: eventos `serial_*` / `rf_*` no heartbeat → painel.
+- 0.8.0: rede no painel (saída de internet, Wi‑Fi/sinal, reserva), failover cabo↔Wi‑Fi e hotspot de reserva, fila offline 1000 MB, `wifi_save` e `update_tools`.
 - 0.7.0: **manutenção remota** — executa comandos do painel (diagnóstico, foto, atualizar, reiniciar, rede, câmeras) via `loop-ctl`.
 - 0.6.1: heartbeat e `/health` com `net` (IPs por interface) e `net_clash` (cabo na mesma faixa do Wi‑Fi — ver [incidente 14/12](docs/setup.md#incidente-1412-ssh-sumindo-em-casa)).
 - 0.6.0: **reencontra a câmera pelo MAC** quando o IP muda (DHCP da arena): após 3 falhas rápidas do RTSP varre a(s) faixa(s) da Pi, acha o MAC e troca o host na URL. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando. Estado em `/var/lib/replay/cam-state.json` (só vale enquanto o `rtsp` do `cameras.json` for o mesmo). `/health` mostra `ip`, `mac`, `relocations` por câmera.

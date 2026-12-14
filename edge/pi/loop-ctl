@@ -3,7 +3,8 @@
 # Liberado só este arquivo via /etc/sudoers.d/loop-replay. Sem shell livre: subcomandos fixos,
 # entradas vêm de arquivos em /var/lib/replay com nome fixo e são validadas aqui.
 #
-#   sudo /opt/replay/bin/loop-ctl <restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|diag>
+#   sudo /opt/replay/bin/loop-ctl <restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|
+#                                  wifi-save|install-tools|diag|selftest>
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -17,8 +18,12 @@ later() {
   systemd-run --quiet --collect --on-active="$delay" "$@" >/dev/null 2>&1 || (sleep "${delay%s}" && "$@") &
 }
 
+# Porta das câmeras = a porta de rede DA PI (eth0/end0). Adaptador USB (eth1/enx…) é internet por cabo.
 eth_name() {
-  ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1; exit}'
+  local all
+  all=$(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1}')
+  for n in eth0 end0; do grep -qx "$n" <<< "$all" && { echo "$n"; return; }; done
+  head -n1 <<< "$all"
 }
 
 case "${1:-}" in
@@ -86,12 +91,97 @@ PY
     echo "rede reinicia em 2 s (volta em ~20 s)"
     ;;
 
+  wifi-save)
+    # Salva uma rede Wi‑Fi SEM trocar (a Pi entra sozinha quando a rede atual sumir/mudar a senha).
+    NEW=/var/lib/replay/wifi.new.json
+    [[ -f "$NEW" ]] || { echo "sem $NEW" >&2; exit 2; }
+    rc=0
+    python3 - "$NEW" <<'PY' || rc=$?
+import json, re, subprocess, sys
+d = json.load(open(sys.argv[1]))
+ssid, pw, role = d.get("ssid", ""), d.get("password", ""), d.get("role", "arena")
+if not ssid or len(ssid.encode()) > 32:
+    sys.exit("nome da rede inválido")
+if pw and not 8 <= len(pw) <= 63:
+    sys.exit("senha WPA tem de 8 a 63 caracteres")
+# mesmo nome que o wizard (setup/pi-tools/loop_wifi.py → slug) dá: o perfil é o mesmo
+name = "loop-reserva" if role == "reserva" else "loop-" + (re.sub(r"[^a-z0-9]+", "-", ssid.lower()).strip("-")[:24] or "rede")
+prio = "0" if role == "reserva" else "10"
+active = subprocess.run(["nmcli", "-t", "-f", "NAME", "con", "show", "--active"], capture_output=True, text=True).stdout.splitlines()
+if name in active:
+    # é a rede em uso: só atualiza a senha (vale na próxima conexão), sem derrubar
+    args = ["nmcli", "con", "modify", name] + (["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", pw] if pw else [])
+else:
+    subprocess.run(["nmcli", "con", "delete", "id", name], capture_output=True)
+    args = ["nmcli", "con", "add", "type", "wifi", "ifname", "wlan0", "con-name", name, "ssid", ssid,
+            "connection.autoconnect", "yes", "connection.autoconnect-priority", prio,
+            "ipv4.method", "auto", "ipv6.method", "auto"]
+    if pw:
+        args += ["wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", pw]
+r = subprocess.run(args, capture_output=True, text=True)
+if r.returncode != 0:
+    sys.exit((r.stderr or r.stdout).strip()[:300])
+print(f"rede “{ssid}” salva como {name} (prioridade {prio}); a Pi NÃO trocou de rede agora")
+PY
+    rm -f "$NEW"
+    log "wifi-save rc=$rc"
+    exit $rc
+    ;;
+
+  install-tools)
+    # Scripts de sistema vindos da nuvem. O loop-guard (instalado só pelo install.sh, nunca por aqui)
+    # desfaz a troca se a Pi ficar sem internet depois dela.
+    SRC=/var/lib/replay/tools.new
+    [[ -d "$SRC" ]] || { echo "sem $SRC" >&2; exit 2; }
+    PREV=/opt/replay/bin/prev
+    install -d -m 755 "$PREV"
+    changed=()
+    for f in "$SRC"/*; do
+      name=$(basename "$f")
+      case "$name" in
+        loop-netwatch|loop-ctl) ;;
+        *) echo "ignorado: $name" ; continue ;;
+      esac
+      bash -n "$f" || { echo "sintaxe inválida em $name — nada instalado" >&2; exit 3; }
+      if [[ "$name" == loop-ctl ]]; then
+        out=$(bash "$f" selftest 2>&1) || true
+        [[ "$out" == *"loop-ctl ok"* ]] || { echo "loop-ctl novo falhou no autoteste — nada instalado" >&2; exit 3; }
+      fi
+      if cmp -s "$f" "/opt/replay/bin/$name"; then continue; fi
+      [[ -f "/opt/replay/bin/$name" ]] && cp -f "/opt/replay/bin/$name" "$PREV/$name"
+      changed+=("$name")
+    done
+    for name in "${changed[@]}"; do
+      install -o root -g root -m 755 "$SRC/$name" "/opt/replay/bin/$name"
+    done
+    rm -rf "$SRC"
+    if ((${#changed[@]})); then
+      date +%s > "$STATE/tools-updated-at"
+      log "install-tools ${changed[*]}"
+      echo "atualizado: ${changed[*]} (anteriores em $PREV; o loop-guard volta sozinho se a Pi perder a internet)"
+    else
+      echo "scripts já estavam em dia"
+    fi
+    ;;
+
+  selftest)
+    echo "loop-ctl ok"
+    ;;
+
+  eth-name)
+    eth_name
+    ;;
+
   diag)
     set +e  # diagnóstico mostra tudo que der, mesmo com um comando faltando
     sec() { echo; echo "===== $* ====="; }
     sec "hora / uptime"; date -u; uptime
     sec "ip"; ip -br a; ip route
     sec "nmcli conexões"; nmcli -f NAME,TYPE,DEVICE,AUTOCONNECT,AUTOCONNECT-PRIORITY con show 2>&1 || true
+    sec "saída de internet"; ip -4 route show default 2>&1
+    for d in $(ip -4 route show default | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}'); do
+      printf '%s: ' "$d"; curl -sS -o /dev/null -w '%{http_code}\n' --max-time 6 --interface "$d" https://loopreplay.com.br/api/health 2>&1 | tail -1
+    done
     sec "nmcli dispositivos"; nmcli dev status 2>&1 || true
     sec "wifi atual"; nmcli -f IN-USE,SSID,SIGNAL,FREQ dev wifi list --rescan no 2>/dev/null | head -12 || true
     sec "cams (perfil do cabo)"; nmcli -g ipv4.method,ipv4.addresses con show cams 2>/dev/null || echo "(sem perfil cams)"
@@ -103,12 +193,13 @@ PY
     sec "disco / memória"; df -h / /dev/shm 2>/dev/null; free -m
     sec "usb (botão)"; ls -l /dev/replay-button 2>&1 || true
     sec "netwatch (últimas)"; tail -n 20 /var/lib/loop-netwatch/netwatch.log 2>/dev/null || echo "(vazio)"
+    sec "loop-guard"; tail -n 5 /var/lib/loop-netwatch/guard.log 2>/dev/null || echo "(vazio)"
     sec "loop-ctl (últimas)"; tail -n 10 "$STATE/loop-ctl.log" 2>/dev/null || true
     sec "agent (journal)"; journalctl -u replay-agent -n 60 --no-pager 2>&1 | sed -E 's#(rtsps?://[^:/@ ]+):[^@ ]+@#\1:***@#g'
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|diag" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|wifi-save|install-tools|diag|selftest" >&2
     exit 64
     ;;
 esac
