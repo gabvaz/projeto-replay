@@ -43,6 +43,8 @@ if (( now - since >= 1200 )); then
   done
   rm -f "$MARK" "$DIR/guard_offline_since"
   log "sem internet há $(( (now - since) / 60 )) min após atualização de scripts → voltou: ${restored[*]:-nada}"
-  nmcli networking off; sleep 5; nmcli networking on
+  # reconecta só o Wi‑Fi (o cabo das câmeras não é tocado)
+  WL=$(ip -br link | awk '$1 ~ /^wl/ {print $1; exit}')
+  [[ -n "$WL" ]] && { nmcli dev disconnect "$WL" >/dev/null 2>&1; sleep 3; nmcli dev connect "$WL" >/dev/null 2>&1; }
 fi
 exit 0

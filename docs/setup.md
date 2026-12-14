@@ -221,7 +221,8 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
 2. **Autocura** (`loop-netwatch`, a cada 2 min):
    - duas saídas (cabo + Wi‑Fi): a principal sem internet e a outra com → troca (failover) e volta quando a principal se recupera;
    - sem internet 5 min e o **hotspot de reserva visível** → entra nele; na reserva há 1 h → testa a rede da arena (1×/h) e volta se lá ainda não tiver internet. Na reserva só sobem replays dos últimos 30 min (poupa o 4G); o resto da fila espera;
-   - sem internet 10 min → reinicia a rede; 30 min → reinicia a Pi (no máx. 1×/6 h);
+   - sem internet 10 min → reconecta o Wi‑Fi/saídas de internet (o cabo das câmeras nunca é tocado); 30 min → reinicia a Pi (no máx. 1×/6 h);
+   - porta das câmeras num perfil que não é o `cams` → volta pro `cams` na hora;
    - cabo das câmeras na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`;
    - agent novo que não sobe em 5 min → volta o anterior.
    Fila offline: **1000 MB** (~200 replays). Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
@@ -245,6 +246,8 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
 **Sintoma:** roteador desligado 13 min e religado; a Pi voltou pro Wi‑Fi, tinha internet por IP (ping 1.1.1.1 ok), mas não resolvia nomes → offline na nuvem.
 **Causa:** o Tailscale (MagicDNS) era dono do `/etc/resolv.conf` (`nameserver 100.100.100.100`); com o Tailscale desconectado, nenhum DNS funcionava.
 **Correção:** Tailscale sempre com `--accept-dns=false` (install, wizard e o vigia de rede corrige sozinho); o vigia também detecta "internet por IP sem DNS" e refaz o DNS na hora. Lição: em local sem acesso, nada além do roteador pode ser dono do DNS.
+
+**Mesmo ensaio, 2º achado:** aos 10 min sem internet a autocura fazia `nmcli networking off/on` — desligava **também o cabo das câmeras**, e ao religar o NetworkManager escolheu o perfil antigo `netplan-eth0` (DHCP) em vez do `cams` → câmera fora por 20 min. **Correção:** reconectar só Wi‑Fi/saídas de internet (nunca a porta das câmeras), `cams` com prioridade 100, perfis concorrentes da eth0 sem autoconnect, e o vigia devolve a eth0 pro `cams` na hora se outro perfil pegar o cabo.
 
 ## Incidente 14/12: SSH sumindo em casa
 

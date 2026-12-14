@@ -79,16 +79,33 @@ PY
     nmcli con delete cams >/dev/null 2>&1 || true
     nmcli con delete loop-eth >/dev/null 2>&1 || true
     nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual \
-      ipv4.addresses 192.168.10.1/24 ipv4.never-default yes connection.autoconnect yes >/dev/null
+      ipv4.addresses 192.168.10.1/24 ipv4.never-default yes connection.autoconnect yes \
+      connection.autoconnect-priority 100 >/dev/null
+    # perfis antigos na mesma porta (ex.: netplan-eth0 com DHCP) não podem pegar o cabo das câmeras
+    nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-3-ethernet" && $1!="cams" {print $1}' | while read -r other; do
+      ifn=$(nmcli -g connection.interface-name con show "$other" 2>/dev/null)
+      [[ -z "$ifn" || "$ifn" == "$IF" ]] && nmcli con modify "$other" connection.autoconnect no >/dev/null 2>&1
+    done
     nmcli con up cams >/dev/null 2>&1 || echo "aviso: cabo sem sinal — perfil salvo, sobe quando houver sinal"
     log "eth-cams $IF"
     ip -br a
     ;;
 
-  net-restart)
-    log net-restart
-    later 2s bash -c 'nmcli networking off; sleep 5; nmcli networking on'
-    echo "rede reinicia em 2 s (volta em ~20 s)"
+  net-restart|reconnect-uplinks)
+    # Reconecta só o que leva à internet (Wi‑Fi e cabos com rota padrão). A porta das câmeras fica intacta.
+    CAMS=$(eth_name)
+    devs="$(ip -br link | awk '$1 ~ /^wl/ {print $1}') $(ip -4 route show default | awk '{for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')"
+    todo=$(printf '%s\n' $devs | sort -u | grep -vx "$CAMS" | grep -v '^tailscale' | grep -v '^$' | tr '\n' ' ')
+    log "$1 ($todo; câmeras $CAMS intactas)"
+    if [[ "$1" == net-restart ]]; then
+      later 2s bash -c "for d in $todo; do nmcli dev disconnect \$d; done; sleep 3; for d in $todo; do nmcli dev connect \$d; done"
+      echo "reconectando $todo em 2 s (volta em ~15 s); câmeras ($CAMS) não são tocadas"
+    else
+      for d in $todo; do nmcli dev disconnect "$d" >/dev/null 2>&1; done
+      sleep 3
+      for d in $todo; do nmcli dev connect "$d" >/dev/null 2>&1; done
+      echo "reconectado: $todo"
+    fi
     ;;
 
   wifi-save)
@@ -199,7 +216,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|wifi-save|install-tools|diag|selftest" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|wifi-save|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

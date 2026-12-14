@@ -49,8 +49,8 @@ const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: strin
   {
     type: "net_restart",
     label: "Reiniciar rede",
-    hint: "Desliga e liga Wi‑Fi e cabo (~20 s sem conexão)",
-    confirm: "Reiniciar a rede da Pi? Ela fica ~20 s sem conexão.",
+    hint: "Reconecta Wi‑Fi/internet (~15 s); câmeras não são afetadas",
+    confirm: "Reconectar o Wi‑Fi e a internet da Pi? Ela fica ~15 s sem conexão (as câmeras continuam gravando).",
   },
   {
     type: "reboot",
