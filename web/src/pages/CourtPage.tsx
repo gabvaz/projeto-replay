@@ -10,7 +10,7 @@ import { EmptyState } from "../components/EmptyState";
 import { HourGroup } from "../components/HourGroup";
 import { LatestClip } from "../components/LatestClip";
 import { RecDot } from "../components/Logo";
-import { GallerySkeleton } from "../components/Skeletons";
+import { GallerySkeleton, LatestSkeleton } from "../components/Skeletons";
 import { TimeBar } from "../components/TimeBar";
 import { Toast } from "../components/Toast";
 import { paths } from "../routes";
@@ -129,6 +129,7 @@ export function CourtPage() {
         />
 
         {featured && <LatestClip key={featured.id} clip={featured} title={`loop · ${c?.venue_name ?? ""} · ${c?.name ?? ""}`} />}
+        {!params.get("d") && (clips.isPending || !date) && <LatestSkeleton />}
 
         <SponsorStrip sponsors={c?.sponsors} variant="inline" />
 
@@ -145,7 +146,7 @@ export function CourtPage() {
           />
         )}
 
-        {clips.isPending && <GallerySkeleton />}
+        {clips.isPending && <GallerySkeleton featured={false} aspect="aspect-[3/4]" />}
 
         {clips.data && list.length === 0 && <EmptyState isToday={isToday} />}
 
