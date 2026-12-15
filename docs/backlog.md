@@ -18,13 +18,19 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 
 ## Melhorias combinadas / próximas
 
-- [ ] **Painel novo** (`/painel-novo`, ver [painel-novo.md](painel-novo.md)): comparar com o `/painel` e decidir se substitui (aí apagar `web/src/admin/pages` e o que só o atual usa).
+- [ ] **Painel novo vira o `/painel`** (`/painel-novo`, ver [painel-novo.md](painel-novo.md)); o atual fica em `/painel-antigo` por um tempo e depois sai (apagar `web/src/admin/pages` e o que só ele usa). Recorte, formato, Tailscale, redes Wi‑Fi e Minha conta só existem no novo.
 
-- [ ] Fila de replays sobreviver a reinício do agent (hoje `_fila/` em RAM é limpa no boot; replays na fila se perdem).
-- [ ] Atualizar o firmware do ESP pela Pi (sem levar o notebook).
+- [ ] **Fila de replays no disco**: sobreviver a reinício do agent (hoje `_fila/` em RAM é limpa no boot; replays na fila se perdem — aconteceu em 15/12).
+- [ ] **Gravar câmeras sem reiniciar o agent**: reler o `cameras.json` a quente e reiniciar só o ffmpeg da câmera que mudou. Hoje todo “Gravar na Pi” (recorte, formato, som) deixa ~30 s sem replay e reseta o ESP. Fazer junto com a fila no disco.
+- [ ] Atualizar o firmware do ESP pela Pi (sem levar o notebook): precisa da ferramenta de gravação na Pi.
+- [ ] **ESP informar versão, tempo ligado e motivo do último reset** no HB (mostrar no painel; diz se travou ou reiniciou). Exige regravar o firmware uma vez pelo notebook.
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
-- [ ] Nome por botão e "testar botão" no painel.
-- [ ] Alerta de buffer **por câmera** (hoje `buffer_alive` é verdadeiro se qualquer câmera grava).
+- [ ] Nome por botão, "testar botão" e **último aperto por botão** no painel (“Quadra 2: último aperto há 4 dias” denuncia pilha fraca ou controle perdido).
+- [ ] **Status e alerta de buffer por câmera** (hoje `buffer_alive` é verdadeiro se qualquer câmera grava; o “câmera ligada” do site usa esse sinal global e pode acender na quadra cuja câmera parou).
+- [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
+- [ ] **Testes automáticos**: funções puras do agent (`storyFilter`/`normCrop`/escala dos patrocinadores) e rotas principais do Worker, rodando junto do typecheck.
+- [ ] **“Sem som”** na câmera `arcoplay2567` (som ligado, replay sem áudio): “Ler da Pi” e ver `streams[*].audio`; se a câmera não manda áudio, ligar o áudio nela.
+- [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, segurar pra prévia, Enviar/Salvar de um e de vários, autoplay no iPhone.
 - [ ] `SuccessExitStatus=SIGKILL` no `replay-agent.service` (desde a 0.11.3 o agent sai com SIGKILL de propósito; o systemd registra "failed" no stop — só cosmético). Precisa de reinstalação/atualização do serviço.
 
 ## Ideias (não combinadas)
