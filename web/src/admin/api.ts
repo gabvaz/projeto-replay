@@ -149,7 +149,9 @@ export type CommandType =
   | "rf_learn"
   | "trigger_clip"
   | "camera_config"
-  | "bench_clip";
+  | "bench_clip"
+  | "wifi_list"
+  | "wifi_edit";
 
 export type DeviceCommand = {
   id: string;
@@ -360,6 +362,9 @@ export const ERROR_LABEL: Record<string, string> = {
   invalid_path: "Caminho RTSP inválido (começa com /)",
   invalid_port: "Porta inválida",
   invalid_court: "Quadra inválida",
+  invalid_password: "Senha WPA tem de 8 a 63 caracteres",
+  invalid_args: "Pedido inválido",
+  court_in_use: "Uma Pi ainda tem câmera nesta quadra",
   unsupported_brand: "Marca não suportada pra configurar pelo painel (só Hikvision/HiLook e Intelbras/Dahua)",
 };
 

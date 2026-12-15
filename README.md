@@ -9,6 +9,7 @@ Sistema de replay instantâneo para arenas: câmera RTSP → buffer na Raspberry
 | [docs/sistema.md](docs/sistema.md) | **Referência técnica** do que está implementado (rede, firmware, agent, APIs, dados, rotas) |
 | [docs/setup.md](docs/setup.md) | Instalação de arena com o wizard + diagnóstico em campo |
 | [docs/backlog.md](docs/backlog.md) | Pendências e melhorias combinadas |
+| [docs/painel-novo.md](docs/painel-novo.md) | Painel novo em `/painel-novo` (prévia de UX/UI ao lado do atual): diagnóstico e o que mudou |
 | [CLAUDE.md](CLAUDE.md) | Regras e armadilhas para agentes de IA trabalhando no repo |
 | [promptinicial.md](promptinicial.md) | Prompt para abrir um chat/agente novo já com contexto |
 | `docs/guia-replay.html` / `Replay-guia-sistema.pdf` | **Histórico** (out/2026, agent 0.4.5) — não usar como referência |
@@ -107,8 +108,9 @@ Config:
 Multi-cam: cada entrada tem `court_key` + `rtsp` (+ `mac` opcional); `buttons[]` mapeia código RF → `court_key`.  
 Sem RTSP → `testsrc`. Transport padrão: **tcp**.
 
-Agent atual: **0.11.3** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
+Agent atual: **0.11.4** (na branch do painel novo; produção roda 0.11.3) · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
 
+- 0.11.4: comandos `wifi_list` (redes Wi‑Fi salvas na Pi) e `wifi_edit` (trocar senha / esquecer, via `loop-ctl wifi-edit` — precisa de “Atualizar scripts”). Migration 0018.
 - 0.11.3: **RAM no painel** (livre agora/mínimo 1 h, durante replay, buffer, swap; aviso < 100 MB) e o agent sai na hora (antes travava 10 s na porta do botão até o SIGKILL).
 - 0.11.2: autoteste do codificador com **vídeo real** da câmera → na Pi 3 escolhe o **chip de vídeo** (replay ~30% mais rápido: geração 10,4 → 6,8–7,8 s, total 14,7 → 10,6–11,6 s). **Testar desempenho** no painel (`bench_clip`).
 - 0.11.0: sinal de vida com relógio próprio (não atrasa durante replay), tempos de replay no painel (`clips_slow` > 45 s vira aviso), geração com `nice 10`.

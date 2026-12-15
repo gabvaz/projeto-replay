@@ -301,7 +301,7 @@ const EVENT_LABEL: Record<EquipmentEvent["type"], string> = {
   note: "Nota",
 };
 
-function HistoryModal({ item, onClose }: { item: EquipmentRow; onClose: () => void }) {
+export function HistoryModal({ item, onClose }: { item: EquipmentRow; onClose: () => void }) {
   const q = useQuery({
     queryKey: ["equipment-events", item.id],
     queryFn: () => get<{ events: EquipmentEvent[] }>(`/equipment/${item.id}/events`),

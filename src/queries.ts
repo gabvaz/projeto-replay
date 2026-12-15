@@ -351,11 +351,94 @@ export async function deleteVenue(
   stmts.push(env.DB.prepare("DELETE FROM venue_access_links WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM devices WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM courts WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM venue_key_history WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM audit_log WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM venues WHERE id = ?").bind(venueId));
 
   await env.DB.batch(stmts);
   return { ok: true, clips_deleted: clips.length };
+}
+
+export type VenueCamera = {
+  court_key: string;
+  device_id: string;
+  device_name: string;
+  /** IP/host da câmera (só o host: usuário e senha do RTSP nunca saem daqui). */
+  host: string | null;
+  rotation: number | null;
+  /** A Pi diz no heartbeat que está gravando esta quadra. */
+  live: boolean;
+  /** Quando o cameras.json foi lido pela última vez (null = só pelo heartbeat). */
+  read_at: string | null;
+};
+
+/**
+ * Câmeras das Pis ativas da arena, por quadra: última leitura do cameras.json ("Ler câmeras")
+ * cruzada com o heartbeat (`courts` = quadras que o agent está gravando agora).
+ */
+export async function venueCameras(db: D1Database, venueId: string): Promise<VenueCamera[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT d.id, d.name, d.last_payload, dc.output AS cameras_output, dc.done_at AS read_at
+       FROM devices d
+       LEFT JOIN device_commands dc ON dc.id = (
+         SELECT x.id FROM device_commands x
+         WHERE x.device_id = d.id AND x.type = 'get_cameras' AND x.status = 'done'
+         ORDER BY x.done_at DESC LIMIT 1)
+       WHERE d.venue_id = ? AND d.revoked_at IS NULL`,
+    )
+    .bind(venueId)
+    .all<{ id: string; name: string; last_payload: string | null; cameras_output: string | null; read_at: string | null }>();
+  const out: VenueCamera[] = [];
+  for (const r of results) {
+    const p = parsePayload(r.last_payload);
+    const live = new Set(Array.isArray(p?.courts) ? (p.courts as unknown[]).filter((k): k is string => typeof k === "string") : []);
+    const seen = new Set<string>();
+    let cams: { court_key?: unknown; rtsp?: unknown; rotation?: unknown }[] = [];
+    try {
+      cams = r.cameras_output ? ((JSON.parse(r.cameras_output) as { cameras?: typeof cams }).cameras ?? []) : [];
+    } catch {
+      /* saída antiga/inválida: fica só o heartbeat */
+    }
+    for (const cam of cams) {
+      if (typeof cam.court_key !== "string" || !cam.court_key) continue;
+      seen.add(cam.court_key);
+      const host = typeof cam.rtsp === "string" ? (cam.rtsp.match(/^rtsps?:\/\/(?:[^@/]*@)?([^:/?#]+)/i)?.[1] ?? null) : null;
+      out.push({
+        court_key: cam.court_key,
+        device_id: r.id,
+        device_name: r.name,
+        host,
+        rotation: typeof cam.rotation === "number" ? cam.rotation : null,
+        live: live.has(cam.court_key),
+        read_at: r.read_at,
+      });
+    }
+    for (const k of live) {
+      if (!seen.has(k)) out.push({ court_key: k, device_id: r.id, device_name: r.name, host: null, rotation: null, live: true, read_at: null });
+    }
+  }
+  return out;
+}
+
+/**
+ * Apaga uma quadra: replays dela (R2 + D1) e a quadra. Equipamentos ligados a ela ficam sem quadra.
+ * Os eventos de uso (clip_events) ficam: guardam venue_id e mantêm os números da arena.
+ */
+export async function deleteCourt(env: Bindings, courtId: string): Promise<number> {
+  const clips = (
+    await env.DB.prepare("SELECT object_key, thumb_key FROM clips WHERE court_id = ?")
+      .bind(courtId)
+      .all<{ object_key: string; thumb_key: string | null }>()
+  ).results;
+  const r2Keys = clips.flatMap((c) => (c.thumb_key ? [c.object_key, c.thumb_key] : [c.object_key]));
+  for (let i = 0; i < r2Keys.length; i += 100) await env.CLIPS.delete(r2Keys.slice(i, i + 100));
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM clips WHERE court_id = ?").bind(courtId),
+    env.DB.prepare("UPDATE equipment SET court_id = NULL WHERE court_id = ?").bind(courtId),
+    env.DB.prepare("DELETE FROM courts WHERE id = ?").bind(courtId),
+  ]);
+  return clips.length;
 }
 
 export function audit(

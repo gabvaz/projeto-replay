@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import {
   endAdminSession,
   findAccountByEmail,
+  findAccountById,
   generatePassword,
   hashPassword,
   isEmail,
@@ -17,6 +18,7 @@ import {
   clipsForDay,
   courtsStmt,
   deleteClip,
+  deleteCourt,
   deleteVenue,
   DEVICE_STATS_SQL,
   devicesStmt,
@@ -32,6 +34,7 @@ import {
   totalsStmt,
   withDeviceStatus,
   withInvoiceStatus,
+  venueCameras,
   type Row,
 } from "./queries";
 import { brtDayStartUtc, randomHex, sha256Hex, todayBrt, type Env } from "./lib";
@@ -76,13 +79,53 @@ admin.post("/session", async (c) => {
   ) {
     return c.json({ error: "invalid_credentials" }, 401);
   }
-  const exp = await startAdminSession(c, account.id);
+  const exp = await startAdminSession(c, account);
   return c.json({ ok: true, exp, email: account.email });
 });
 
 admin.get("/session", (c) =>
   c.json({ ok: true, exp: c.get("sessionExp") ?? null, email: c.get("accountEmail") ?? null }),
 );
+
+/**
+ * Conta do admin logado: trocar e-mail e/ou senha. Sempre pede a senha atual.
+ * Senha nova muda o selo do cookie: as outras sessões abertas caem; esta continua (cookie novo).
+ */
+admin.patch("/session/account", async (c) => {
+  const accountId = c.get("accountId");
+  if (!accountId) return c.json({ error: "no_account" }, 400); // ADMIN_TOKEN (script) não tem conta
+  const body = await readBody<{ current_password?: string; email?: string; new_password?: string }>(c);
+  const account = await findAccountById(c.env.DB, accountId);
+  if (!account || typeof body.current_password !== "string" || !(await verifyPassword(body.current_password, account.password_hash))) {
+    return c.json({ error: "wrong_password" }, 403);
+  }
+  const sets: string[] = [];
+  const values: unknown[] = [];
+  let email = account.email;
+  if (typeof body.email === "string" && normalizeEmail(body.email) !== account.email) {
+    if (!isEmail(body.email)) return c.json({ error: "invalid_email" }, 400);
+    email = normalizeEmail(body.email);
+    const taken = await c.env.DB.prepare("SELECT 1 FROM accounts WHERE email = ? COLLATE NOCASE AND id != ?").bind(email, account.id).first();
+    if (taken) return c.json({ error: "email_taken" }, 409);
+    sets.push("email = ?");
+    values.push(email);
+  }
+  let passwordHash = account.password_hash;
+  if (typeof body.new_password === "string" && body.new_password) {
+    if (body.new_password.length < 8 || body.new_password.length > 128) return c.json({ error: "weak_password" }, 400);
+    if (body.new_password === body.current_password) return c.json({ error: "same_password" }, 400);
+    passwordHash = await hashPassword(body.new_password);
+    sets.push("password_hash = ?");
+    values.push(passwordHash);
+  }
+  if (!sets.length) return c.json({ error: "nothing_to_update" }, 400);
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE accounts SET ${sets.join(", ")} WHERE id = ?`).bind(...values, account.id),
+    audit(c.env.DB, "admin", sets.length === 2 ? "admin.email_password" : sets[0].startsWith("email") ? "admin.email" : "admin.password", account.id, null),
+  ]);
+  const exp = passwordHash !== account.password_hash ? await startAdminSession(c, { id: account.id, password_hash: passwordHash }) : c.get("sessionExp");
+  return c.json({ ok: true, email, exp });
+});
 
 admin.delete("/session", (c) => {
   endAdminSession(c);
@@ -331,6 +374,11 @@ admin.patch("/venues/:id", async (c) => {
     if (hit) return c.json({ error: "public_key_taken" }, 409);
     set("public_key", body.public_key);
   }
+  // endereço antigo continua levando à arena (venue_key_history, migration 0017)
+  const prev =
+    "public_key" in body
+      ? await c.env.DB.prepare("SELECT public_key FROM venues WHERE id = ?").bind(c.req.param("id")).first<{ public_key: string | null }>()
+      : null;
   for (const [col, max] of [["city", 80], ["contact_name", 80], ["contact_phone", 40], ["contact_email", 120], ["notes", 2000]] as const) {
     if (col in body) set(col, text(body[col], max));
   }
@@ -340,6 +388,13 @@ admin.patch("/venues/:id", async (c) => {
     .bind(...values, c.req.param("id"))
     .run();
   if (!result.meta.changes) return c.json({ error: "venue_not_found" }, 404);
+  if (prev?.public_key && prev.public_key !== body.public_key) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("INSERT OR REPLACE INTO venue_key_history (key, venue_id) VALUES (?, ?)").bind(prev.public_key, c.req.param("id")),
+      c.env.DB.prepare("DELETE FROM venue_key_history WHERE key = ?").bind(body.public_key),
+      audit(c.env.DB, "admin", "venue.key", `${prev.public_key} -> ${body.public_key}`, c.req.param("id")),
+    ]);
+  }
   return c.json({ ok: true });
 });
 
@@ -372,6 +427,10 @@ admin.get("/venues/:id", async (c) => {
   const venue = await db.prepare("SELECT * FROM venues WHERE id = ?").bind(id).first();
   if (!venue) return c.json({ error: "venue_not_found" }, 404);
 
+  const [cameras, keyHistory] = await Promise.all([
+    venueCameras(db, id),
+    db.prepare("SELECT key, created_at FROM venue_key_history WHERE venue_id = ? ORDER BY created_at DESC").bind(id).all(),
+  ]);
   const [courts, devices, equipment, contract, invoices, totals, series, accounts] = await db.batch([
     courtsStmt(db, id),
     devicesStmt(db, c.env, id),
@@ -404,6 +463,8 @@ admin.get("/venues/:id", async (c) => {
     totals30: byType(totals.results as Row[]),
     series: series.results,
     accounts: accounts.results,
+    cameras,
+    key_history: keyHistory.results,
   });
 });
 
@@ -561,6 +622,30 @@ admin.patch("/courts/:id", async (c) => {
     .run();
   if (!result.meta.changes) return c.json({ error: "court_not_found" }, 404);
   return c.json({ ok: true });
+});
+
+/**
+ * Apaga quadra + replays dela. Body: { confirm_name } igual ao nome. Recusa enquanto alguma Pi ativa
+ * tiver câmera nela (o agent mandaria clipe pra uma quadra que não existe e o upload seria recusado).
+ */
+admin.delete("/courts/:id", async (c) => {
+  const id = c.req.param("id");
+  const body = await readBody<{ confirm_name?: string }>(c);
+  const court = await c.env.DB.prepare("SELECT id, venue_id, name, public_key FROM courts WHERE id = ?")
+    .bind(id)
+    .first<{ id: string; venue_id: string; name: string; public_key: string }>();
+  if (!court) return c.json({ error: "court_not_found" }, 404);
+  const confirm = typeof body.confirm_name === "string" ? body.confirm_name.trim() : "";
+  if (!confirm || confirm.toLowerCase() !== court.name.trim().toLowerCase()) {
+    return c.json({ error: "confirm_name_mismatch" }, 400);
+  }
+  const using = (await venueCameras(c.env.DB, court.venue_id)).filter((cam) => cam.court_key === court.public_key);
+  if (using.length) {
+    return c.json({ error: "court_in_use", devices: [...new Set(using.map((u) => u.device_name))] }, 409);
+  }
+  const clipsDeleted = await deleteCourt(c.env, id);
+  await audit(c.env.DB, "admin", "court.delete", `${court.name} (${court.public_key}) clips=${clipsDeleted}`, court.venue_id).run();
+  return c.json({ ok: true, clips_deleted: clipsDeleted });
 });
 
 /* ----------------------------------------------------------- dispositivos */

@@ -30,7 +30,7 @@ export function uplinkText(p: DeviceRow["last_payload"]): string | null {
  * Manutenção remota: a Pi recebe o comando na resposta do próximo heartbeat (≤ 1 min),
  * executa e devolve saída/arquivos. Funciona com a Pi atrás de qualquer roteador.
  */
-const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: string; danger?: boolean }[] = [
+export const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: string; danger?: boolean }[] = [
   { type: "diag", label: "Diagnóstico", hint: "Rede, Wi‑Fi, cabo, Tailscale, energia, log do agent" },
   { type: "snapshot", label: "Foto das câmeras", hint: "Um quadro de cada câmera (confere enquadramento)" },
   {
@@ -68,7 +68,7 @@ const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: strin
   },
 ];
 
-const LABEL: Record<CommandType, string> = {
+export const LABEL: Record<CommandType, string> = {
   diag: "Diagnóstico",
   snapshot: "Foto das câmeras",
   restart_agent: "Reiniciar agent",
@@ -86,9 +86,11 @@ const LABEL: Record<CommandType, string> = {
   trigger_clip: "Disparar replay",
   camera_config: "Configurar câmera",
   bench_clip: "Testar desempenho",
+  wifi_list: "Ler redes Wi‑Fi",
+  wifi_edit: "Editar rede Wi‑Fi",
 };
 
-const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
+export const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
   pending: { text: "na fila (≤ 1 min)", tone: "amber" },
   sent: { text: "executando", tone: "blue" },
   done: { text: "ok", tone: "ready" },
@@ -96,7 +98,7 @@ const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "am
   expired: { text: "expirou", tone: "zinc" },
 };
 
-function NetInfo({ device }: { device: DeviceRow }) {
+export function NetInfo({ device }: { device: DeviceRow }) {
   const p = device.last_payload;
   if (!p?.net) {
     return <p className="text-sm text-zinc-500">IPs da Pi aparecem com o agent ≥ 0.6.1 (use “Atualizar agent”).</p>;
@@ -147,7 +149,7 @@ function outputText(cmd: DeviceCommand): string | null {
   }
 }
 
-function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand }) {
+export function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand }) {
   const base = `/admin/devices/${device.id}/commands/${cmd.id}/files`;
   const text = outputText(cmd);
   const videos = cmd.files.filter((f) => f.type.startsWith("video/"));
@@ -197,7 +199,7 @@ function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand 
   );
 }
 
-function CamerasEditor({ device, onSent }: { device: DeviceRow; onSent: () => void }) {
+export function CamerasEditor({ device, onSent }: { device: DeviceRow; onSent: () => void }) {
   const [text, setText] = useState("");
   const [err, setErr] = useState("");
   const send = useMutation({
@@ -246,7 +248,7 @@ function CamerasEditor({ device, onSent }: { device: DeviceRow; onSent: () => vo
   );
 }
 
-function WifiSaveForm({ device, onSent }: { device: DeviceRow; onSent: () => void }) {
+export function WifiSaveForm({ device, onSent, submitLabel = "Salvar na Pi" }: { device: DeviceRow; onSent: () => void; submitLabel?: string }) {
   const [ssid, setSsid] = useState("");
   const [password, setPassword] = useState("");
   const [role, setRole] = useState<"arena" | "reserva">("arena");
@@ -287,7 +289,7 @@ function WifiSaveForm({ device, onSent }: { device: DeviceRow; onSent: () => voi
       {save.error && <ErrorNote>{errorText(save.error)}</ErrorNote>}
       <div>
         <Button size="sm" type="submit" loading={save.isPending} disabled={!ssid.trim()}>
-          Salvar na Pi
+          {submitLabel}
         </Button>
       </div>
     </form>

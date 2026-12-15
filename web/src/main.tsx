@@ -18,6 +18,8 @@ import "./index.css";
 
 const QrPage = lazy(() => import("./pages/QrPage").then((m) => ({ default: m.QrPage })));
 const AdminApp = lazy(() => import("./admin/AdminApp"));
+/** Painel novo (prévia de UX/UI), lado a lado com o atual pra comparar. */
+const AdminApp2 = lazy(() => import("./admin2/App"));
 const ArenaApp = lazy(() => import("./arena/ArenaApp"));
 
 const queryClient = new QueryClient({
@@ -73,6 +75,14 @@ const router = createBrowserRouter([
     element: (
       <Suspense fallback={<div className="min-h-svh bg-ink" />}>
         <AdminApp />
+      </Suspense>
+    ),
+  },
+  {
+    path: "/painel-novo/*",
+    element: (
+      <Suspense fallback={<div className="min-h-svh bg-ink" />}>
+        <AdminApp2 />
       </Suspense>
     ),
   },

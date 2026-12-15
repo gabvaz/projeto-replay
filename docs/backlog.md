@@ -18,6 +18,8 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 
 ## Melhorias combinadas / próximas
 
+- [ ] **Painel novo** (`/painel-novo`, ver [painel-novo.md](painel-novo.md)): comparar com o `/painel` e decidir se substitui (aí apagar `web/src/admin/pages` e o que só o atual usa).
+
 - [ ] Fila de replays sobreviver a reinício do agent (hoje `_fila/` em RAM é limpa no boot; replays na fila se perdem).
 - [ ] Atualizar o firmware do ESP pela Pi (sem levar o notebook).
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).

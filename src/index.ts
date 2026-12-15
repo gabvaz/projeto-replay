@@ -229,13 +229,24 @@ app.get("/api/courts", async (c) => {
   });
 });
 
+/** Endereço atual da arena; um endereço antigo (venue_key_history) leva ao atual. */
+async function currentVenueKey(db: D1Database, key: string): Promise<string> {
+  const direct = await db.prepare("SELECT 1 FROM venues WHERE public_key = ?").bind(key).first();
+  if (direct) return key;
+  const moved = await db
+    .prepare("SELECT v.public_key FROM venue_key_history h JOIN venues v ON v.id = h.venue_id WHERE h.key = ?")
+    .bind(key)
+    .first<{ public_key: string | null }>();
+  return moved?.public_key ?? key;
+}
+
 /** Arena: dados, quadras (com movimento do dia) e últimos replays de todas as quadras. */
 app.get("/api/venues/:key", async (c) => {
   const venue = await c.env.DB.prepare(
     `SELECT id, name, public_key AS key, public_name, brand_color, logo_key
      FROM venues WHERE public_key = ?`,
   )
-    .bind(c.req.param("key"))
+    .bind(await currentVenueKey(c.env.DB, c.req.param("key")))
     .first<{
       id: string;
       name: string;
@@ -291,7 +302,7 @@ app.get("/api/venues/:key/clips", async (c) => {
   const courtFilter = c.req.query("court")?.trim() || null;
 
   const venue = await c.env.DB.prepare("SELECT id FROM venues WHERE public_key = ?")
-    .bind(c.req.param("key"))
+    .bind(await currentVenueKey(c.env.DB, c.req.param("key")))
     .first<{ id: string }>();
   if (!venue) return c.json({ error: "venue_not_found" }, 404);
 

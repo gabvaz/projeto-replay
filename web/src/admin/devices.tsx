@@ -7,22 +7,22 @@ import { Badge, Button, Empty, ErrorNote, Field, inputCls, Modal, StatusDot, Tab
 import { RemoteModal, uplinkText } from "./remote";
 
 /** Parado há mais que isso e não revogado = candidato a limpeza (Pi trocada, duplicada…). */
-const STALE_DAYS = 7;
-function staleDays(d: DeviceRow): number | null {
+export const STALE_DAYS = 7;
+export function staleDays(d: DeviceRow): number | null {
   if (d.revoked_at || d.online || !d.last_seen_at) return null;
   const t = Date.parse(`${d.last_seen_at.replace(" ", "T")}Z`);
   const days = (Date.now() - t) / 86_400_000;
   return days >= STALE_DAYS ? Math.floor(days) : null;
 }
 
-function uptime(s?: number): string {
+export function uptime(s?: number): string {
   if (!s) return "—";
   const h = Math.floor(s / 3600);
   return h >= 24 ? `${Math.floor(h / 24)}d ${h % 24}h` : `${h}h ${Math.floor((s % 3600) / 60)}m`;
 }
 
 /** Apertos que viraram clip enviado; abaixo de 90% no piloto = investigar. */
-function ButtonRate({ d }: { d: DeviceRow }) {
+export function ButtonRate({ d }: { d: DeviceRow }) {
   if (!d.press_7d) return <span className="text-zinc-500">—</span>;
   const rate = Math.round((d.clip_ok_7d / d.press_7d) * 100);
   return (
@@ -35,7 +35,7 @@ function ButtonRate({ d }: { d: DeviceRow }) {
   );
 }
 
-const EVENT_LABEL: Record<DeviceEventType, string> = {
+export const EVENT_LABEL: Record<DeviceEventType, string> = {
   press: "Botão apertado",
   clip_ok: "Clip enviado",
   clip_fail: "Clip falhou",
@@ -50,7 +50,7 @@ const EVENT_LABEL: Record<DeviceEventType, string> = {
   camera_mac_learned: "MAC da câmera aprendido",
 };
 
-const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
+export const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
   clip_ok: "text-ready",
   clip_fail: "text-red-300",
   queue_drop: "text-red-300",
@@ -63,7 +63,7 @@ const EVENT_TONE: Partial<Record<DeviceEventType, string>> = {
   camera_mac_learned: "text-sky-300",
 };
 
-const EVENT_FILTERS: { id: "all" | DeviceEventType; label: string }[] = [
+export const EVENT_FILTERS: { id: "all" | DeviceEventType; label: string }[] = [
   { id: "all", label: "Todos" },
   { id: "press", label: "Apertos" },
   { id: "clip_ok", label: "Clips ok" },
@@ -152,7 +152,7 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
   );
 }
 
-const ENCODER_LABEL: Record<string, string> = { sw: "processador", hw: "chip de vídeo", hw2: "chip de vídeo (dec+enc)" };
+export const ENCODER_LABEL: Record<string, string> = { sw: "processador", hw: "chip de vídeo", hw2: "chip de vídeo (dec+enc)" };
 
 /** RAM (agent ≥ 0.11.3): livre agora/mínimo 1 h, serviço (agent + ffmpegs + buffer) contra o limite do systemd. */
 function MemLine({ p }: { p: DevicePayload | null | undefined }) {
