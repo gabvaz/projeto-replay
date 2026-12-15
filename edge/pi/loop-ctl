@@ -314,6 +314,20 @@ PY
   button-usb-reset)
     # ESP mudo e o agent já tentou o pulso no EN e reabrir a porta: re-enumera a ponte USB→serial (CH9102/CP210x)
     # sem cortar a energia (a Pi 3 B+ só desliga todas as portas juntas — derrubaria o eth0 das câmeras).
+    # A tty some no meio: um SIGHUP aqui deixaria o USB desligado (authorized=0) até alguém mexer.
+    trap '' HUP
+    # Porta sumida: religa toda ponte serial USB que ficou desautorizada (rodada anterior interrompida).
+    if [[ ! -e /dev/replay-button ]]; then
+      n=0
+      for a in /sys/bus/usb/devices/*/authorized; do
+        dev=$(dirname "$a")
+        [[ "$(cat "$a")" == 0 && "$(basename "$dev")" =~ ^[0-9]+-[0-9.]+$ ]] || continue
+        case "$(cat "$dev/idVendor" 2>/dev/null)" in 1a86|10c4|0403|303a) ;; *) continue ;; esac
+        echo 1 > "$a" && n=$((n + 1)) && log "button-usb-reset: religado $(basename "$dev")"
+      done
+      echo "sem /dev/replay-button; religados: $n"
+      exit 0
+    fi
     tty=$(basename "$(readlink -f /dev/replay-button 2>/dev/null)")
     [[ "$tty" =~ ^tty(ACM|USB)[0-9]+$ ]] || { echo "sem /dev/replay-button"; exit 1; }
     d=$(readlink -f "/sys/class/tty/$tty/device")

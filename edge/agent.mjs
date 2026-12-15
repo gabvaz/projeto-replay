@@ -41,6 +41,7 @@ import {
   readdirSync,
   readFileSync,
   statfsSync,
+  constants as fsConstants,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -83,7 +84,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.3";
+const AGENT_VERSION = "0.12.4";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1573,6 +1574,8 @@ function startSerial() {
   let bootText = "";
   let gotHb = false;
   let recover = { step: 0, at: 0, exhausted: false };
+  let missingSince = 0; // /dev/replay-button sumiu (USB caiu ou ficou desautorizado)
+  let lastUsbFixAt = 0;
 
   const send = (msg) => {
     if (portFd < 0) return;
@@ -1656,7 +1659,11 @@ function startSerial() {
   };
 
   const open = () => {
-    if (!existsSync(BUTTON_SERIAL)) return retry(`${BUTTON_SERIAL} não existe`);
+    if (!existsSync(BUTTON_SERIAL)) {
+      if (!missingSince) missingSince = Date.now();
+      return retry(`${BUTTON_SERIAL} não existe`);
+    }
+    missingSince = 0;
     // -hupcl: não derruba DTR ao fechar (evita reset do ESP32 a cada reconexão).
     const stty = spawnSync("stty", ["-F", BUTTON_SERIAL, "115200", "raw", "-echo", "-hupcl"], {
       encoding: "utf8",
@@ -1665,7 +1672,9 @@ function startSerial() {
 
     // Um único open: createReadStream+WriteStream na path erguem DTR duas vezes e o ESP fica em reset.
     try {
-      portFd = openSync(BUTTON_SERIAL, "r+");
+      // O_NOCTTY: sem isso a porta vira o terminal do agent e, se o USB some, o kernel manda SIGHUP
+      // pro agent (e pro sudo/loop-ctl que ele chamar) — derrubava o agent e o button-usb-reset no meio.
+      portFd = openSync(BUTTON_SERIAL, fsConstants.O_RDWR | fsConstants.O_NOCTTY);
     } catch (err) {
       return retry(`open: ${err.message}`);
     }
@@ -1766,8 +1775,16 @@ function startSerial() {
     buttonRecovering = false;
   };
   const watchdog = () => {
-    if (stopping || portFd < 0) return;
+    if (stopping) return;
     const now = Date.now();
+    // A porta sumiu há 60 s (ex.: USB desautorizado e não religado): o loop-ctl religa a ponte do ESP.
+    if (portFd < 0 && missingSince && now - missingSince > 60_000 && now - lastUsbFixAt > LADDER_REPEAT_MS) {
+      lastUsbFixAt = now;
+      log(`botão: ${BUTTON_SERIAL} sumiu há ${Math.round((now - missingSince) / 1000)} s — religando o USB do ESP`);
+      void loopCtl("button-usb-reset", 30_000).then((r) => log(`botão: religar USB → ${r.out.trim() || `exit ${r.code}`}`));
+      return;
+    }
+    if (portFd < 0) return;
     if (now - Math.max(lastButtonHb, openedAt, recover.at) < SILENT_MS) return;
     if (recover.step >= 3) {
       if (!recover.exhausted) {
@@ -1783,7 +1800,7 @@ function startSerial() {
     const silentS = Math.round((now - Math.max(lastButtonHb, openedAt)) / 1000);
     const rx = rxBytes ? `${rxBytes} bytes, último há ${Math.round((now - lastRxAt) / 1000)} s` : "nada recebido";
     log(`botão: ESP mudo há ${silentS} s desde a última ação (${rx}) — tentativa ${step}/3: ${STEP_LABEL[step]}`);
-    if (step === 1 && bootText) log("botão: boot do ESP:", JSON.stringify(bootText.slice(0, 600)));
+    if (step === 1 && bootText && !gotHb) log("botão: boot do ESP:", JSON.stringify(bootText.slice(0, 600)));
     if (!recover.exhausted) pushEvent("serial_down", `ESP sem sinal: tentativa ${step}/3 (${STEP_LABEL[step]})`);
     recover = { step, at: now, exhausted: recover.exhausted };
     if (!recover.exhausted) buttonRecovering = true;
@@ -2918,6 +2935,8 @@ function shutdown() {
 
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);
+// Hangup de tty (porta do ESP some) nunca derruba o agent.
+process.on("SIGHUP", () => log("SIGHUP ignorado"));
 process.on("uncaughtException", (err) => {
   log("erro fatal:", err.stack ?? err);
   stopping = true;
