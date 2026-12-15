@@ -27,6 +27,7 @@ export const COMMAND_TYPES = [
   "rf_learn",
   "trigger_clip",
   "camera_config",
+  "bench_clip",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -228,6 +229,12 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     const key = typeof body.args?.court_key === "string" ? body.args.court_key.trim() : "";
     if (key && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(key)) return c.json({ error: "invalid_court" }, 400);
     args = { court_key: key };
+  }
+  if (type === "bench_clip") {
+    const key = typeof body.args?.court_key === "string" ? body.args.court_key.trim() : "";
+    if (key && !/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(key)) return c.json({ error: "invalid_court" }, 400);
+    const runs = Math.min(Math.max(Number(body.args?.runs) || 2, 1), 4);
+    args = { court_key: key, runs };
   }
   if (type === "set_cameras") {
     const cfg = body.args?.config as Row | undefined;

@@ -131,7 +131,8 @@ export type CommandType =
   | "test_camera"
   | "rf_learn"
   | "trigger_clip"
-  | "camera_config";
+  | "camera_config"
+  | "bench_clip";
 
 export type DeviceCommand = {
   id: string;

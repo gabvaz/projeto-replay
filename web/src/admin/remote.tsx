@@ -33,6 +33,12 @@ export function uplinkText(p: DeviceRow["last_payload"]): string | null {
 const ACTIONS: { type: CommandType; label: string; hint: string; confirm?: string; danger?: boolean }[] = [
   { type: "diag", label: "Diagnóstico", hint: "Rede, Wi‑Fi, cabo, Tailscale, energia, log do agent" },
   { type: "snapshot", label: "Foto das câmeras", hint: "Um quadro de cada câmera (confere enquadramento)" },
+  {
+    type: "bench_clip",
+    label: "Testar desempenho",
+    hint: "Gera um replay real de várias formas (processador × chip de vídeo) e compara tempo e qualidade (~3–4 min)",
+    confirm: "Rodar o teste de desempenho? Leva ~3–4 min; um replay apertado nesse tempo espera o teste terminar.",
+  },
   { type: "update_agent", label: "Atualizar agent", hint: "Instala o agent da nuvem; volta sozinho se não subir" },
   { type: "restart_agent", label: "Reiniciar agent", hint: "Reinicia só o serviço de replay" },
   {
@@ -79,6 +85,7 @@ const LABEL: Record<CommandType, string> = {
   rf_learn: "Cadastrar botão",
   trigger_clip: "Disparar replay",
   camera_config: "Configurar câmera",
+  bench_clip: "Testar desempenho",
 };
 
 const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
@@ -129,8 +136,21 @@ function NetInfo({ device }: { device: DeviceRow }) {
   );
 }
 
+/** Teste de desempenho devolve JSON; o painel mostra o resumo em texto (o JSON completo fica no comando). */
+function outputText(cmd: DeviceCommand): string | null {
+  if (cmd.type !== "bench_clip" || !cmd.output) return cmd.output;
+  try {
+    const o = JSON.parse(cmd.output) as { summary?: string };
+    return o.summary ?? cmd.output;
+  } catch {
+    return cmd.output;
+  }
+}
+
 function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand }) {
   const base = `/admin/devices/${device.id}/commands/${cmd.id}/files`;
+  const text = outputText(cmd);
+  const videos = cmd.files.filter((f) => f.type.startsWith("video/"));
   return (
     <div className="mt-2 flex flex-col gap-2">
       {cmd.files.some((f) => f.type.startsWith("image/")) && (
@@ -145,8 +165,18 @@ function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand 
             ))}
         </div>
       )}
+      {videos.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {videos.map((f) => (
+            <figure key={f.name} className="flex flex-col gap-1">
+              <video src={`${base}/${encodeURIComponent(f.name)}`} controls muted playsInline preload="metadata" className="w-full rounded-lg border border-line" />
+              <figcaption className="font-mono text-[11px] text-zinc-500">{f.name}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
       {cmd.files
-        .filter((f) => !f.type.startsWith("image/"))
+        .filter((f) => !f.type.startsWith("image/") && !f.type.startsWith("video/"))
         .map((f) => (
           <a
             key={f.name}
@@ -158,9 +188,9 @@ function CommandOutput({ device, cmd }: { device: DeviceRow; cmd: DeviceCommand 
             {f.name} ({Math.ceil(f.size / 1024)} KB) — abrir completo
           </a>
         ))}
-      {cmd.output && (
+      {text && (
         <pre className="max-h-64 overflow-auto rounded-lg bg-black/40 p-3 font-mono text-[11px] leading-relaxed whitespace-pre-wrap text-zinc-300">
-          {cmd.output}
+          {text}
         </pre>
       )}
     </div>

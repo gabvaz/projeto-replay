@@ -82,7 +82,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.11.0";
+const AGENT_VERSION = "0.11.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -862,6 +862,114 @@ async function encodeClip(outPath, files, rotation) {
     }
   } finally {
     await rm(listPath, { force: true });
+  }
+}
+
+/* ---------------------------------------------------- teste de desempenho (painel) */
+
+/**
+ * "Testar desempenho": 18 s de vídeo real de uma câmera (igual a um replay), com as câmeras gravando,
+ * em cada forma de gerar o clipe — processador × chip, redimensionamento normal × rápido, decodificar no
+ * chip — N vezes cada. Mede tempo, tamanho e qualidade (SSIM contra uma referência de alta qualidade) e
+ * devolve um quadro de cada variante + 6 s do processador e do chip pra comparar a olho.
+ * Roda na fila de geração: um replay apertado durante o teste espera ele terminar.
+ */
+async function benchClip(id, args) {
+  const cam = camByCourt(resolveCourtKey(args.court_key || null));
+  if (!cam) throw new Error("sem câmera");
+  const runs = Math.min(Math.max(Number(args.runs) || 2, 1), 4);
+  const dir = path.join(BUFFER_ROOT, "_bench");
+  await rm(dir, { recursive: true, force: true });
+  await mkdir(dir, { recursive: true });
+  const ms = (t) => Math.round(Date.now() - t);
+  const tempNow = () => readPiHealth().temp_c ?? null;
+  try {
+    const segs = await snapshotWindow(cam.court_key, path.join(dir, "seg"));
+    const list = path.join(dir, "list.txt");
+    await writeFile(list, segs.map((f) => `file '${f}'`).join("\n"));
+    const input = path.join(dir, "in.ts");
+    await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", input], "bench/in");
+    const source = await probeVideo(input);
+    const vf = storyFilter(cam.rotation);
+    const vfFast = vf.replace("scale=540:960", "scale=540:960:flags=fast_bilinear");
+    const out = (v) => path.join(dir, `${v}.mp4`);
+    const tail = ["-pix_fmt", "yuv420p", "-an"];
+    const base = ["-hide_banner", "-loglevel", "error", "-y"];
+    const variants = [
+      { id: "decode", label: "só abrir o vídeo da câmera", args: [...base, "-i", input, "-f", "null", "-"] },
+      { id: "decode_scale", label: "abrir + recortar/redimensionar", args: [...base, "-i", input, "-vf", vf, "-f", "null", "-"] },
+      { id: "sw", label: "processador (atual)", file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.sw.enc, ...tail, out("sw")] },
+      { id: "sw_fast", label: "processador + redimensionar rápido", file: true, args: [...base, "-i", input, "-vf", vfFast, ...ENCODERS.sw.enc, ...tail, out("sw_fast")] },
+      { id: "hw", label: "chip de vídeo", file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.hw.enc, ...tail, out("hw")] },
+      { id: "hw_fast", label: "chip + redimensionar rápido", file: true, args: [...base, "-i", input, "-vf", vfFast, ...ENCODERS.hw.enc, ...tail, out("hw_fast")] },
+      { id: "hw2", label: "chip decodifica e codifica", file: true, args: [...base, ...ENCODERS.hw2.dec, "-i", input, "-vf", vf, ...ENCODERS.hw2.enc, ...tail, out("hw2")] },
+    ];
+    const results = {};
+    const temp0 = tempNow();
+    // cada execução entra na fila de geração separada: um replay apertado no meio espera só a etapa atual
+    for (const v of variants) {
+      const times = [];
+      let err = null;
+      for (let i = 0; i < (v.file ? runs : 1) && !err; i++) {
+        await enqueueEncode(async () => {
+          const t = Date.now();
+          try {
+            await runFfmpeg(v.args, `bench/${v.id}`, { low: true, timeoutMs: 120_000 });
+            times.push(ms(t));
+          } catch (e) {
+            err = String(e.message ?? e);
+          }
+        });
+      }
+      results[v.id] = { label: v.label, ok: !err, times, best_s: times.length ? Math.min(...times) / 1000 : null, ...(err ? { error: err } : {}) };
+    }
+    // referência de qualidade: mesmo recorte, codificado com muita qualidade (só pra comparar)
+    const ref = out("ref");
+    await enqueueEncode(() =>
+      runFfmpeg([...base, "-i", input, "-vf", vf, "-c:v", "libx264", "-preset", "veryfast", "-crf", "14", ...tail, ref], "bench/ref", { low: true, timeoutMs: 180_000 }),
+    );
+    for (const v of variants.filter((x) => x.file && results[x.id].ok)) {
+      const r = await enqueueEncode(() =>
+        runProc(IS_LINUX ? "nice" : FFMPEG_BIN, [...(IS_LINUX ? ["-n", "10", FFMPEG_BIN] : []), "-hide_banner", "-i", out(v.id), "-i", ref, "-lavfi", "[0:v][1:v]ssim", "-f", "null", "-"], { timeoutMs: 120_000 }),
+      );
+      const m = r.out.match(/SSIM .*All:([0-9.]+)/);
+      const st = await stat(out(v.id)).catch(() => null);
+      results[v.id].ssim = m ? Number(Number(m[1]).toFixed(4)) : null;
+      results[v.id].mb = st ? Math.round((st.size / 1048576) * 10) / 10 : null;
+    }
+    // um quadro de cada (mesmo instante) + 6 s do processador e do chip
+    const files = [];
+    for (const v of variants.filter((x) => x.file && results[x.id].ok)) {
+      const jpg = path.join(dir, `quadro-${v.id}.jpg`);
+      const r = await runProc(FFMPEG_BIN, ["-hide_banner", "-loglevel", "error", "-y", "-ss", "12", "-i", out(v.id), "-frames:v", "1", "-q:v", "2", jpg]);
+      if (r.code === 0) {
+        await commandFile(id, `quadro-${v.id}.jpg`, readFileSync(jpg), "image/jpeg").catch(() => {});
+        files.push(`quadro-${v.id}.jpg`);
+      }
+    }
+    for (const v of ["sw", "hw"].filter((x) => results[x]?.ok)) {
+      const mp4 = path.join(dir, `trecho-${v}.mp4`);
+      const r = await runProc(FFMPEG_BIN, ["-hide_banner", "-loglevel", "error", "-y", "-ss", "6", "-i", out(v), "-t", "6", "-c", "copy", "-movflags", "+faststart", mp4]);
+      if (r.code === 0 && (await stat(mp4)).size < 4.8 * 1048576) {
+        await commandFile(id, `trecho-${v}.mp4`, readFileSync(mp4), "video/mp4").catch(() => {});
+        files.push(`trecho-${v}.mp4`);
+      }
+    }
+    const sw = results.sw?.best_s;
+    const lines = [
+      `Teste com 18 s reais da câmera ${cam.court_key} (${source ? `${source.width}×${source.height} ${source.codec} ${source.fps} fps` : "?"}), ${runs}x cada, ${cameras.length} câmera(s) gravando. Temperatura ${temp0} → ${tempNow()} °C.`,
+      "",
+      ...variants.map((v) => {
+        const r = results[v.id];
+        if (!r.ok) return `✗ ${v.label}: falhou (${r.error})`;
+        const vs = sw && v.file && v.id !== "sw" ? ` (${Math.round((1 - r.best_s / sw) * 100)}% ${r.best_s <= sw ? "mais rápido" : "mais lento"})` : "";
+        const q = r.ssim != null ? ` · qualidade SSIM ${r.ssim} · ${r.mb} MB` : "";
+        return `• ${v.label}: ${r.best_s.toFixed(1)} s${vs}${q}`;
+      }),
+    ];
+    return { ok: true, text: JSON.stringify({ ok: true, court: cam.court_key, source, runs, temp: [temp0, tempNow()], encoder_now: clipEncoder, results, files, summary: lines.join("\n") }) };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
@@ -1838,6 +1946,10 @@ async function runCommand(cmd) {
           res = { ok: false, reason: redactRtsp(r.out).trim().slice(-300) || `exit ${r.code}`, steps: [] };
         }
         return commandResult(id, Boolean(res.ok), JSON.stringify(res));
+      }
+      case "bench_clip": {
+        const r = await benchClip(id, args);
+        return commandResult(id, r.ok, r.text);
       }
       case "trigger_clip": {
         const key = String(args.court_key ?? "").trim();
