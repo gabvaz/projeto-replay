@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "react-router";
+import { Navigate, useLocation, useParams } from "react-router";
 import { fetchVenue, NotFoundError } from "../api";
 import { AppHeader } from "../components/AppHeader";
 import { ClipCard } from "../components/ClipCard";
@@ -26,6 +26,7 @@ function SectionTitle({ title, aside }: { title: string; aside?: string }) {
 /** /arenas/:arena — a arena, suas quadras (câmeras) e os últimos replays de todas elas. */
 export function ArenaPage() {
   const { arena = "" } = useParams();
+  const { search } = useLocation();
   const venue = useQuery({
     queryKey: ["venue", arena],
     queryFn: () => fetchVenue(arena),
@@ -48,6 +49,8 @@ export function ArenaPage() {
   }
 
   const v = venue.data;
+  // Endereço antigo da arena (trocado no painel) → endereço atual.
+  if (v?.key && v.key !== arena) return <Navigate to={paths.arena(v.key) + search} replace />;
   const courts = v?.courts ?? [];
   const latest = v?.latest ?? [];
   const today = courts.reduce((n, c) => n + (c.clips_today ?? 0), 0);

@@ -28,6 +28,8 @@ export const COMMAND_TYPES = [
   "trigger_clip",
   "camera_config",
   "bench_clip",
+  "wifi_list",
+  "wifi_edit",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -66,11 +68,11 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 const redactRtsp = (s: string) => s.replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
 
 /** Tipos cujo args leva senha: mascarados na listagem e apagados do banco quando a Pi recebe. */
-const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras", "camera_config"]);
+const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras", "camera_config", "wifi_edit"]);
 
 function maskArgs(type: string, args: Row | null): Row | null {
   if (!args) return args;
-  if (type === "wifi_save" || type === "test_camera" || type === "camera_config")
+  if (type === "wifi_save" || type === "test_camera" || type === "camera_config" || type === "wifi_edit")
     return { ...args, password: args.password ? "***" : "" };
   if (type === "set_cameras") return JSON.parse(redactRtsp(JSON.stringify(args))) as Row;
   return args;
@@ -195,6 +197,16 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     if (!ssid.trim() || new TextEncoder().encode(ssid).length > 32) return c.json({ error: "invalid_ssid" }, 400);
     if (password && (password.length < 8 || password.length > 63)) return c.json({ error: "invalid_password" }, 400);
     args = { ssid, password, role: body.args?.role === "reserva" ? "reserva" : "arena" };
+  }
+  if (type === "wifi_edit") {
+    // Rede já salva na Pi (uuid do NetworkManager, vindo de "wifi_list"): trocar a senha ou esquecer.
+    const action = body.args?.action === "forget" ? "forget" : body.args?.action === "password" ? "password" : null;
+    const uuid = typeof body.args?.uuid === "string" ? body.args.uuid : "";
+    if (!action || !/^[0-9a-f-]{8,64}$/i.test(uuid)) return c.json({ error: "invalid_args" }, 400);
+    const password = typeof body.args?.password === "string" ? body.args.password : "";
+    if (action === "password" && (password.length < 8 || password.length > 63)) return c.json({ error: "invalid_password" }, 400);
+    const name = typeof body.args?.name === "string" ? body.args.name.slice(0, 64) : "";
+    args = { action, uuid, name, password: action === "password" ? password : "" };
   }
   if (type === "test_camera") {
     const a = body.args ?? {};

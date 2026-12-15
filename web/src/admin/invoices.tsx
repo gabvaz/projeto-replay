@@ -22,7 +22,7 @@ export function InvoiceStatus({ inv }: { inv: Invoice }) {
   return <Badge tone="blue">Em aberto</Badge>;
 }
 
-function PayModal({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
+export function PayModal({ inv, onClose }: { inv: Invoice; onClose: () => void }) {
   const qc = useQueryClient();
   const [method, setMethod] = useState("pix");
   const [paidAt, setPaidAt] = useState(todayBrt());

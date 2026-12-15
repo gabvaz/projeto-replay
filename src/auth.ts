@@ -134,10 +134,14 @@ function parseCookie(value: string | undefined): { id: string; exp: number; sig:
   return { id, exp, sig };
 }
 
-export async function startAdminSession(c: Context<Env>, accountId: string): Promise<number> {
+/** Selo da senha na assinatura do cookie: trocar a senha invalida as outras sessões abertas. */
+const passwordStamp = async (passwordHash: string) => (await sha256Hex(passwordHash)).slice(0, 16);
+
+export async function startAdminSession(c: Context<Env>, account: Pick<Account, "id" | "password_hash">): Promise<number> {
   const exp = Math.floor(Date.now() / 1000) + ADMIN_TTL_SEC;
-  const payload = `${accountId}.${exp}`;
-  setCookie(c, ADMIN_COOKIE, `${payload}.${await sign(c.env, "admin", payload)}`, {
+  const payload = `${account.id}.${exp}`;
+  const sig = await sign(c.env, "admin", `${payload}.${await passwordStamp(account.password_hash)}`);
+  setCookie(c, ADMIN_COOKIE, `${payload}.${sig}`, {
     httpOnly: true,
     secure: true,
     sameSite: "Strict",
@@ -182,12 +186,12 @@ export const adminAuth: MiddlewareHandler<Env> = async (c, next) => {
   if (!c.env.SESSION_SECRET) return c.json({ error: "unauthorized" }, 401);
   const parsed = parseCookie(getCookie(c, ADMIN_COOKIE));
   if (!parsed || parsed.exp * 1000 < Date.now()) return c.json({ error: "unauthorized" }, 401);
-  if (!safeEqual(parsed.sig, await sign(c.env, "admin", `${parsed.id}.${parsed.exp}`))) {
-    return c.json({ error: "unauthorized" }, 401);
-  }
 
   const account = await findAccountById(c.env.DB, parsed.id);
-  if (!account || account.role !== "admin" || account.disabled_at) {
+  const expected = account
+    ? await sign(c.env, "admin", `${parsed.id}.${parsed.exp}.${await passwordStamp(account.password_hash)}`)
+    : "";
+  if (!account || account.role !== "admin" || account.disabled_at || !safeEqual(parsed.sig, expected)) {
     endAdminSession(c);
     return c.json({ error: "unauthorized" }, 401);
   }

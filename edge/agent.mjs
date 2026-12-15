@@ -83,7 +83,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.11.3";
+const AGENT_VERSION = "0.11.4";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1919,6 +1919,22 @@ async function runCommand(cmd) {
         const r = await loopCtl("install-agent");
         return commandResult(id, r.code === 0, `${AGENT_VERSION} → ${pkg.version}\n${r.out}`);
       }
+      case "wifi_list": {
+        // Redes Wi‑Fi salvas na Pi (NetworkManager). Só leitura, sem root; senha nunca sai daqui.
+        return commandResult(id, true, JSON.stringify({ ok: true, networks: savedWifi() }));
+      }
+      case "wifi_edit": {
+        // Trocar a senha ou esquecer uma rede salva (painel › Rede e Wi‑Fi). JSON no stdin do loop-ctl (senha fora do argv/log).
+        const action = args.action === "forget" ? "forget" : args.action === "password" ? "password" : null;
+        const uuid = String(args.uuid ?? "");
+        if (!action || !/^[0-9a-f-]{8,64}$/i.test(uuid)) throw new Error("pedido inválido");
+        const password = String(args.password ?? "");
+        if (action === "password" && (password.length < 8 || password.length > 63)) throw new Error("senha WPA tem de 8 a 63 caracteres");
+        const r = await loopCtl("wifi-edit", 30_000, JSON.stringify({ action, uuid, password }));
+        if (r.code === 0) return commandResult(id, true, r.out.trim());
+        const old = /uso: loop-ctl/.test(r.out);
+        return commandResult(id, false, old ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo" : r.out.trim() || `exit ${r.code}`);
+      }
       case "wifi_save": {
         // Salva a rede SEM trocar (ex.: senha nova da arena antes de ela mudar). Senha não vai pro log.
         const ssid = String(args.ssid ?? "");
@@ -2095,6 +2111,29 @@ const run = (cmd, args) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 4000 });
   return r.status === 0 ? r.stdout : "";
 };
+
+/** Redes Wi‑Fi salvas no NetworkManager (mesmos campos do wizard, setup/pi-tools/loop_wifi.py → saved_wifi). */
+function savedWifi() {
+  const nets = [];
+  for (const line of run("nmcli", ["-t", "-e", "yes", "-f", "NAME,UUID,TYPE,ACTIVE", "con", "show"]).split("\n")) {
+    const f = nmFields(line);
+    if (f.length < 4 || f[2] !== "802-11-wireless") continue;
+    const get = (field) => run("nmcli", ["-g", field, "con", "show", f[1]]).replace(/\n$/, "");
+    const prio = Number(get("connection.autoconnect-priority"));
+    nets.push({
+      name: f[0],
+      uuid: f[1],
+      ssid: get("802-11-wireless.ssid"),
+      active: f[3] === "yes",
+      priority: Number.isFinite(prio) ? prio : 0,
+      autoconnect: get("connection.autoconnect") === "yes",
+      secured: Boolean(get("802-11-wireless-security.key-mgmt")),
+      reserva: f[0] === "loop-reserva",
+      hotspot: get("802-11-wireless.mode") === "ap",
+    });
+  }
+  return nets.sort((a, b) => b.priority - a.priority || a.name.localeCompare(b.name));
+}
 
 /** Wi‑Fi conectado: rede, sinal e se é a reserva (hotspot "loop-reserva"). */
 function wifiInfo() {

@@ -4,7 +4,7 @@
 # entradas vêm de arquivos em /var/lib/replay com nome fixo e são validadas aqui.
 #
 #   sudo /opt/replay/bin/loop-ctl <restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|
-#                                  wifi-save|install-tools|diag|selftest>
+#                                  wifi-save|wifi-edit|install-tools|diag|selftest>
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -228,6 +228,43 @@ PY
     fi
     ;;
 
+  wifi-edit)
+    # Rede Wi‑Fi já salva na Pi (painel › Rede e Wi‑Fi): trocar a senha ou esquecer. JSON no stdin (senha fora do argv).
+    # Nunca troca de rede: na rede em uso a senha nova vale na próxima conexão; esquecer a rede em uso é recusado.
+    rc=0
+    WIFI_EDIT_JSON="$(head -c 4096)" python3 - <<'PY' || rc=$?
+import json, os, subprocess, sys
+d = json.loads(os.environ.get("WIFI_EDIT_JSON") or "{}")
+action, uuid, pw = d.get("action"), str(d.get("uuid", "")), d.get("password", "")
+def nm(*a):
+    return subprocess.run(["nmcli", *a], capture_output=True, text=True)
+info = nm("-t", "-f", "connection.id,connection.type", "con", "show", uuid)
+fields = dict(l.split(":", 1) for l in info.stdout.splitlines() if ":" in l)
+if info.returncode != 0 or fields.get("connection.type") != "802-11-wireless":
+    sys.exit("rede não encontrada na Pi (leia as redes de novo)")
+name = fields.get("connection.id", uuid)
+active = uuid in nm("-t", "-f", "UUID", "con", "show", "--active").stdout.split()
+if action == "password":
+    if not isinstance(pw, str) or not 8 <= len(pw) <= 63:
+        sys.exit("senha WPA tem de 8 a 63 caracteres")
+    r = nm("con", "modify", uuid, "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", pw)
+    if r.returncode != 0:
+        sys.exit((r.stderr or r.stdout).strip()[:300])
+    print(f"senha de “{name}” trocada" + ("; vale na próxima conexão (a Pi não caiu)" if active else ""))
+elif action == "forget":
+    if active:
+        sys.exit(f"“{name}” é a rede em uso agora: não dá pra esquecer daqui (a Pi ficaria sem internet)")
+    r = nm("con", "delete", "uuid", uuid)
+    if r.returncode != 0:
+        sys.exit((r.stderr or r.stdout).strip()[:300])
+    print(f"rede “{name}” esquecida")
+else:
+    sys.exit("ação inválida")
+PY
+    log "wifi-edit rc=$rc"
+    exit $rc
+    ;;
+
   selftest)
     echo "loop-ctl ok"
     ;;
@@ -263,7 +300,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|install-tools|diag|selftest|eth-name" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|wifi-edit|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

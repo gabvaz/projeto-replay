@@ -129,7 +129,7 @@ export function VenueDetailPage() {
   );
 }
 
-function DeleteVenueModal({
+export function DeleteVenueModal({
   venueId,
   venueName,
   onClose,
@@ -404,7 +404,7 @@ function AccountsCard({
 
 /* ---------------------------------------------------------------- quadras */
 
-function CourtModal({ venueId, court, onClose }: { venueId: string; court?: CourtRow; onClose: () => void }) {
+export function CourtModal({ venueId, court, onClose }: { venueId: string; court?: CourtRow; onClose: () => void }) {
   const qc = useQueryClient();
   const [name, setName] = useState(court?.name ?? "");
   const [key, setKey] = useState(court?.public_key ?? "");

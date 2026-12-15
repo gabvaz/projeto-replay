@@ -1,0 +1,1053 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeftRight, Camera, ExternalLink, Circle, Eye, EyeOff, MapPin, Plus, Radio, RefreshCw, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { adminFetch, errorText, type CommandType, type DeviceCommand, type DeviceRow, type VenueDetail } from "../admin/api";
+import { Badge, Button, ErrorNote, inputCls, Modal } from "../shared/ui";
+import { courtHref } from "../routes";
+import { ActionMenu, Panel, Section, useConfirm } from "./ui";
+
+/**
+ * Câmeras pelo painel (versão nova da tela). A lógica é a mesma de `admin/cameras.tsx`
+ * (mesmos comandos, mesmas regras e mesmos textos de segurança); muda a organização:
+ * cada câmera é um cartão com a ação principal (Disparar replay) visível e o resto no menu "⋯",
+ * o resultado de cada ação aparece no próprio cartão, "Gravar na Pi" fica numa faixa fixa
+ * enquanto houver alteração e "Adicionar câmera" vira um passo a passo (1 encontrar · 2 testar · 3 quadra).
+ */
+
+type CamCfg = { court_key: string; rtsp: string; rotation?: number; mac?: string | null; [k: string]: unknown };
+type Cfg = { cameras: CamCfg[]; buttons: { rf: string; court_key: string }[] };
+type ScanDevice = {
+  ip: string;
+  mac: string | null;
+  vendor: string;
+  label: string;
+  brand: string;
+  likely_camera: boolean;
+  in_subnet: boolean;
+  ports: number[];
+  configured_as: string | null;
+  activated?: boolean | null;
+};
+type CfgResult = { ok: boolean; reason?: string; steps?: string[]; ip?: string; rtsp_path?: string | null };
+
+function cfgBrand(text: string): "hikvision" | "intelbras" | null {
+  const t = text.toLowerCase();
+  if (/hik|hilook|ezviz/.test(t)) return "hikvision";
+  if (/intelbras|dahua|imou/.test(t)) return "intelbras";
+  return null;
+}
+const brandOfRtsp = (rtsp: string) =>
+  /\/Streaming\/Channels\//i.test(rtsp) ? "hikvision" : /\/cam\/realmonitor/i.test(rtsp) ? "intelbras" : null;
+const strongPassword = (p: string) =>
+  p.length >= 8 && p.length <= 16 && [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length >= 2;
+type ScanResult = { ok: boolean; reason?: string; networks?: { iface: string; cidr: string }[]; devices?: ScanDevice[]; errors?: string[] };
+type StreamInfo = {
+  codec: string;
+  profile?: string;
+  width: number;
+  height: number;
+  fps: number;
+  gop_s: number | null;
+  kbps: number | null;
+  window_s?: number;
+};
+type TestResult = { ok: boolean; ip: string; path?: string; rtsp?: string; reason?: string; tried?: string[]; stream?: StreamInfo | null };
+type LearnResult = { ok: boolean; rf?: string; court_key?: string | null; reason?: string };
+type ClipResult = { ok: boolean; clip_id?: string; court_key?: string; enviado?: boolean; reason?: string };
+
+const BRANDS = [
+  { v: "auto", t: "Não sei (tenta as comuns)" },
+  { v: "hikvision", t: "Hikvision / HiLook" },
+  { v: "intelbras", t: "Intelbras" },
+  { v: "dahua", t: "Dahua" },
+  { v: "generic", t: "Outra" },
+];
+
+function parse<T>(s: string | null | undefined): T | null {
+  if (!s) return null;
+  try {
+    return JSON.parse(s) as T;
+  } catch {
+    return null;
+  }
+}
+
+const hostOf = (rtsp: string) => (rtsp.match(/^rtsps?:\/\/(?:[^@/]*@)?([^:/?#]+)/i) || [])[1] ?? "";
+
+function brandFromScan(b: string): string {
+  const t = b.toLowerCase();
+  if (t.includes("hik") || t.includes("hilook") || t.includes("ezviz")) return "hikvision";
+  if (t.includes("intelbras")) return "intelbras";
+  if (t.includes("dahua") || t.includes("imou")) return "dahua";
+  return "auto";
+}
+
+/** Faixa boa pra Pi 3 + replay vertical 540×960 (docs/setup.md › Configuração das câmeras). */
+function streamIssues(s: StreamInfo): string[] {
+  const out: string[] = [];
+  const codec = s.codec.toLowerCase();
+  if (codec && codec !== "h264") out.push(`codec ${s.codec.toUpperCase()}: use H.264 (a Pi 3 sofre com H.265)`);
+  if (s.height && s.height < 720) out.push("resolução baixa: o replay vertical fica borrado — use 1280×720");
+  if (s.height > 1080) out.push("acima de 1080p: o clipe demora mais — use 1280×720");
+  if (s.fps > 25) out.push("fps alto: o clipe demora mais — use 20");
+  else if (s.fps && s.fps < 12) out.push("fps baixo: movimento travado — use 20");
+  if (s.gop_s !== null && Math.abs(s.gop_s) > 4)
+    out.push(`quadro-chave a cada ${Math.abs(s.gop_s)}${s.gop_s < 0 ? "+" : ""} s (Smart Codec/H.264+ ligado?) — use intervalo = 2× fps`);
+  if (s.kbps && s.kbps > 4000) out.push("bitrate alto — 1,5 a 2 Mbps bastam em 720p");
+  return out;
+}
+
+function StreamLine({ s }: { s: StreamInfo | null | undefined }) {
+  if (!s) return null;
+  const issues = streamIssues(s);
+  const parts = [
+    s.width && s.height ? `${s.width}×${s.height}` : null,
+    s.fps ? `${s.fps} fps` : null,
+    s.codec ? s.codec.toUpperCase().replace("H264", "H.264").replace("HEVC", "H.265") : null,
+    s.gop_s !== null ? `quadro-chave ${s.gop_s < 0 ? `>${-s.gop_s}` : s.gop_s} s` : null,
+    s.kbps ? `${(s.kbps / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} Mbps` : null,
+  ].filter(Boolean);
+  return (
+    <div className="text-xs">
+      <span className="font-mono text-zinc-400">{parts.join(" · ")}</span>
+      {issues.length === 0 ? (
+        <span className="ml-2 font-semibold text-ready">ok pra Pi</span>
+      ) : (
+        <ul className="mt-1 flex flex-col gap-0.5">
+          {issues.map((t) => (
+            <li key={t} className="text-amber-300">
+              ⚠ {t}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+/** Página web da câmera (configuração). Abre do computador de quem clica: só funciona estando na rede das câmeras. */
+export const camPageUrl = (host: string, ports?: number[]) =>
+  ports && !ports.includes(80) && ports.includes(443) ? `https://${host}/` : `http://${host}/`;
+export const CAM_PAGE_HINT =
+  "Abre a página de configuração da câmera direto do seu computador: funciona na rede das câmeras (no local, ligado no switch ou na rede da arena) ou com Tailscale com rota pra essa faixa. De longe, use “Ajustar vídeo” ou o wizard (túnel).";
+
+function StatusLine({ cmd, waiting }: { cmd: DeviceCommand | undefined; waiting: string }) {
+  if (!cmd) return null;
+  if (cmd.status === "pending") return <p className="text-xs text-amber-300">Na fila — a Pi pega em até 1 min…</p>;
+  if (cmd.status === "sent") return <p className="text-xs text-sky-300">{waiting}</p>;
+  if (cmd.status === "expired") return <p className="text-xs text-zinc-500">Expirou (a Pi não pegou o comando).</p>;
+  return null;
+}
+
+function Step({ n, title, done, children }: { n: number; title: string; done?: boolean; children: ReactNode }) {
+  return (
+    <li className="relative flex gap-3 pb-6 last:pb-0">
+      <span
+        className={`flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-bold ${done ? "bg-ready text-white" : "bg-white/10 text-zinc-300"}`}
+      >
+        {n}
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="mb-2 text-sm font-semibold text-zinc-100">{title}</p>
+        {children}
+      </div>
+    </li>
+  );
+}
+
+export function CamerasManager({ device, commands, onSent }: { device: DeviceRow; commands: DeviceCommand[]; onSent: () => void }) {
+  const qc = useQueryClient();
+  const { confirm, alert } = useConfirm();
+  const venue = useQuery({
+    queryKey: ["venue", device.venue_id],
+    queryFn: () => adminFetch<VenueDetail>(`/venues/${device.venue_id}`),
+  });
+  const courts = venue.data?.courts ?? [];
+  const courtName = (key: string) => courts.find((c) => c.public_key === key)?.name ?? key;
+
+  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string; config?: string; video?: string }>({});
+  const [learnCourt, setLearnCourt] = useState("");
+  const [clipCourt, setClipCourt] = useState("");
+  const [learnNote, setLearnNote] = useState("");
+  const [cfgDev, setCfgDev] = useState<ScanDevice | null>(null);
+  const [cfgForm, setCfgForm] = useState({ password: "", password2: "", new_ip: "", video: true, brand: "" });
+  const [videoCourt, setVideoCourt] = useState("");
+  const byId = (id?: string) => (id ? commands.find((c) => c.id === id) : undefined);
+  const send = useMutation({
+    mutationFn: async ({ type, args }: { type: CommandType; args?: unknown; slot: keyof typeof ids }) =>
+      adminFetch<{ id: string }>(`/devices/${device.id}/commands`, "POST", { type, args }),
+    onSuccess: (r, v) => {
+      setIds((s) => ({ ...s, [v.slot]: r.id }));
+      onSent();
+    },
+  });
+
+  /* ---- config atual (mesma regra do painel atual) */
+  const lastRead = commands.find((c) => c.type === "get_cameras" && c.status === "done");
+  const readSource = ids.read ? byId(ids.read) : lastRead;
+  const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [streams, setStreams] = useState<Record<string, StreamInfo>>({});
+  const [dirty, setDirty] = useState(false);
+  useEffect(() => {
+    if (dirty || !readSource || readSource.status !== "done") return;
+    const c = parse<Cfg & { streams?: Record<string, StreamInfo> }>(readSource.output);
+    if (c && Array.isArray(c.cameras)) setCfg({ cameras: c.cameras, buttons: Array.isArray(c.buttons) ? c.buttons : [] });
+    if (c) setStreams(c.streams ?? {});
+  }, [readSource?.id, readSource?.status, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /* ---- procurar */
+  const scanCmd = byId(ids.scan) ?? commands.find((c) => c.type === "scan_cameras");
+  const scan = scanCmd?.status === "done" || scanCmd?.status === "failed" ? parse<ScanResult>(scanCmd.output) : null;
+
+  /* ---- adicionar */
+  const [form, setForm] = useState({ ip: "", user: "admin", password: "", brand: "auto", path: "", mac: "" });
+  const [showPass, setShowPass] = useState(false);
+  const testCmd = byId(ids.test);
+  const test = testCmd && (testCmd.status === "done" || testCmd.status === "failed") ? parse<TestResult>(testCmd.output) : null;
+  const testImg = testCmd?.files.find((f) => f.type.startsWith("image/"));
+  const [court, setCourt] = useState("");
+  const [newCourt, setNewCourt] = useState("");
+  const [rotation, setRotation] = useState(0);
+  const [addErr, setAddErr] = useState("");
+
+  const usedKeys = useMemo(() => new Set((cfg?.cameras ?? []).map((c) => c.court_key)), [cfg]);
+  const freeCourts = courts.filter((c) => !usedKeys.has(c.public_key));
+
+  const addCam = useMutation({
+    mutationFn: async () => {
+      if (!test?.ok || !test.rtsp) throw new Error("teste a câmera primeiro");
+      if (!cfg) throw new Error("leia as câmeras da Pi primeiro");
+      let key = court;
+      if (key === "__new") {
+        if (!newCourt.trim()) throw new Error("dê um nome pra quadra nova");
+        const r = await adminFetch<{ id: string; public_key: string }>(`/venues/${device.venue_id}/courts`, "POST", {
+          name: newCourt.trim(),
+        });
+        key = r.public_key;
+        await qc.invalidateQueries({ queryKey: ["venue", device.venue_id] });
+      }
+      if (!key) throw new Error("escolha a quadra");
+      if (usedKeys.has(key)) throw new Error("essa quadra já tem câmera — remova a antiga antes");
+      const cam: CamCfg = { court_key: key, rtsp: test.rtsp, rotation };
+      if (form.mac) cam.mac = form.mac;
+      return cam;
+    },
+    onSuccess: (cam) => {
+      setCfg((c) => (c ? { ...c, cameras: [...c.cameras.filter((x) => hostOf(x.rtsp) !== test?.ip), cam] } : c));
+      setDirty(true);
+      setAddErr("");
+      setIds((s) => ({ ...s, test: undefined }));
+      setForm((f) => ({ ...f, ip: "", password: "", path: "", mac: "" }));
+      setCourt("");
+      setNewCourt("");
+      setRotation(0);
+    },
+    onError: (e) => setAddErr(e instanceof Error && !("code" in e) ? e.message : errorText(e)),
+  });
+
+  async function remove(key: string) {
+    if (!cfg) return;
+    if (cfg.cameras.length <= 1) {
+      await alert("Não dá pra remover a última câmera", "A Pi precisa de pelo menos uma câmera. Adicione a nova antes de remover esta.");
+      return;
+    }
+    const btns = cfg.buttons.filter((b) => b.court_key === key).length;
+    const ok = await confirm({
+      title: `Remover a câmera da “${courtName(key)}”?`,
+      body: `${btns ? `O botão RF dela (${btns}) também sai. ` : ""}Só vale depois de “Gravar na Pi”.`,
+      confirmLabel: "Remover",
+      danger: true,
+    });
+    if (!ok) return;
+    setCfg({ cameras: cfg.cameras.filter((c) => c.court_key !== key), buttons: cfg.buttons.filter((b) => b.court_key !== key) });
+    setDirty(true);
+  }
+
+  /**
+   * Muda a câmera de quadra. Quadra de destino com câmera = troca as duas.
+   * Botões RF são da quadra (o controle fica nela): só acompanham a câmera se pedido.
+   */
+  function moveCamera(from: string, to: string, withButtons: boolean) {
+    if (!cfg || from === to) return;
+    const other = cfg.cameras.find((c) => c.court_key === to);
+    const cameras = cfg.cameras.map((c) => (c.court_key === from ? { ...c, court_key: to } : other && c === other ? { ...c, court_key: from } : c));
+    const buttons = withButtons
+      ? cfg.buttons.map((b) => (b.court_key === from ? { ...b, court_key: to } : other && b.court_key === to ? { ...b, court_key: from } : b))
+      : cfg.buttons;
+    setCfg({ cameras, buttons });
+    setStreams((st) => {
+      const next = { ...st };
+      delete next[from];
+      delete next[to];
+      if (st[from]) next[to] = st[from];
+      if (other && st[to]) next[from] = st[to];
+      return next;
+    });
+    setDirty(true);
+  }
+  const [moving, setMoving] = useState<string | null>(null);
+
+  function setRot(key: string, r: number) {
+    if (!cfg) return;
+    setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === key ? { ...c, rotation: r } : c)) });
+    setDirty(true);
+  }
+
+  const saveCmd = byId(ids.save);
+  const readCmd = byId(ids.read);
+
+  /* ---- botão RF */
+  const learnCmd = byId(ids.learn);
+  const learnHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!learnCmd || learnHandled.current === learnCmd.id || !cfg) return;
+    if (learnCmd.status !== "done" && learnCmd.status !== "failed") return;
+    learnHandled.current = learnCmd.id;
+    const r = parse<LearnResult>(learnCmd.output);
+    if (!r?.ok || !r.rf) {
+      setLearnNote(r?.reason ?? learnCmd.output ?? "falhou");
+      return;
+    }
+    const rf = r.rf;
+    const prev = cfg.buttons.find((b) => b.rf === rf)?.court_key ?? r.court_key ?? null;
+    if (prev === learnCourt) {
+      setLearnNote(`Esse botão (${rf}) já é da quadra “${courtName(learnCourt)}”.`);
+      return;
+    }
+    setCfg({ ...cfg, buttons: [...cfg.buttons.filter((b) => b.rf !== rf), { rf, court_key: learnCourt }] });
+    setDirty(true);
+    setLearnNote(`Botão ${rf} → “${courtName(learnCourt)}”${prev ? ` (era de “${courtName(prev)}”)` : ""}. Clique em Gravar na Pi.`);
+  }, [learnCmd?.id, learnCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function removeButton(rf: string) {
+    if (!cfg) return;
+    setCfg({ ...cfg, buttons: cfg.buttons.filter((b) => b.rf !== rf) });
+    setDirty(true);
+  }
+
+  const clipCmd = byId(ids.clip);
+  const clip = clipCmd && (clipCmd.status === "done" || clipCmd.status === "failed") ? parse<ClipResult>(clipCmd.output) : null;
+  /* ---- configurar câmera (ativar / IP / vídeo) */
+  const configCmd = byId(ids.config);
+  const configRes = configCmd && (configCmd.status === "done" || configCmd.status === "failed") ? parse<CfgResult>(configCmd.output) : null;
+  const configHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!configCmd || !configRes?.ok || configHandled.current === configCmd.id || !cfgDev) return;
+    configHandled.current = configCmd.id;
+    setForm({
+      ip: configRes.ip ?? cfgDev.ip,
+      user: "admin",
+      password: cfgForm.password,
+      brand: cfgForm.brand || "auto",
+      path: configRes.rtsp_path ?? "",
+      mac: cfgDev.mac ?? "",
+    });
+    setIds((s) => ({ ...s, test: undefined }));
+  }, [configCmd?.id, configCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const usedIps = useMemo(() => {
+    const set = new Set<string>();
+    (scan?.devices ?? []).forEach((d) => set.add(d.ip));
+    (cfg?.cameras ?? []).forEach((c) => set.add(hostOf(c.rtsp)));
+    return set;
+  }, [scan, cfg]);
+  const nextFreeIp = () => {
+    for (let i = 10; i < 100; i++) if (!usedIps.has(`192.168.10.${i}`)) return `192.168.10.${i}`;
+    return "";
+  };
+  const dupIps = useMemo(() => {
+    const n = new Map<string, number>();
+    (scan?.devices ?? []).forEach((d) => n.set(d.ip, (n.get(d.ip) ?? 0) + 1));
+    return new Set([...n].filter(([, v]) => v > 1).map(([k]) => k));
+  }, [scan]);
+
+  const brandOf = (d: ScanDevice): "hikvision" | "intelbras" | null => {
+    const own = cfgBrand(`${d.brand} ${d.vendor} ${d.label}`);
+    if (own || !d.mac) return own;
+    const oui = d.mac.slice(0, 8).toLowerCase();
+    const twin = (scan?.devices ?? []).find((o) => o !== d && o.mac?.slice(0, 8).toLowerCase() === oui && cfgBrand(`${o.brand} ${o.vendor} ${o.label}`));
+    return twin ? cfgBrand(`${twin.brand} ${twin.vendor} ${twin.label}`) : null;
+  };
+
+  function openConfig(d: ScanDevice) {
+    setCfgDev(d);
+    setCfgForm({ password: "", password2: "", new_ip: d.in_subnet ? "" : nextFreeIp(), video: true, brand: brandOf(d) ?? "" });
+    setIds((s) => ({ ...s, config: undefined }));
+  }
+
+  /* ---- ajustar vídeo de uma câmera já cadastrada */
+  const videoCmd = byId(ids.video);
+  const videoRes = videoCmd && (videoCmd.status === "done" || videoCmd.status === "failed") ? parse<CfgResult>(videoCmd.output) : null;
+  const videoHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!videoCmd || !videoRes?.ok || videoHandled.current === videoCmd.id || !cfg) return;
+    videoHandled.current = videoCmd.id;
+    const p = videoRes.rtsp_path;
+    const cam = cfg.cameras.find((c) => c.court_key === videoCourt);
+    if (!p || !cam) return;
+    const next = cam.rtsp.replace(/^(rtsps?:\/\/[^/]+)\/.*$/i, `$1${p}`);
+    if (next !== cam.rtsp) {
+      setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === videoCourt ? { ...c, rtsp: next } : c)) });
+      setDirty(true);
+    }
+  }, [videoCmd?.id, videoCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const venueKey = (venue.data?.venue as { public_key?: string } | undefined)?.public_key;
+  const rereadFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!saveCmd || rereadFor.current === saveCmd.id) return;
+    if (saveCmd.status === "done") {
+      rereadFor.current = saveCmd.id;
+      setLearnNote("");
+      send.mutate({ type: "get_cameras", slot: "read" });
+    } else if (saveCmd.status === "failed" || saveCmd.status === "expired") {
+      rereadFor.current = saveCmd.id;
+      setDirty(true);
+    }
+  }, [saveCmd?.id, saveCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  async function saveToPi() {
+    if (!cfg) return;
+    const ok = await confirm({ title: "Gravar as câmeras na Pi?", body: "O agent reinicia (~30 s sem replay).", confirmLabel: "Gravar na Pi" });
+    if (!ok) return;
+    send.mutate(
+      { type: "set_cameras", args: { config: cfg }, slot: "save" },
+      {
+        onSuccess: () => {
+          setIds((s) => ({ ...s, read: "__aguardando_gravar" }));
+          setDirty(false);
+        },
+      },
+    );
+  }
+
+  function discard() {
+    setDirty(false);
+    setIds((s) => ({ ...s, read: undefined }));
+    const c = parse<Cfg>(lastRead?.output);
+    setCfg(c ? { cameras: c.cameras, buttons: c.buttons ?? [] } : null);
+  }
+
+  async function applyConfig() {
+    if (!cfgDev) return;
+    const fresh = cfgDev.activated === false;
+    if (!cfgForm.brand) return alert("Escolha a marca da câmera", "Outras marcas: use o wizard.");
+    if (!cfgForm.password) return alert("Informe a senha");
+    if (fresh && !strongPassword(cfgForm.password)) return alert("Senha fraca", "Senha nova: 8 a 16 caracteres, com 2 tipos (letras, números, símbolos).");
+    if (fresh && cfgForm.password !== cfgForm.password2) return alert("As senhas não conferem");
+    if (!cfgDev.in_subnet && !/^192\.168\.10\.\d{1,3}$/.test(cfgForm.new_ip)) return alert("IP novo inválido", "Informe um IP novo na faixa 192.168.10.x.");
+    if (cfgForm.new_ip && usedIps.has(cfgForm.new_ip) && cfgForm.new_ip !== cfgDev.ip) return alert("IP em uso", "Esse IP já está em uso na rede das câmeras.");
+    send.mutate({
+      type: "camera_config",
+      args: {
+        action: "configure",
+        ip: cfgDev.ip,
+        mac: cfgDev.mac ?? "",
+        brand: cfgForm.brand,
+        user: "admin",
+        password: cfgForm.password,
+        new_ip: cfgForm.new_ip,
+        video: cfgForm.video,
+      },
+      slot: "config",
+    });
+  }
+
+  const busy = (c?: DeviceCommand) => c?.status === "pending" || c?.status === "sent";
+
+  return (
+    <div className="flex flex-col gap-8">
+      {/* -------------------------------------------- faixa fixa: alterações pendentes */}
+      {dirty && cfg && (
+        <div className="sticky top-16 z-20 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warn/40 bg-[#2a2410] px-4 py-3 shadow-xl md:top-4">
+          <p className="text-sm font-semibold text-amber-200">Alterações ainda não gravadas na Pi</p>
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost" onClick={discard}>
+              Descartar
+            </Button>
+            <Button size="sm" variant="primary" loading={send.isPending && send.variables?.slot === "save"} onClick={saveToPi}>
+              Gravar na Pi
+            </Button>
+          </div>
+        </div>
+      )}
+      {(saveCmd || send.error) && (
+        <div className="-mt-4 flex flex-col gap-1">
+          <StatusLine cmd={saveCmd} waiting="Gravando…" />
+          {saveCmd?.status === "failed" && <ErrorNote>{saveCmd.output || "falhou"}</ErrorNote>}
+          {saveCmd?.status === "done" && <p className="text-xs text-ready">Gravado. A Pi reiniciou o agent com as câmeras novas.</p>}
+          {send.error && <ErrorNote>{errorText(send.error)}</ErrorNote>}
+        </div>
+      )}
+
+      {/* -------------------------------------------- câmeras cadastradas */}
+      <Section
+        title={cfg ? `Câmeras na Pi (${cfg.cameras.length})` : "Câmeras na Pi"}
+        description="Leitura do cameras.json da Pi. Alterações valem depois de “Gravar na Pi”. O link “Página” abre a configuração da câmera (precisa estar na rede das câmeras)."
+        actions={
+          <Button
+            size="sm"
+            variant="ghost"
+            loading={send.isPending && send.variables?.slot === "read"}
+            onClick={() => {
+              setDirty(false);
+              send.mutate({ type: "get_cameras", slot: "read" });
+            }}
+          >
+            <RefreshCw className="size-3.5" /> Ler da Pi
+          </Button>
+        }
+      >
+        <StatusLine cmd={readCmd} waiting="Lendo…" />
+        {!cfg ? (
+          <Panel>
+            <p className="text-sm text-zinc-400">Clique em “Ler da Pi” pra ver e editar as câmeras.</p>
+          </Panel>
+        ) : (
+          <ul className="grid gap-3 xl:grid-cols-2">
+            {cfg.cameras.map((c) => {
+              const btns = cfg.buttons.filter((b) => b.court_key === c.court_key);
+              const brand = brandOfRtsp(c.rtsp);
+              const learning = learnCourt === c.court_key && busy(learnCmd);
+              return (
+                <li key={c.court_key} className="flex flex-col gap-3 rounded-xl border border-line bg-surface p-4">
+                  <div className="flex flex-wrap items-start gap-3">
+                    <Camera className="mt-0.5 size-4 shrink-0 text-zinc-500" />
+                    <div className="min-w-[12rem] flex-1">
+                      <p className="truncate font-semibold text-white">
+                        Câmera <span className="font-mono">{hostOf(c.rtsp) || "sem RTSP"}</span>
+                      </p>
+                      {/* quadra da câmera, explícita e com atalho pra mudar */}
+                      <button
+                        type="button"
+                        onClick={() => setMoving(c.court_key)}
+                        className="mt-1 inline-flex max-w-full items-center gap-1.5 rounded-md bg-white/5 px-2 py-0.5 text-xs text-zinc-300 transition hover:bg-white/10"
+                        title="Mudar a câmera de quadra"
+                      >
+                        <MapPin className="size-3 shrink-0 text-zinc-500" />
+                        <span>
+                          Quadra <strong className="text-white">{courtName(c.court_key)}</strong>
+                        </span>
+                        <span className="text-zinc-500">· mudar</span>
+                      </button>
+                      <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px]">
+                        <span className="truncate font-mono text-zinc-600">{c.court_key}</span>
+                        {hostOf(c.rtsp) && (
+                          <a
+                            href={camPageUrl(hostOf(c.rtsp))}
+                            target="_blank"
+                            rel="noreferrer"
+                            title={CAM_PAGE_HINT}
+                            className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:underline"
+                          >
+                            <ExternalLink className="size-3" /> Página da câmera
+                          </a>
+                        )}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={dirty || busy(clipCmd)}
+                      title={dirty ? "Grave as alterações antes" : "A Pi grava os últimos segundos dessa câmera e envia"}
+                      onClick={() => {
+                        setClipCourt(c.court_key);
+                        send.mutate({ type: "trigger_clip", args: { court_key: c.court_key }, slot: "clip" });
+                      }}
+                    >
+                      <Circle className="size-3 fill-red-500 text-red-500" /> Disparar replay
+                    </Button>
+                    <ActionMenu
+                      size="sm"
+                      label={`Mais ações da câmera ${courtName(c.court_key)}`}
+                      items={[
+                        ...(brand
+                          ? [
+                              {
+                                label: "Ajustar vídeo",
+                                icon: SlidersHorizontal,
+                                hint: "1280×720, 20 fps, H.264, quadro-chave 2 s (usa a senha que a Pi já tem)",
+                                disabled: busy(videoCmd),
+                                onClick: async () => {
+                                  const ok = await confirm({
+                                    title: `Ajustar o vídeo da câmera da “${courtName(c.court_key)}”?`,
+                                    body: "A Pi deixa a câmera na faixa ideal. A imagem dela pisca uns segundos.",
+                                    confirmLabel: "Ajustar vídeo",
+                                  });
+                                  if (!ok) return;
+                                  setVideoCourt(c.court_key);
+                                  send.mutate({
+                                    type: "camera_config",
+                                    args: { action: "video", ip: hostOf(c.rtsp), brand, password: "" },
+                                    slot: "video",
+                                  });
+                                },
+                              },
+                            ]
+                          : []),
+                        ...(hostOf(c.rtsp)
+                          ? [{ label: "Abrir página da câmera", icon: ExternalLink, href: camPageUrl(hostOf(c.rtsp)), hint: "Precisa estar na rede das câmeras" }]
+                          : []),
+                        { label: "Mudar de quadra", icon: ArrowLeftRight, hint: "Outra quadra da arena (troca se ela já tiver câmera)", onClick: () => setMoving(c.court_key) },
+                        { label: "Remover câmera", icon: Trash2, danger: true, onClick: () => void remove(c.court_key) },
+                      ]}
+                    />
+                  </div>
+
+                  <StreamLine s={streams[c.court_key]} />
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+                    <span className="text-xs font-semibold text-zinc-500">Botões</span>
+                    {btns.length === 0 && <span className="text-xs text-amber-300">nenhum</span>}
+                    {btns.map((b) => (
+                      <span key={b.rf} className="inline-flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
+                        <Radio className="size-3 text-zinc-500" />
+                        {b.rf}
+                        <button type="button" aria-label={`Remover botão ${b.rf}`} className="text-zinc-500 hover:text-red-300" onClick={() => removeButton(b.rf)}>
+                          <X className="size-3" />
+                        </button>
+                      </span>
+                    ))}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={busy(learnCmd)}
+                      onClick={() => {
+                        setLearnCourt(c.court_key);
+                        setLearnNote("");
+                        send.mutate({ type: "rf_learn", slot: "learn" });
+                      }}
+                    >
+                      <Plus className="size-3.5" /> Cadastrar botão
+                    </Button>
+                    <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500">
+                      Girar
+                      <select className={`${inputCls} w-20 py-1`} value={Number(c.rotation ?? 0)} onChange={(e) => setRot(c.court_key, Number(e.target.value))}>
+                        {[0, 90, 180, 270].map((r) => (
+                          <option key={r} value={r}>
+                            {r}°
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {/* resultados das ações desta câmera, aqui mesmo */}
+                  {learnCourt === c.court_key && (learnCmd || learnNote) && (
+                    <div>
+                      {learnCmd?.status === "pending" && <p className="text-xs text-amber-300">Preparando pra escutar o botão (até 1 min)…</p>}
+                      {learning && learnCmd?.status === "sent" && (
+                        <p className="text-sm font-semibold text-sky-300">Aperte agora o botão da quadra “{courtName(learnCourt)}” (60 s).</p>
+                      )}
+                      {learnNote && <p className="text-xs text-zinc-300">{learnNote}</p>}
+                    </div>
+                  )}
+                  {clipCourt === c.court_key && clipCmd && (
+                    <div>
+                      <StatusLine cmd={clipCmd} waiting={`Gravando replay da “${courtName(clipCourt)}”…`} />
+                      {clip && !clip.ok && <ErrorNote>{clip.reason}</ErrorNote>}
+                      {clip?.ok && (
+                        <p className="text-xs text-ready">
+                          Replay gravado{clip.enviado ? " e enviado" : " (na fila de envio)"}.{" "}
+                          {clip.court_key && (
+                            <a className="text-sky-300 hover:underline" href={courtHref(venueKey, clip.court_key)} target="_blank" rel="noreferrer">
+                              Ver na página da quadra
+                            </a>
+                          )}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                  {videoCourt === c.court_key && videoCmd && (
+                    <div>
+                      <StatusLine cmd={videoCmd} waiting={`Ajustando o vídeo da “${courtName(videoCourt)}”…`} />
+                      {videoRes && (
+                        <div className={`text-xs ${videoRes.ok ? "text-ready" : "text-red-300"}`}>
+                          {(videoRes.steps ?? []).map((t) => (
+                            <p key={t}>✓ {t}</p>
+                          ))}
+                          {!videoRes.ok && <p>✗ {videoRes.reason}</p>}
+                          {videoRes.ok && dirty && <p className="text-amber-300">O caminho do vídeo mudou — clique em Gravar na Pi.</p>}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </Section>
+
+      {/* -------------------------------------------- adicionar (passo a passo) */}
+      <Section title="Adicionar câmera" description="Encontre a câmera na porta das câmeras, teste usuário e senha e escolha a quadra.">
+        <Panel>
+          <ol>
+            <Step n={1} title="Encontrar a câmera" done={Boolean(form.ip)}>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button size="sm" loading={send.isPending && send.variables?.slot === "scan"} onClick={() => send.mutate({ type: "scan_cameras", slot: "scan" })}>
+                  <Search className="size-3.5" /> Procurar câmeras
+                </Button>
+                <span className="text-xs text-zinc-500">ou digite o IP no passo 2.</span>
+              </div>
+              <div className="mt-2">
+                <StatusLine cmd={byId(ids.scan)} waiting="Procurando na porta das câmeras (~30 s)…" />
+              </div>
+              {scan && !scan.ok && <ErrorNote>{scan.reason}</ErrorNote>}
+              {scan?.ok && (
+                <ul className="mt-2 divide-y divide-line rounded-lg border border-line">
+                  {(scan.devices ?? []).length === 0 && (
+                    <li className="px-3 py-2 text-xs text-zinc-500">Nada respondeu na porta das câmeras. Confira o switch e a energia (PoE).</li>
+                  )}
+                  {(scan.devices ?? []).map((d) => (
+                    <li key={d.ip + (d.mac ?? "")} className="flex flex-wrap items-center gap-2 px-3 py-2 text-sm">
+                      <span className="font-mono text-zinc-100">{d.ip}</span>
+                      <span className="text-xs text-zinc-500">{d.label || d.vendor || "desconhecido"}</span>
+                      {d.likely_camera && <Badge tone="blue">câmera</Badge>}
+                      {d.configured_as && <Badge tone="ready">já é {courtName(d.configured_as)}</Badge>}
+                      {dupIps.has(d.ip) && <Badge tone="red">IP repetido — deixe só uma ligada</Badge>}
+                      {d.activated === false && <Badge tone="amber">nunca usada (sem senha)</Badge>}
+                      {!d.in_subnet && <Badge tone="amber">fora da faixa</Badge>}
+                      <span className="ml-auto flex gap-1.5">
+                        {(d.ports.includes(80) || d.ports.includes(443)) && (
+                          <a href={camPageUrl(d.ip, d.ports)} target="_blank" rel="noreferrer" title={CAM_PAGE_HINT} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-sky-300 hover:bg-white/5">
+                            <ExternalLink className="size-3" /> Página
+                          </a>
+                        )}
+                        {(!d.in_subnet || d.activated === false) && !dupIps.has(d.ip) && (
+                          <Button size="sm" onClick={() => openConfig(d)}>
+                            Configurar
+                          </Button>
+                        )}
+                        {d.in_subnet && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            onClick={() => {
+                              setForm((f) => ({ ...f, ip: d.ip, brand: brandFromScan(`${d.brand} ${d.vendor} ${d.label}`), mac: d.mac ?? "" }));
+                              setIds((s) => ({ ...s, test: undefined }));
+                            }}
+                          >
+                            Usar
+                          </Button>
+                        )}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
+              {cfgDev && (
+                <div className="mt-3 flex flex-col gap-3 rounded-lg border border-sky-900/60 bg-sky-950/20 p-3">
+                  <div className="flex items-center justify-between">
+                    <p className="text-sm font-semibold text-zinc-100">
+                      Configurar {cfgDev.label || "câmera"}{" "}
+                      <span className="font-mono text-xs text-zinc-500">
+                        {cfgDev.ip} · {cfgDev.mac}
+                      </span>
+                    </p>
+                    <button type="button" aria-label="Fechar" className="text-zinc-500 hover:text-zinc-200" onClick={() => setCfgDev(null)}>
+                      <X className="size-4" />
+                    </button>
+                  </div>
+                  <p className="text-xs text-zinc-400">
+                    {cfgDev.activated === false
+                      ? "Câmera nunca usada: crie a senha dela (8 a 16 caracteres, com 2 tipos: letras, números, símbolos). Anote — é a senha do usuário admin."
+                      : "Senha atual da câmera (usuário admin)."}
+                  </p>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <input
+                      className={inputCls}
+                      type="password"
+                      autoComplete="new-password"
+                      placeholder={cfgDev.activated === false ? "Senha nova" : "Senha da câmera"}
+                      value={cfgForm.password}
+                      onChange={(e) => setCfgForm({ ...cfgForm, password: e.target.value })}
+                    />
+                    {cfgDev.activated === false && (
+                      <input
+                        className={inputCls}
+                        type="password"
+                        autoComplete="new-password"
+                        placeholder="Repita a senha"
+                        value={cfgForm.password2}
+                        onChange={(e) => setCfgForm({ ...cfgForm, password2: e.target.value })}
+                      />
+                    )}
+                    <input
+                      className={inputCls}
+                      placeholder="IP novo (ex.: 192.168.10.12)"
+                      value={cfgForm.new_ip}
+                      onChange={(e) => setCfgForm({ ...cfgForm, new_ip: e.target.value.trim() })}
+                    />
+                    <select className={inputCls} value={cfgForm.brand} onChange={(e) => setCfgForm({ ...cfgForm, brand: e.target.value })}>
+                      <option value="">Marca da câmera…</option>
+                      <option value="hikvision">Hikvision / HiLook</option>
+                      <option value="intelbras">Intelbras / Dahua</option>
+                    </select>
+                    <label className="flex items-center gap-2 text-xs text-zinc-300 sm:col-span-2">
+                      <input type="checkbox" checked={cfgForm.video} onChange={(e) => setCfgForm({ ...cfgForm, video: e.target.checked })} />
+                      Ajustar vídeo pra Pi (1280×720, 20 fps, H.264, quadro-chave 2 s)
+                    </label>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button size="sm" variant="primary" loading={send.isPending && send.variables?.slot === "config"} disabled={busy(configCmd)} onClick={applyConfig}>
+                      Aplicar configuração
+                    </Button>
+                    <span className="text-xs text-zinc-500">
+                      {cfgDev.activated === false ? "Ativa, " : ""}ajusta o vídeo e muda o IP (~1–2 min; a câmera reinicia).
+                    </span>
+                  </div>
+                  <StatusLine cmd={configCmd} waiting="A Pi está configurando a câmera (até 2 min)…" />
+                  {configRes && (
+                    <div className={`text-xs ${configRes.ok ? "text-ready" : "text-red-300"}`}>
+                      {(configRes.steps ?? []).map((t) => (
+                        <p key={t}>✓ {t}</p>
+                      ))}
+                      {!configRes.ok && <p>✗ {configRes.reason}</p>}
+                      {configRes.ok && <p className="font-semibold">Pronto. O passo 2 já foi preenchido — clique em Testar.</p>}
+                    </div>
+                  )}
+                </div>
+              )}
+            </Step>
+
+            <Step n={2} title="Testar usuário e senha" done={Boolean(test?.ok)}>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <input className={inputCls} placeholder="IP da câmera (ex.: 192.168.10.12)" value={form.ip} onChange={(e) => setForm({ ...form, ip: e.target.value.trim(), mac: "" })} />
+                <select className={inputCls} value={form.brand} onChange={(e) => setForm({ ...form, brand: e.target.value })} aria-label="Marca">
+                  {BRANDS.map((b) => (
+                    <option key={b.v} value={b.v}>
+                      {b.t}
+                    </option>
+                  ))}
+                </select>
+                <input className={inputCls} placeholder="Usuário" autoComplete="off" value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} />
+                <div className="relative">
+                  <input
+                    className={`${inputCls} w-full pr-9`}
+                    type={showPass ? "text" : "password"}
+                    autoComplete="off"
+                    placeholder="Senha da câmera"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
+                  />
+                  <button
+                    type="button"
+                    aria-label={showPass ? "Esconder senha" : "Mostrar senha"}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+                    onClick={() => setShowPass((v) => !v)}
+                  >
+                    {showPass ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                  </button>
+                </div>
+                <input
+                  className={`${inputCls} sm:col-span-2`}
+                  placeholder="Caminho RTSP (opcional, ex.: /Streaming/Channels/102)"
+                  value={form.path}
+                  onChange={(e) => setForm({ ...form, path: e.target.value.trim() })}
+                />
+              </div>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="primary"
+                  disabled={!form.ip || !form.user}
+                  loading={send.isPending && send.variables?.slot === "test"}
+                  onClick={() =>
+                    send.mutate({
+                      type: "test_camera",
+                      args: { ip: form.ip, user: form.user, password: form.password, brand: form.brand, path: form.path },
+                      slot: "test",
+                    })
+                  }
+                >
+                  Testar
+                </Button>
+                <span className="text-xs text-zinc-500">Para no primeiro erro de senha (não bloqueia a câmera).</span>
+              </div>
+              <div className="mt-2">
+                <StatusLine cmd={testCmd} waiting="A Pi está abrindo o vídeo…" />
+              </div>
+              {test && !test.ok && <ErrorNote>{test.reason}</ErrorNote>}
+              {test?.ok && (
+                <div className="mt-2 flex flex-col gap-2">
+                  {testImg && (
+                    <img
+                      src={`/admin/devices/${device.id}/commands/${testCmd!.id}/files/${encodeURIComponent(testImg.name)}`}
+                      alt="Quadro da câmera"
+                      className="max-w-md rounded-lg border border-line"
+                    />
+                  )}
+                  <p className="text-xs text-ready">
+                    Funcionou: <code>{test.rtsp}</code>
+                  </p>
+                  <StreamLine s={test.stream} />
+                </div>
+              )}
+            </Step>
+
+            <Step n={3} title="Escolher a quadra e adicionar">
+              {!test?.ok ? (
+                <p className="text-xs text-zinc-500">Disponível depois que o teste funcionar.</p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
+                    <select className={inputCls} value={court} onChange={(e) => setCourt(e.target.value)} aria-label="Quadra">
+                      <option value="">Quadra…</option>
+                      {freeCourts.map((c) => (
+                        <option key={c.id} value={c.public_key}>
+                          {c.name}
+                        </option>
+                      ))}
+                      <option value="__new">+ Nova quadra</option>
+                    </select>
+                    {court === "__new" ? (
+                      <input className={inputCls} placeholder="Nome da quadra nova" value={newCourt} onChange={(e) => setNewCourt(e.target.value)} />
+                    ) : (
+                      <select className={inputCls} value={rotation} onChange={(e) => setRotation(Number(e.target.value))} aria-label="Girar">
+                        {[0, 90, 180, 270].map((r) => (
+                          <option key={r} value={r}>
+                            girar {r}°
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    <Button size="sm" variant="primary" loading={addCam.isPending} onClick={() => addCam.mutate()}>
+                      Adicionar à lista
+                    </Button>
+                  </div>
+                  <p className="text-xs text-zinc-500">
+                    Depois clique em <strong>Gravar na Pi</strong> (faixa amarela no topo). O botão RF da quadra nova: <strong>Cadastrar botão</strong> no cartão
+                    dela.
+                  </p>
+                  {addErr && <ErrorNote>{addErr}</ErrorNote>}
+                </div>
+              )}
+            </Step>
+          </ol>
+        </Panel>
+      </Section>
+      {moving && cfg && (
+        <MoveCameraModal
+          from={moving}
+          host={hostOf(cfg.cameras.find((c) => c.court_key === moving)?.rtsp ?? "")}
+          cfg={cfg}
+          courts={courts}
+          venueId={device.venue_id}
+          courtName={courtName}
+          onClose={() => setMoving(null)}
+          onApply={(to, withButtons) => {
+            moveCamera(moving, to, withButtons);
+            setMoving(null);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+function MoveCameraModal({
+  from,
+  host,
+  cfg,
+  courts,
+  venueId,
+  courtName,
+  onClose,
+  onApply,
+}: {
+  from: string;
+  host: string;
+  cfg: Cfg;
+  courts: VenueDetail["courts"];
+  venueId: string;
+  courtName: (key: string) => string;
+  onClose: () => void;
+  onApply: (to: string, withButtons: boolean) => void;
+}) {
+  const qc = useQueryClient();
+  const [to, setTo] = useState("");
+  const [newName, setNewName] = useState("");
+  const [withButtons, setWithButtons] = useState(false);
+  const options = courts.filter((c) => c.public_key !== from);
+  const occupant = (key: string) => cfg.cameras.find((c) => c.court_key === key);
+  const fromButtons = cfg.buttons.filter((b) => b.court_key === from);
+  const target = to && to !== "__new" ? occupant(to) : undefined;
+  const create = useMutation({
+    mutationFn: () => adminFetch<{ id: string; public_key: string }>(`/venues/${venueId}/courts`, "POST", { name: newName.trim() }),
+    onSuccess: async (r) => {
+      await qc.invalidateQueries({ queryKey: ["venue", venueId] });
+      onApply(r.public_key, withButtons);
+    },
+  });
+  const apply = () => (to === "__new" ? create.mutate() : onApply(to, withButtons));
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Mudar câmera de quadra"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button variant="primary" disabled={!to || (to === "__new" && !newName.trim())} loading={create.isPending} onClick={apply}>
+            {target ? "Trocar as câmeras" : "Mudar de quadra"}
+          </Button>
+        </>
+      }
+    >
+      <p className="mb-3 text-sm text-zinc-400">
+        Câmera <span className="font-mono text-zinc-200">{host || "sem RTSP"}</span>, hoje na quadra{" "}
+        <strong className="text-white">{courtName(from)}</strong>. Vale depois de “Gravar na Pi”.
+      </p>
+      <fieldset className="flex flex-col gap-1.5">
+        <legend className="mb-1.5 text-xs font-semibold text-zinc-400">Levar pra quadra</legend>
+        {options.map((c) => {
+          const occ = occupant(c.public_key);
+          return (
+            <label key={c.id} className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm ${to === c.public_key ? "border-white/50 bg-white/5" : "border-line"}`}>
+              <input type="radio" name="to" checked={to === c.public_key} onChange={() => setTo(c.public_key)} />
+              <span className="flex-1 font-semibold text-zinc-100">{c.name}</span>
+              {occ ? (
+                <span className="text-xs text-amber-300">
+                  tem a câmera <span className="font-mono">{hostOf(occ.rtsp)}</span> → troca
+                </span>
+              ) : (
+                <span className="text-xs text-zinc-500">sem câmera</span>
+              )}
+            </label>
+          );
+        })}
+        <label className={`flex cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-sm ${to === "__new" ? "border-white/50 bg-white/5" : "border-line"}`}>
+          <input type="radio" name="to" checked={to === "__new"} onChange={() => setTo("__new")} />
+          <span className="font-semibold text-zinc-100">Nova quadra</span>
+          {to === "__new" && (
+            <input className={`${inputCls} ml-auto max-w-56 py-1`} placeholder="Nome da quadra" value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus />
+          )}
+        </label>
+      </fieldset>
+
+      <label className="mt-4 flex items-start gap-2 text-sm text-zinc-300">
+        <input type="checkbox" className="mt-1" checked={withButtons} onChange={(e) => setWithButtons(e.target.checked)} />
+        <span>
+          Levar os botões RF junto{fromButtons.length ? ` (${fromButtons.map((b) => b.rf).join(", ")})` : ""}
+          <span className="block text-xs text-zinc-500">
+            O controle fica na quadra, então normalmente ele não muda. Marque só se o botão também estava cadastrado na quadra errada.
+          </span>
+        </span>
+      </label>
+      {to && !target && !withButtons && fromButtons.length > 0 && (
+        <p className="mt-3 text-xs text-amber-300">
+          A quadra {courtName(from)} fica sem câmera: o botão dela não vai gerar replay até ter uma câmera de novo.
+        </p>
+      )}
+      {create.error && (
+        <div className="mt-3">
+          <ErrorNote>{errorText(create.error)}</ErrorNote>
+        </div>
+      )}
+    </Modal>
+  );
+}
