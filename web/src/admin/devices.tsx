@@ -154,6 +154,31 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
 
 const ENCODER_LABEL: Record<string, string> = { sw: "processador", hw: "chip de vídeo", hw2: "chip de vídeo (dec+enc)" };
 
+/** RAM (agent ≥ 0.11.3): livre agora/mínimo 1 h, serviço (agent + ffmpegs + buffer) contra o limite do systemd. */
+function MemLine({ p }: { p: DevicePayload | null | undefined }) {
+  const m = p?.mem;
+  if (!m || m.avail_mb == null) return null;
+  const tight =
+    (m.avail_min_1h_mb != null && m.avail_min_1h_mb < 150) ||
+    (m.svc_limit_mb != null && m.svc_max_1h_mb != null && m.svc_max_1h_mb >= m.svc_limit_mb * 0.8);
+  const title = [
+    `RAM livre agora ${m.avail_mb} MB de ${m.total_mb} MB; menor na última hora ${m.avail_min_1h_mb ?? "?"} MB`,
+    m.enc_avail_min_mb != null ? `menor gerando replay ${m.enc_avail_min_mb} MB` : null,
+    `serviço agora ${m.svc_mb ?? "?"} MB; maior na última hora ${m.svc_max_1h_mb ?? "?"} MB; pico desde que o agent subiu ${m.svc_peak_mb ?? "?"} MB; limite ${m.svc_limit_mb ?? "sem"} MB`,
+    `buffer (/dev/shm) ${m.shm_mb ?? "?"} MB, maior na última hora ${m.shm_max_1h_mb ?? "?"} MB`,
+    `swap em uso ${m.swap_used_mb ?? 0} MB`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <p className={`text-[11px] ${tight ? "text-amber-300" : "text-zinc-400"}`} title={title}>
+      RAM: {m.avail_mb} MB livres (mín. 1 h {m.avail_min_1h_mb ?? "?"}) · serviço {m.svc_mb ?? "?"}
+      {m.svc_limit_mb ? `/${m.svc_limit_mb}` : ""} MB (pico {m.svc_peak_mb ?? m.svc_max_1h_mb ?? "?"}) · buffer {m.shm_mb ?? "?"} MB
+      {m.swap_used_mb ? ` · swap ${m.swap_used_mb} MB` : ""}
+    </p>
+  );
+}
+
 /** Tempos de replay (agent ≥ 0.11.0): o que o jogador espera entre apertar e o vídeo ficar pronto. */
 function ClipTimes({ p }: { p: DevicePayload | null | undefined }) {
   const c = p?.clips;
@@ -267,6 +292,7 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                   <p className="font-mono text-[11px] text-zinc-600">{d.id.slice(0, 8)}</p>
                   {uplinkText(p) && <p className="text-[11px] text-zinc-400">internet: {uplinkText(p)}</p>}
                   <ClipTimes p={p} />
+                  <MemLine p={p} />
                   {p?.net && (
                     <p className="font-mono text-[11px] text-zinc-500">
                       {Object.entries(p.net)

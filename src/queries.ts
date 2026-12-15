@@ -59,6 +59,9 @@ export type Issue = { code: string; text: string };
  */
 /** Acima disso o LED do botão já pode ter desistido (60 s) e o jogador acha que não gravou. */
 const CLIP_SLOW_S = 45;
+/** RAM livre abaixo disso (mínimo da última hora) ou serviço acima de 90% do MemoryMax → alerta. */
+const MEM_AVAIL_MIN_MB = 100;
+const MEM_SVC_RATIO = 0.9;
 
 export function payloadIssueList(p: Row | null): Issue[] {
   if (!p) return [];
@@ -93,6 +96,18 @@ export function payloadIssueList(p: Row | null): Issue[] {
   const clips = p.clips as Row | undefined;
   if (clips && typeof clips.max_total_s === "number" && clips.max_total_s > CLIP_SLOW_S) {
     issues.push({ code: "clips_slow", text: `replay demorou até ${Math.round(clips.max_total_s)} s (1 h)` });
+  }
+  // agent ≥ 0.11.3: RAM. Buffer em /dev/shm é RAM e conta no MemoryMax do serviço (500 MB).
+  const mem = p.mem as Row | undefined;
+  if (mem) {
+    const availMin = typeof mem.avail_min_1h_mb === "number" ? mem.avail_min_1h_mb : null;
+    const svcMax = typeof mem.svc_max_1h_mb === "number" ? mem.svc_max_1h_mb : null;
+    const limit = typeof mem.svc_limit_mb === "number" ? mem.svc_limit_mb : null;
+    if (availMin != null && availMin < MEM_AVAIL_MIN_MB) {
+      issues.push({ code: "memory", text: `pouca RAM livre (mínimo ${availMin} MB na última hora)` });
+    } else if (svcMax != null && limit && svcMax >= limit * MEM_SVC_RATIO) {
+      issues.push({ code: "memory", text: `serviço perto do limite de memória (${svcMax} de ${limit} MB)` });
+    }
   }
   return issues;
 }

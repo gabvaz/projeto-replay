@@ -40,6 +40,7 @@ import {
   writeSync,
   readdirSync,
   readFileSync,
+  statfsSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -147,6 +148,7 @@ let busy = false;
 let replaysPending = 0;
 const courtCooldownUntil = new Map();
 let encodeChain = Promise.resolve();
+let encodeRunning = false; // algo pesado (replay, autoteste, teste de desempenho) gerando agora
 let lastButtonHb = 0;
 let uploadFailures = 0;
 let nextUploadAt = 0;
@@ -1293,7 +1295,14 @@ function clipStats() {
 }
 
 function enqueueEncode(fn) {
-  const run = encodeChain.then(fn);
+  const run = encodeChain.then(async () => {
+    encodeRunning = true;
+    try {
+      return await fn();
+    } finally {
+      encodeRunning = false;
+    }
+  });
   encodeChain = run.catch(() => {});
   return run;
 }
@@ -2164,6 +2173,102 @@ function onReserve() {
   return Boolean(n.wifi?.reserve && n.uplink && /^wl/.test(n.uplink));
 }
 
+/* ---------------------------------------------------- memória (RAM) */
+
+/**
+ * Amostra a cada 5 s, guarda 1 h: RAM disponível da Pi, memória do serviço (cgroup do systemd — inclui
+ * agent, ffmpegs e o buffer em /dev/shm, que é RAM e conta no MemoryMax) e o buffer em si.
+ * `memory.peak` do cgroup pega até pico de 1 s que a amostragem perderia (zera quando o serviço reinicia).
+ */
+const MEM_SAMPLE_MS = 5000;
+const memSamples = [];
+const CGROUP_DIR = (() => {
+  if (!IS_LINUX) return null;
+  try {
+    const line = readFileSync("/proc/self/cgroup", "utf8").split("\n").find((l) => l.startsWith("0::"));
+    return line ? path.join("/sys/fs/cgroup", line.slice(3).trim()) : null;
+  } catch {
+    return null;
+  }
+})();
+
+function readCgroup(name) {
+  if (!CGROUP_DIR) return null;
+  try {
+    const v = readFileSync(path.join(CGROUP_DIR, name), "utf8").trim();
+    return v === "max" ? null : Number(v);
+  } catch {
+    return null;
+  }
+}
+
+function readMeminfo() {
+  try {
+    const kb = {};
+    for (const l of readFileSync("/proc/meminfo", "utf8").split("\n")) {
+      const m = l.match(/^(\w+):\s+(\d+)/);
+      if (m) kb[m[1]] = Number(m[2]);
+    }
+    return kb;
+  } catch {
+    return null;
+  }
+}
+
+const TMPFS_MAGIC = 0x01021994;
+/** Uso do /dev/shm (onde fica o buffer). Só quando o buffer está em RAM (tmpfs); no disco não é memória. */
+function shmUsedBytes() {
+  try {
+    const st = statfsSync(BUFFER_ROOT);
+    if (st.type !== TMPFS_MAGIC) return null;
+    return (st.blocks - st.bfree) * st.bsize;
+  } catch {
+    return null;
+  }
+}
+
+function sampleMemory() {
+  const mi = readMeminfo();
+  if (!mi) return;
+  memSamples.push({
+    t: Date.now(),
+    avail: mi.MemAvailable * 1024,
+    swap: (mi.SwapTotal - mi.SwapFree) * 1024,
+    svc: readCgroup("memory.current"),
+    shm: shmUsedBytes(),
+    enc: encodeRunning,
+  });
+  const cut = Date.now() - 3600_000;
+  while (memSamples.length && memSamples[0].t < cut) memSamples.shift();
+}
+
+function memSummary() {
+  const mi = readMeminfo();
+  if (!mi) return undefined;
+  const mb = (b) => (b == null ? null : Math.round(b / 1048576));
+  const vals = (k, xs) => xs.map((x) => x[k]).filter((v) => typeof v === "number");
+  const min = (k, xs = memSamples) => (vals(k, xs).length ? Math.min(...vals(k, xs)) : null);
+  const max = (k, xs = memSamples) => (vals(k, xs).length ? Math.max(...vals(k, xs)) : null);
+  const enc = memSamples.filter((x) => x.enc);
+  return {
+    total_mb: mb(mi.MemTotal * 1024),
+    avail_mb: mb(mi.MemAvailable * 1024),
+    avail_min_1h_mb: mb(min("avail")),
+    swap_used_mb: mb((mi.SwapTotal - mi.SwapFree) * 1024),
+    swap_max_1h_mb: mb(max("swap")),
+    svc_mb: mb(readCgroup("memory.current")),
+    svc_max_1h_mb: mb(max("svc")),
+    svc_peak_mb: mb(readCgroup("memory.peak")),
+    svc_limit_mb: mb(readCgroup("memory.max")),
+    shm_mb: mb(shmUsedBytes()),
+    shm_max_1h_mb: mb(max("shm")),
+    // durante geração de replay (o momento mais pesado)
+    enc_avail_min_mb: enc.length ? mb(min("avail", enc)) : null,
+    enc_svc_max_mb: enc.length ? mb(max("svc", enc)) : null,
+    samples: memSamples.length,
+  };
+}
+
 function readPiHealth() {
   const out = {};
   try {
@@ -2210,6 +2315,7 @@ async function sendHeartbeat() {
     queue_len: (await listOutbox()).length,
     ffmpeg_restarts: ffmpegRestarts,
     ffmpeg_restarts_1h: ffmpegRestarts1h,
+    mem: memSummary(),
     // logo depois de ligar o ESP ainda está conectando: não reporta "botão sem sinal" nos 1ºs 90 s
     ...(BUTTON_SERIAL && process.uptime() > 90 ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS } : {}),
     load1: loadavg()[0],
@@ -2487,13 +2593,22 @@ function startKeyboard() {
   log("teclas: Enter/Espaço/R = replay · Ctrl+C = sair");
 }
 
+/**
+ * Sair de verdade. `process.exit` trava enquanto a leitura da porta do botão (fs em tty, thread do libuv
+ * bloqueada em read) não volta — o systemd esperava 10 s e matava (SIGKILL); e depois de um erro fatal o
+ * agent ficava parado sem sair, sem o systemd reiniciar. Dá 300 ms pro log sair e encerra com SIGKILL.
+ */
+function hardExit() {
+  setTimeout(() => process.kill(process.pid, "SIGKILL"), 300);
+}
+
 function shutdown() {
   log("shutdown");
   stopping = true;
   for (const state of buffers.values()) {
     if (state.proc && !state.proc.killed) state.proc.kill("SIGTERM");
   }
-  process.exit(0);
+  hardExit();
 }
 
 process.on("SIGINT", shutdown);
@@ -2502,7 +2617,7 @@ process.on("uncaughtException", (err) => {
   log("erro fatal:", err.stack ?? err);
   stopping = true;
   for (const state of buffers.values()) state.proc?.kill("SIGKILL");
-  process.exit(1);
+  hardExit();
 });
 process.on("unhandledRejection", (err) => {
   log("promise rejeitada:", err?.stack ?? err);
@@ -2530,6 +2645,8 @@ startStallWatch();
 startHttp();
 startKeyboard();
 startSerial();
+sampleMemory();
+setInterval(sampleMemory, MEM_SAMPLE_MS).unref();
 startHeartbeat();
 startUploadLoop();
 // autoteste do codificador (chip de vídeo × processador): depois do buffer esquentar, na fila de geração

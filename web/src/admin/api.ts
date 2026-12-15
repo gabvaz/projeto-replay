@@ -88,6 +88,23 @@ export type DevicePayload = {
   load1?: number;
   mem_free_mb?: number;
   mem_total_mb?: number;
+  /** agent ≥ 0.11.3: RAM da Pi e do serviço (cgroup: agent + ffmpegs + buffer em /dev/shm), amostrada a cada 5 s. */
+  mem?: {
+    total_mb: number | null;
+    avail_mb: number | null;
+    avail_min_1h_mb: number | null;
+    swap_used_mb: number | null;
+    swap_max_1h_mb: number | null;
+    svc_mb: number | null;
+    svc_max_1h_mb: number | null;
+    svc_peak_mb: number | null;
+    svc_limit_mb: number | null;
+    shm_mb: number | null;
+    shm_max_1h_mb: number | null;
+    enc_avail_min_mb: number | null;
+    enc_svc_max_mb: number | null;
+    samples: number;
+  };
   uptime_s?: number;
   queue_len?: number;
   button_alive?: boolean;
