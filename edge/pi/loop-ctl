@@ -73,6 +73,14 @@ PY
     echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); agent reinicia em 3 s"
     ;;
 
+  camcfg)
+    # Configurar câmera (ativar / IP / vídeo) — painel › Câmeras › Configurar. JSON no stdin (senha fora do argv).
+    T=/opt/replay/bin/loop_camcfg.py
+    [[ -f "$T" ]] || { echo '{"ok":false,"reason":"falta loop_camcfg.py — rode “Atualizar scripts”"}'; exit 0; }
+    log "camcfg"
+    LOOP_IFACE="$(eth_name)" timeout 240 python3 "$T"
+    ;;
+
   scan-cams)
     # Descoberta de câmeras só na porta das câmeras (painel → Procurar câmeras). Precisa de root (ARP/multicast).
     T=/opt/replay/bin/loop_discover.py
@@ -167,7 +175,7 @@ PY
     for f in "$SRC"/*; do
       name=$(basename "$f")
       case "$name" in
-        loop-netwatch|loop-ctl|loop-guard|loop_discover.py) ;;
+        loop-netwatch|loop-ctl|loop-guard|loop_discover.py|loop_camcfg.py) ;;
         *) echo "ignorado: $name" ; continue ;;
       esac
       if [[ "$name" == *.py ]]; then
@@ -255,7 +263,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|wifi-save|install-tools|diag|selftest|eth-name" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

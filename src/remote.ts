@@ -26,6 +26,7 @@ export const COMMAND_TYPES = [
   "test_camera",
   "rf_learn",
   "trigger_clip",
+  "camera_config",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -64,11 +65,12 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 const redactRtsp = (s: string) => s.replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
 
 /** Tipos cujo args leva senha: mascarados na listagem e apagados do banco quando a Pi recebe. */
-const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras"]);
+const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras", "camera_config"]);
 
 function maskArgs(type: string, args: Row | null): Row | null {
   if (!args) return args;
-  if (type === "wifi_save" || type === "test_camera") return { ...args, password: args.password ? "***" : "" };
+  if (type === "wifi_save" || type === "test_camera" || type === "camera_config")
+    return { ...args, password: args.password ? "***" : "" };
   if (type === "set_cameras") return JSON.parse(redactRtsp(JSON.stringify(args))) as Row;
   return args;
 }
@@ -206,6 +208,21 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     const port = Number(a.port) || 554;
     if (port < 1 || port > 65535) return c.json({ error: "invalid_port" }, 400);
     args = { ip, port, user, password, path, brand };
+  }
+  if (type === "camera_config") {
+    const a = body.args ?? {};
+    const ipRe = /^(\d{1,3})(\.\d{1,3}){3}$/;
+    const ip = typeof a.ip === "string" ? a.ip.trim() : "";
+    const newIp = typeof a.new_ip === "string" ? a.new_ip.trim() : "";
+    if (!ipRe.test(ip) || (newIp && !ipRe.test(newIp))) return c.json({ error: "invalid_ip" }, 400);
+    const action = ["configure", "video"].includes(String(a.action)) ? String(a.action) : "configure";
+    const brand = String(a.brand ?? "").toLowerCase();
+    if (!["hikvision", "hilook", "intelbras", "dahua"].includes(brand)) return c.json({ error: "unsupported_brand" }, 400);
+    const user = typeof a.user === "string" && a.user ? a.user : "admin";
+    const password = typeof a.password === "string" ? a.password : "";
+    if (user.length > 64 || password.length > 64) return c.json({ error: "invalid_credentials" }, 400);
+    const mac = typeof a.mac === "string" && /^([0-9a-f]{2}:){5}[0-9a-f]{2}$/i.test(a.mac) ? a.mac.toLowerCase() : "";
+    args = { action, ip, new_ip: newIp, brand, user, password, mac, video: a.video !== false };
   }
   if (type === "trigger_clip") {
     const key = typeof body.args?.court_key === "string" ? body.args.court_key.trim() : "";

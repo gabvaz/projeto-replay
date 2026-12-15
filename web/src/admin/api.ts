@@ -116,7 +116,8 @@ export type CommandType =
   | "scan_cameras"
   | "test_camera"
   | "rf_learn"
-  | "trigger_clip";
+  | "trigger_clip"
+  | "camera_config";
 
 export type DeviceCommand = {
   id: string;
@@ -323,6 +324,11 @@ export const ERROR_LABEL: Record<string, string> = {
   invoice_not_open: "Fatura não está em aberto",
   confirm_name_mismatch: "Digite o nome da arena exatamente como aparece",
   venue_not_found: "Arena não encontrada",
+  invalid_ip: "IP inválido",
+  invalid_path: "Caminho RTSP inválido (começa com /)",
+  invalid_port: "Porta inválida",
+  invalid_court: "Quadra inválida",
+  unsupported_brand: "Marca não suportada pra configurar pelo painel (só Hikvision/HiLook e Intelbras/Dahua)",
 };
 
 export const errorText = (err: unknown) =>

@@ -23,7 +23,21 @@ type ScanDevice = {
   in_subnet: boolean;
   ports: number[];
   configured_as: string | null;
+  activated?: boolean | null;
 };
+type CfgResult = { ok: boolean; reason?: string; steps?: string[]; ip?: string; rtsp_path?: string | null };
+
+/** Marca configurável pelo painel (ISAPI / CGI). */
+function cfgBrand(text: string): "hikvision" | "intelbras" | null {
+  const t = text.toLowerCase();
+  if (/hik|hilook|ezviz/.test(t)) return "hikvision";
+  if (/intelbras|dahua|imou/.test(t)) return "intelbras";
+  return null;
+}
+const brandOfRtsp = (rtsp: string) =>
+  /\/Streaming\/Channels\//i.test(rtsp) ? "hikvision" : /\/cam\/realmonitor/i.test(rtsp) ? "intelbras" : null;
+const strongPassword = (p: string) =>
+  p.length >= 8 && p.length <= 16 && [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length >= 2;
 type ScanResult = { ok: boolean; reason?: string; networks?: { iface: string; cidr: string }[]; devices?: ScanDevice[]; errors?: string[] };
 type StreamInfo = {
   codec: string;
@@ -132,10 +146,13 @@ export function CamerasManager({
   const courts = venue.data?.courts ?? [];
   const courtName = (key: string) => courts.find((c) => c.public_key === key)?.name ?? key;
 
-  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string }>({});
+  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string; config?: string; video?: string }>({});
   const [learnCourt, setLearnCourt] = useState("");
   const [clipCourt, setClipCourt] = useState("");
   const [learnNote, setLearnNote] = useState("");
+  const [cfgDev, setCfgDev] = useState<ScanDevice | null>(null);
+  const [cfgForm, setCfgForm] = useState({ password: "", password2: "", new_ip: "", video: true });
+  const [videoCourt, setVideoCourt] = useState("");
   const byId = (id?: string) => (id ? commands.find((c) => c.id === id) : undefined);
   const send = useMutation({
     mutationFn: async ({ type, args }: { type: CommandType; args?: unknown; slot: keyof typeof ids }) =>
@@ -264,6 +281,64 @@ export function CamerasManager({
 
   const clipCmd = byId(ids.clip);
   const clip = clipCmd && (clipCmd.status === "done" || clipCmd.status === "failed") ? parse<ClipResult>(clipCmd.output) : null;
+  /* ---- configurar câmera (ativar / IP / vídeo) */
+  const configCmd = byId(ids.config);
+  const configRes = configCmd && (configCmd.status === "done" || configCmd.status === "failed") ? parse<CfgResult>(configCmd.output) : null;
+  const configHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!configCmd || !configRes?.ok || configHandled.current === configCmd.id || !cfgDev) return;
+    configHandled.current = configCmd.id;
+    // pronto pra testar: IP novo, marca, caminho do stream ajustado e a senha digitada
+    setForm({
+      ip: configRes.ip ?? cfgDev.ip,
+      user: "admin",
+      password: cfgForm.password,
+      brand: cfgBrand(`${cfgDev.brand} ${cfgDev.vendor} ${cfgDev.label}`) ?? "auto",
+      path: configRes.rtsp_path ?? "",
+      mac: cfgDev.mac ?? "",
+    });
+    setIds((s) => ({ ...s, test: undefined }));
+  }, [configCmd?.id, configCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const usedIps = useMemo(() => {
+    const set = new Set<string>();
+    (scan?.devices ?? []).forEach((d) => set.add(d.ip));
+    (cfg?.cameras ?? []).forEach((c) => set.add(hostOf(c.rtsp)));
+    return set;
+  }, [scan, cfg]);
+  const nextFreeIp = () => {
+    for (let i = 10; i < 100; i++) if (!usedIps.has(`192.168.10.${i}`)) return `192.168.10.${i}`;
+    return "";
+  };
+  const dupIps = useMemo(() => {
+    const n = new Map<string, number>();
+    (scan?.devices ?? []).forEach((d) => n.set(d.ip, (n.get(d.ip) ?? 0) + 1));
+    return new Set([...n].filter(([, v]) => v > 1).map(([k]) => k));
+  }, [scan]);
+
+  function openConfig(d: ScanDevice) {
+    setCfgDev(d);
+    setCfgForm({ password: "", password2: "", new_ip: d.in_subnet ? "" : nextFreeIp(), video: true });
+    setIds((s) => ({ ...s, config: undefined }));
+  }
+
+  /* ---- ajustar vídeo de uma câmera já cadastrada (senha: a Pi já tem) */
+  const videoCmd = byId(ids.video);
+  const videoRes = videoCmd && (videoCmd.status === "done" || videoCmd.status === "failed") ? parse<CfgResult>(videoCmd.output) : null;
+  const videoHandled = useRef<string | null>(null);
+  useEffect(() => {
+    if (!videoCmd || !videoRes?.ok || videoHandled.current === videoCmd.id || !cfg) return;
+    videoHandled.current = videoCmd.id;
+    const p = videoRes.rtsp_path;
+    const cam = cfg.cameras.find((c) => c.court_key === videoCourt);
+    if (!p || !cam) return;
+    const next = cam.rtsp.replace(/^(rtsps?:\/\/[^/]+)\/.*$/i, `$1${p}`);
+    if (next !== cam.rtsp) {
+      setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === videoCourt ? { ...c, rtsp: next } : c)) });
+      setDirty(true);
+    }
+  }, [videoCmd?.id, videoCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const venueKey = (venue.data?.venue as { public_key?: string } | undefined)?.public_key;
   const rereadFor = useRef<string | null>(null);
   useEffect(() => {
@@ -338,6 +413,25 @@ export function CamerasManager({
                       </button>
                     </span>
                   </span>
+                  {brandOfRtsp(c.rtsp) && (
+                    <button
+                      type="button"
+                      className="text-xs text-sky-300 hover:underline disabled:opacity-50"
+                      disabled={videoCmd?.status === "pending" || videoCmd?.status === "sent"}
+                      title="A Pi ajusta a câmera pra 1280×720, 20 fps, H.264, quadro-chave 2 s (usa a senha que ela já tem)"
+                      onClick={() => {
+                        if (!confirm(`Ajustar o vídeo da câmera da “${courtName(c.court_key)}” pra faixa da Pi? A imagem dela pisca uns segundos.`)) return;
+                        setVideoCourt(c.court_key);
+                        send.mutate({
+                          type: "camera_config",
+                          args: { action: "video", ip: hostOf(c.rtsp), brand: brandOfRtsp(c.rtsp), password: "" },
+                          slot: "video",
+                        });
+                      }}
+                    >
+                      Ajustar vídeo
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="flex items-center gap-1 text-xs text-zinc-200 hover:underline disabled:opacity-50"
@@ -429,6 +523,16 @@ export function CamerasManager({
             )}
           </p>
         )}
+        <StatusLine cmd={videoCmd} waiting={`Ajustando o vídeo da “${courtName(videoCourt)}”…`} />
+        {videoRes && (
+          <div className={`text-xs ${videoRes.ok ? "text-ready" : "text-red-300"}`}>
+            {(videoRes.steps ?? []).map((t) => (
+              <p key={t}>✓ {t}</p>
+            ))}
+            {!videoRes.ok && <p>✗ {videoRes.reason}</p>}
+            {videoRes.ok && dirty && <p className="text-amber-300">O caminho do vídeo mudou — clique em Gravar na Pi.</p>}
+          </div>
+        )}
         <StatusLine cmd={saveCmd} waiting="Gravando…" />
         {saveCmd?.status === "failed" && <ErrorNote>{saveCmd.output || "falhou"}</ErrorNote>}
         {saveCmd?.status === "done" && <p className="text-xs text-ready">Gravado. A Pi reiniciou o agent com as câmeras novas.</p>}
@@ -461,7 +565,17 @@ export function CamerasManager({
                 <span className="text-xs text-zinc-500">{d.label || d.vendor || "desconhecido"}</span>
                 {d.likely_camera && <Badge tone="blue">câmera</Badge>}
                 {d.configured_as && <Badge tone="ready">já é {courtName(d.configured_as)}</Badge>}
-                {!d.in_subnet && <Badge tone="amber">fora da faixa — mude o IP pelo wizard</Badge>}
+                {dupIps.has(d.ip) && <Badge tone="red">IP repetido — deixe só uma ligada</Badge>}
+                {d.activated === false && <Badge tone="amber">nunca usada (sem senha)</Badge>}
+                {!d.in_subnet && <Badge tone="amber">fora da faixa</Badge>}
+                {cfgBrand(`${d.brand} ${d.vendor} ${d.label}`) && (!d.in_subnet || d.activated === false) && !dupIps.has(d.ip) && (
+                  <button type="button" className="text-xs font-semibold text-sky-300 hover:underline" onClick={() => openConfig(d)}>
+                    configurar
+                  </button>
+                )}
+                {!cfgBrand(`${d.brand} ${d.vendor} ${d.label}`) && !d.in_subnet && (
+                  <span className="text-[11px] text-zinc-500">marca sem configuração pelo painel — use o wizard</span>
+                )}
                 {d.in_subnet && (
                   <button
                     type="button"
@@ -477,6 +591,78 @@ export function CamerasManager({
               </li>
             ))}
           </ul>
+        )}
+
+        {/* ------------------------------------------------ configurar (ativar / IP / vídeo) */}
+        {cfgDev && (
+          <div className="flex flex-col gap-2 rounded-lg border border-sky-900/60 bg-sky-950/20 p-3">
+            <div className="flex items-center justify-between">
+              <p className="text-sm font-semibold text-zinc-100">
+                Configurar {cfgDev.label || "câmera"} <span className="font-mono text-xs text-zinc-500">{cfgDev.ip} · {cfgDev.mac}</span>
+              </p>
+              <button type="button" aria-label="Fechar" className="text-zinc-500 hover:text-zinc-200" onClick={() => setCfgDev(null)}>
+                <X className="size-4" />
+              </button>
+            </div>
+            {cfgDev.activated === false ? (
+              <p className="text-xs text-zinc-400">Câmera nunca usada: crie a senha dela (8 a 16 caracteres, com 2 tipos: letras, números, símbolos). Anote — é a senha do usuário <code>admin</code>.</p>
+            ) : (
+              <p className="text-xs text-zinc-400">Senha atual da câmera (usuário <code>admin</code>).</p>
+            )}
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <input className={inputCls} type="password" autoComplete="new-password" placeholder={cfgDev.activated === false ? "Senha nova" : "Senha da câmera"} value={cfgForm.password} onChange={(e) => setCfgForm({ ...cfgForm, password: e.target.value })} />
+              {cfgDev.activated === false && (
+                <input className={inputCls} type="password" autoComplete="new-password" placeholder="Repita a senha" value={cfgForm.password2} onChange={(e) => setCfgForm({ ...cfgForm, password2: e.target.value })} />
+              )}
+              <input className={inputCls} placeholder="IP novo (ex.: 192.168.10.12)" value={cfgForm.new_ip} onChange={(e) => setCfgForm({ ...cfgForm, new_ip: e.target.value.trim() })} />
+              <label className="flex items-center gap-2 text-xs text-zinc-300">
+                <input type="checkbox" checked={cfgForm.video} onChange={(e) => setCfgForm({ ...cfgForm, video: e.target.checked })} />
+                Ajustar vídeo pra Pi (1280×720, 20 fps, H.264, quadro-chave 2 s)
+              </label>
+            </div>
+            <div>
+              <Button
+                size="sm"
+                loading={send.isPending && send.variables?.slot === "config"}
+                disabled={configCmd?.status === "pending" || configCmd?.status === "sent"}
+                onClick={() => {
+                  const fresh = cfgDev.activated === false;
+                  if (!cfgForm.password) return alert("Informe a senha.");
+                  if (fresh && !strongPassword(cfgForm.password)) return alert("Senha nova: 8 a 16 caracteres, com 2 tipos (letras, números, símbolos).");
+                  if (fresh && cfgForm.password !== cfgForm.password2) return alert("As senhas não conferem.");
+                  if (!cfgDev.in_subnet && !/^192\.168\.10\.\d{1,3}$/.test(cfgForm.new_ip)) return alert("Informe um IP novo na faixa 192.168.10.x.");
+                  if (cfgForm.new_ip && usedIps.has(cfgForm.new_ip) && cfgForm.new_ip !== cfgDev.ip) return alert("Esse IP já está em uso na rede das câmeras.");
+                  send.mutate({
+                    type: "camera_config",
+                    args: {
+                      action: "configure",
+                      ip: cfgDev.ip,
+                      mac: cfgDev.mac ?? "",
+                      brand: cfgBrand(`${cfgDev.brand} ${cfgDev.vendor} ${cfgDev.label}`),
+                      user: "admin",
+                      password: cfgForm.password,
+                      new_ip: cfgForm.new_ip,
+                      video: cfgForm.video,
+                    },
+                    slot: "config",
+                  });
+                }}
+              >
+                Aplicar
+              </Button>
+              <span className="ml-2 text-xs text-zinc-500">{cfgDev.activated === false ? "Ativa, " : ""}ajusta o vídeo e muda o IP (~1–2 min; a câmera reinicia).</span>
+            </div>
+            <StatusLine cmd={configCmd} waiting="A Pi está configurando a câmera (até 2 min)…" />
+            {configRes && (
+              <div className={`text-xs ${configRes.ok ? "text-ready" : "text-red-300"}`}>
+                {(configRes.steps ?? []).map((t) => (
+                  <p key={t}>✓ {t}</p>
+                ))}
+                {!configRes.ok && <p>✗ {configRes.reason}</p>}
+                {configRes.ok && <p className="font-semibold">Pronto. Os campos abaixo já foram preenchidos — clique em Testar.</p>}
+              </div>
+            )}
+          </div>
         )}
 
         {/* ------------------------------------------------ testar */}

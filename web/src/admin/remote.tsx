@@ -78,6 +78,7 @@ const LABEL: Record<CommandType, string> = {
   test_camera: "Testar câmera",
   rf_learn: "Cadastrar botão",
   trigger_clip: "Disparar replay",
+  camera_config: "Configurar câmera",
 };
 
 const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {

@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.9.2";
+const AGENT_VERSION = "0.9.3";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1259,7 +1259,18 @@ function runProc(cmd, args, { timeoutMs = 60_000, input } = {}) {
   });
 }
 
-const loopCtl = (sub, timeoutMs = 90_000) => runProc("sudo", ["-n", LOOP_CTL, sub], { timeoutMs });
+const loopCtl = (sub, timeoutMs = 90_000, input) => runProc("sudo", ["-n", LOOP_CTL, sub], { timeoutMs, input });
+
+/** Senha "" ou "***" no painel = usar a que a Pi já tem pra esse IP (cameras.json ou teste recente). */
+async function knownCamPassword(ip) {
+  const pick = (rtsp) => {
+    const m = String(rtsp ?? "").match(/^rtsps?:\/\/([^:/@\s]+):([^@\s]+)@/i);
+    return m ? { user: decodeURIComponent(m[1]), password: decodeURIComponent(m[2]) } : null;
+  };
+  const cfg = await readCamerasFile().catch(() => ({ cameras: [] }));
+  const cam = (cfg.cameras || []).find((c) => rtspHost(c.rtsp) === ip);
+  return (cam && pick(cam.rtsp)) || pick((await readTested())[ip]?.rtsp);
+}
 const redactRtsp = (s) => String(s).replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
 
 async function commandFile(id, name, body, type) {
@@ -1468,6 +1479,7 @@ async function scanCameras() {
       in_subnet: Boolean(d.in_subnet),
       ports: d.ports || [],
       configured_as: used?.court_key ?? null,
+      activated: d.sadp ? d.sadp.activated !== false : null,
     };
   });
   return { ok: true, text: JSON.stringify({ ok: true, networks: data.networks || [], devices, errors: data.errors || [] }) };
@@ -1579,6 +1591,24 @@ async function runCommand(cmd) {
           await new Promise((r) => setTimeout(r, 300));
         }
         return commandResult(id, false, JSON.stringify({ ok: false, reason: "nenhum botão apertado em 60 s" }));
+      }
+      case "camera_config": {
+        // Ativar (Hikvision nunca usada), mudar IP e ajustar o vídeo pra Pi — loop_camcfg.py como root (IP temporário).
+        const a = { ...args };
+        if (!a.password || a.password === "***") {
+          const known = await knownCamPassword(a.ip);
+          if (!known) return commandResult(id, false, JSON.stringify({ ok: false, reason: "informe a senha da câmera", steps: [] }));
+          a.user = known.user;
+          a.password = known.password;
+        }
+        const r = await loopCtl("camcfg", 250_000, JSON.stringify(a));
+        let res;
+        try {
+          res = JSON.parse(r.out.slice(r.out.indexOf("{")));
+        } catch {
+          res = { ok: false, reason: redactRtsp(r.out).trim().slice(-300) || `exit ${r.code}`, steps: [] };
+        }
+        return commandResult(id, Boolean(res.ok), JSON.stringify(res));
       }
       case "trigger_clip": {
         const key = String(args.court_key ?? "").trim();
