@@ -29,7 +29,8 @@ export function TailscaleAccess({ device, commands, onSent }: { device: DeviceRo
   const ts = p?.ts;
   const tsIp = (p?.net?.tailscale0 ?? [])[0]?.split("/")[0];
   const last = (sentId ? commands.find((c) => c.id === sentId) : undefined) ?? commands.find((c) => c.type === "tailscale_subnet");
-  const lost = unconfirmed(last, device.last_seen_at);
+  // Sem resposta (a nuvem fecha como “falhou” em 10 min, src/remote.ts): não é erro do ts-subnet, só falta a confirmação.
+  const lost = unconfirmed(last, device.last_seen_at) || (last?.status === "failed" && !!last.output?.startsWith("A Pi recebeu mas não respondeu"));
   const running = (c?: DeviceCommand) => !lost && (c?.status === "pending" || c?.status === "sent");
   const oldAgent = p !== null && p !== undefined && !("ts" in p);
   const example = ts?.site ? `http://192-168-10-10-via-${ts.site}/` : null;
@@ -140,11 +141,11 @@ export function TailscaleAccess({ device, commands, onSent }: { device: DeviceRo
                 <Spinner className="size-3" /> {last.status === "pending" ? "Na fila — a Pi pega em até 1 min…" : "Aplicando…"}
               </p>
             )}
-            {(lost || last.status === "expired") && (
+            {lost && (
               <p className="text-zinc-500">A Pi não confirmou a última mudança; o quadro acima mostra o que ela informou por último.</p>
             )}
             {last.status === "done" && result?.ok && <p className="text-zinc-500">Última mudança aplicada {ago(last.done_at ?? last.created_at)}.</p>}
-            {(last.status === "failed" || (last.status === "done" && result && !result.ok)) && <ErrorNote>{result?.reason ?? last.output ?? "falhou"}</ErrorNote>}
+            {!lost && (last.status === "failed" || (last.status === "done" && result && !result.ok)) && <ErrorNote>{result?.reason ?? last.output ?? "falhou"}</ErrorNote>}
           </div>
         )}
         {send.error && <ErrorNote>{errorText(send.error)}</ErrorNote>}
