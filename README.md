@@ -50,7 +50,7 @@ URLs públicas:
 | `/arenas/:arena` | Arena: quadras com foto e “ao vivo” real + hoje na arena + patrocinadores |
 | `/quadras` | Todas as quadras, agrupadas por arena |
 | `/arenas/:arena/:quadra` | Quadra: mais recente com Enviar/Salvar, atalhos por hora, outros dias · `/qr` = cartaz |
-| `/replay/:id` | Um replay |
+| `/replay/:id` | Replay em tela cheia; arrastar troca pros outros lances do dia da quadra |
 
 `:arena` = `venues.public_key` (gerado do nome ao criar; migration 0011 preencheu os vazios) · `:quadra` = `courts.public_key`.
 Atalhos/antigos redirecionam (301): `/quadra/:key[/qr]`, `/q/:key`, `/c/:key`, `/galeria/:key[?court=]`, `/g/:key`. QR impresso antigo continua funcionando.
