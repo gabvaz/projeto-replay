@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeftRight, Camera, ExternalLink, Circle, Eye, EyeOff, MapPin, Plus, Radio, RefreshCw, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
+import { ArrowLeftRight, Camera, Crop, ExternalLink, Circle, Eye, EyeOff, MapPin, Plus, Radio, RefreshCw, Search, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { adminFetch, errorText, type CommandType, type DeviceCommand, type DeviceRow, type VenueDetail } from "../admin/api";
 import { Badge, Button, ErrorNote, inputCls, Modal } from "../shared/ui";
 import { courtHref } from "../routes";
 import { ActionMenu, Panel, Section, useConfirm } from "./ui";
+import { CropModal, cropLabel, type Crop as CropCfg } from "./crop";
 
 /**
  * Câmeras pelo painel (versão nova da tela). A lógica é a mesma de `admin/cameras.tsx`
@@ -314,6 +315,20 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
       if (!ok) return;
     }
     setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === key ? { ...c, audio: on } : c)) });
+    setDirty(true);
+  }
+
+  const [cropping, setCropping] = useState<string | null>(null);
+  function setCropOf(key: string, crop: CropCfg | null) {
+    if (!cfg) return;
+    setCfg({
+      ...cfg,
+      cameras: cfg.cameras.map((c) => {
+        if (c.court_key !== key) return c;
+        const { crop: _old, ...rest } = c; // eslint-disable-line @typescript-eslint/no-unused-vars
+        return crop ? { ...rest, crop } : rest;
+      }),
+    });
     setDirty(true);
   }
 
@@ -664,6 +679,14 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                       <input type="checkbox" checked={c.audio === true} onChange={(e) => void setAudio(c.court_key, e.target.checked)} />
                       Som
                     </label>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      title="Onde o quadro 9:16 do replay pega a imagem desta câmera"
+                      onClick={() => setCropping(c.court_key)}
+                    >
+                      <Crop className="size-3.5" /> Recorte: {cropLabel(c.crop as Partial<CropCfg> | undefined)}
+                    </Button>
                     <label className="flex items-center gap-1.5 text-xs text-zinc-500">
                       Girar
                       <select className={`${inputCls} w-20 py-1`} value={Number(c.rotation ?? 0)} onChange={(e) => setRot(c.court_key, Number(e.target.value))}>
@@ -972,6 +995,23 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
           </ol>
         </Panel>
       </Section>
+      {cropping && cfg && (
+        <CropModal
+          device={device}
+          commands={commands}
+          onSent={onSent}
+          court={cropping}
+          courtName={courtName(cropping)}
+          rotation={Number(cfg.cameras.find((c) => c.court_key === cropping)?.rotation ?? 0)}
+          initial={cfg.cameras.find((c) => c.court_key === cropping)?.crop as Partial<CropCfg> | undefined}
+          streamHeight={streams[cropping]?.height}
+          onClose={() => setCropping(null)}
+          onApply={(crop) => {
+            setCropOf(cropping, crop);
+            setCropping(null);
+          }}
+        />
+      )}
       {moving && cfg && (
         <MoveCameraModal
           from={moving}

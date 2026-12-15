@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.6";
+const AGENT_VERSION = "0.13.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -185,6 +185,8 @@ function loadCamerasConfig() {
         rotation: Number(c.rotation ?? CAMERA_ROTATION) || 0,
         /** Som no replay (painel › câmera › Som). Desligado por padrão: privacidade (LGPD). */
         audio: c.audio === true,
+        /** Recorte 9:16 (painel › câmera › Recorte); null = centro, sem zoom. */
+        crop: normCrop(c.crop),
         bufferDir: path.join(BUFFER_ROOT, court_key.replace(/[^\w.-]+/g, "_")),
       };
     })
@@ -540,11 +542,40 @@ function rotationArgs(rotation = CAMERA_ROTATION) {
 }
 
 /** Args depois do -i no concat. story = re-encode 9:16 (Instagram / UI do app). */
-/** transpose se a câmera está fisicamente deitada; senão crop 9:16 no centro do landscape. */
-function storyFilter(rotation) {
-  if (rotation === 90) return "transpose=1,scale=540:960";
-  if (rotation === 270) return "transpose=2,scale=540:960";
-  return "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960";
+/**
+ * Recorte 9:16 ajustado no painel (câmera › Recorte): posição do quadro (x, y de 0 a 1 = do canto esquerdo/de
+ * cima até o direito/de baixo) e zoom (1 = maior 9:16 que cabe na imagem; 2 = metade disso). Padrão = centro, sem zoom.
+ */
+function normCrop(c) {
+  if (!c || typeof c !== "object") return null;
+  const f = (v, lo, hi, d) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+  };
+  const crop = { x: f(c.x, 0, 1, 0.5), y: f(c.y, 0, 1, 0.5), zoom: f(c.zoom, 1, 2, 1) };
+  const round = (n) => Math.round(n * 1000) / 1000;
+  crop.x = round(crop.x);
+  crop.y = round(crop.y);
+  crop.zoom = round(crop.zoom);
+  return crop.zoom === 1 && crop.x === 0.5 && crop.y === 0.5 ? null : crop;
+}
+
+/**
+ * Quadro 9:16 do replay: gira se a câmera está deitada/de cabeça pra baixo e recorta.
+ * Sem ajuste: faixa do centro na altura toda (o de sempre). Com ajuste: janela 9:16 do tamanho do zoom,
+ * na posição escolhida — as contas são em fração da imagem, então valem pra qualquer resolução.
+ */
+function storyFilter(rotation, crop = null) {
+  const pre = rotation === 90 ? "transpose=1," : rotation === 270 ? "transpose=2," : rotation === 180 ? "hflip,vflip," : "";
+  const c = normCrop(crop);
+  if (!c) {
+    if (rotation === 90 || rotation === 270) return `${pre}scale=540:960`;
+    return `${pre}crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960`;
+  }
+  const base = "min(iw\\,ih*9/16)"; // largura do maior 9:16 que cabe (vírgula escapada: é um filtro só)
+  const w = `trunc(${base}/${c.zoom}/2)*2`;
+  const h = `trunc(${base}*16/9/${c.zoom}/2)*2`;
+  return `${pre}crop=w=${w}:h=${h}:x=(iw-ow)*${c.x}:y=(ih-oh)*${c.y},scale=540:960`;
 }
 
 /**
@@ -558,10 +589,10 @@ const ENCODERS = {
 };
 let clipEncoder = "sw";
 
-function clipOutputArgs(rotation = CAMERA_ROTATION, mode = clipEncoder) {
+function clipOutputArgs(rotation = CAMERA_ROTATION, mode = clipEncoder, crop = null) {
   if (OUTPUT_FORMAT === "story") {
     // 540x960 no Pi 3: re-encode bem mais leve que 720x1280 (o LED do ESP desiste em 60 s).
-    return ["-vf", storyFilter(rotation), ...ENCODERS[mode].enc, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"];
+    return ["-vf", storyFilter(rotation, crop), ...ENCODERS[mode].enc, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"];
   }
   const rot = rotationArgs(rotation);
   return ["-c", "copy", ...rot.output, "-movflags", "+faststart"];
@@ -842,10 +873,10 @@ async function snapshotWindow(courtKey, dir) {
  * Saída 9:16 com patrocinadores (imagens já no tamanho final, uma `overlay` cada) e som (se a câmera tiver
  * `audio: true` e o buffer tiver áudio). Sem nenhum dos dois = exatamente o `clipOutputArgs` de sempre.
  */
-function storyOutputArgs(rotation, mode, { sponsors = [], audio = false } = {}) {
-  if (!sponsors.length && !audio) return { inputs: [], out: clipOutputArgs(rotation, mode) };
+function storyOutputArgs(rotation, mode, { sponsors = [], audio = false, crop = null } = {}) {
+  if (!sponsors.length && !audio) return { inputs: [], out: clipOutputArgs(rotation, mode, crop) };
   const inputs = sponsors.flatMap((s) => ["-i", s.file]);
-  let graph = `[0:v]${storyFilter(rotation)}[v0]`;
+  let graph = `[0:v]${storyFilter(rotation, crop)}[v0]`;
   sponsors.forEach((s, i) => {
     graph += `;[v${i}][${i + 1}:v]overlay=${s.x}:${s.y}[v${i + 1}]`;
   });
@@ -865,7 +896,7 @@ function storyOutputArgs(rotation, mode, { sponsors = [], audio = false } = {}) 
 }
 
 /** Gera o clipe a partir dos segmentos guardados (concat + recorte/rotação + patrocinadores + som). */
-async function encodeClip(outPath, files, rotation, { audio = false } = {}) {
+async function encodeClip(outPath, files, rotation, { audio = false, crop = null } = {}) {
   const listPath = `${outPath}.concat.txt`;
   const listBody = files.map((f) => `file '${f.replace(/\\/g, "/")}'`).join("\n");
   await writeFile(listPath, listBody, "utf8");
@@ -873,7 +904,7 @@ async function encodeClip(outPath, files, rotation, { audio = false } = {}) {
   const story = OUTPUT_FORMAT === "story";
   const rotationIn = story ? [] : rotationArgs(rotation).input;
   const run = (mode, extras) => {
-    const o = story ? storyOutputArgs(rotation, mode, extras) : { inputs: [], out: clipOutputArgs(rotation, mode) };
+    const o = story ? storyOutputArgs(rotation, mode, { crop, ...extras }) : { inputs: [], out: clipOutputArgs(rotation, mode) };
     return runFfmpeg(
       [
         "-hide_banner",
@@ -1024,7 +1055,7 @@ async function benchClip(id, args) {
     const input = path.join(dir, "in.ts");
     await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", input], "bench/in");
     const source = await probeVideo(input);
-    const vf = storyFilter(cam.rotation);
+    const vf = storyFilter(cam.rotation, cam.crop);
     const hwAt = (kbps) => ENCODERS.hw.enc.map((a) => (/^\d+k$/.test(a) ? `${kbps}k` : a));
     const out = (v) => path.join(dir, `${v}.mp4`);
     const tail = ["-pix_fmt", "yuv420p", "-an"];
@@ -1471,7 +1502,7 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
       try {
         const mp4 = entryPath(clipId, "mp4");
         encMode = clipEncoder;
-        await encodeClip(mp4, files, rotation, { audio: Boolean(camByCourt(courtKey)?.audio) });
+        await encodeClip(mp4, files, rotation, { audio: Boolean(camByCourt(courtKey)?.audio), crop: camByCourt(courtKey)?.crop });
         encEnd = Date.now();
         await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
           log("thumbnail falhou (clip segue sem):", err.message ?? err);
