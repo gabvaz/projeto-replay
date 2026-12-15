@@ -65,11 +65,12 @@
     "APP_URL": "https://loopreplay.com.br",
     // Remetente precisa ser do domínio com Email Routing; destino, endereço verificado nele.
     // Vazio = alerta/resumo só no log (wrangler tail).
-    "ALERT_EMAIL_FROM": "",
-    "ALERT_EMAIL_TO": ""
+    "ALERT_EMAIL_FROM": "avisos@loopreplay.com.br",
+    "ALERT_EMAIL_TO": "gabrieltenoriovaz@gmail.com"
   },
-  // Descomentar quando o domínio estiver no Email Routing (envio p/ destino verificado é grátis).
-  // "send_email": [{ "name": "EMAIL" }],
+  // Email Routing no loopreplay.com.br + destino verificado (envio pra destino verificado é grátis).
+  // Só pode mandar pra lista abaixo — novo destinatário: verificar no Email Routing e incluir aqui e no ALERT_EMAIL_TO.
+  "send_email": [{ "name": "EMAIL", "allowed_destination_addresses": ["gabrieltenoriovaz@gmail.com"] }],
   "triggers": {
     // Strings iguais a CRON_ALERTS / CRON_DAILY em src/jobs.ts.
     // */5: alertas de equipamento · 09:00 UTC (06:00 BRT): retenção, faturas e resumo do dia

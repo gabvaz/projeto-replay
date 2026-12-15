@@ -32,12 +32,13 @@ function brt(ts: string | null): string {
   return `${p(d.getUTCDate())}/${p(d.getUTCMonth() + 1)} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}`;
 }
 
-/** Sem binding/destino configurado, o "envio" é o log (e o alerta não fica pendente pra sempre). */
-async function sendMail(env: Bindings, subject: string, text: string): Promise<boolean> {
+type MailResult = { status: "sent" | "skipped" | "failed"; to: string[]; error?: string };
+
+async function deliver(env: Bindings, subject: string, text: string): Promise<MailResult> {
   const to = env.ALERT_EMAIL_TO?.split(",").map((s) => s.trim()).filter(Boolean) ?? [];
   if (!env.EMAIL || !to.length || !env.ALERT_EMAIL_FROM) {
     console.log(JSON.stringify({ event: "email_skipped", subject, text }));
-    return true;
+    return { status: "skipped", to };
   }
   try {
     await env.EMAIL.send({
@@ -46,12 +47,30 @@ async function sendMail(env: Bindings, subject: string, text: string): Promise<b
       subject,
       text,
     });
-    return true;
+    return { status: "sent", to };
   } catch (err) {
     const e = err as { code?: string; message?: string };
     console.error(JSON.stringify({ event: "email_failed", code: e.code, message: e.message, subject }));
-    return false;
+    return { status: "failed", to, error: [e.code, e.message].filter(Boolean).join(": ") };
   }
+}
+
+/** Sem binding/destino configurado, o "envio" é o log (e o alerta não fica pendente pra sempre). */
+async function sendMail(env: Bindings, subject: string, text: string): Promise<boolean> {
+  return (await deliver(env, subject, text)).status !== "failed";
+}
+
+/** Painel › Dispositivos › "Testar e-mail de aviso": mesmo caminho dos avisos de verdade. */
+export async function sendTestMail(env: Bindings): Promise<MailResult> {
+  const now = brt(new Date().toISOString().slice(0, 19).replace("T", " "));
+  return deliver(
+    env,
+    "[loop] Teste de aviso",
+    `Este é um e-mail de teste dos avisos do Loop Replay (${now}).\n\n` +
+      "Se chegou, os avisos de equipamento (Pi sem sinal, câmera parada, botão sem sinal, temperatura, " +
+      "rede reserva, replay lento) vão chegar aqui também.\n\n" +
+      `Painel: ${env.APP_URL ?? "https://loopreplay.com.br"}/painel/dispositivos`,
+  );
 }
 
 /** Abre/fecha alertas comparando o estado atual com os abertos; e-mail só na mudança. */

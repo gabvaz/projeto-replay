@@ -35,6 +35,7 @@ import {
   type Row,
 } from "./queries";
 import { brtDayStartUtc, randomHex, sha256Hex, todayBrt, type Env } from "./lib";
+import { sendTestMail } from "./jobs";
 
 export { ensureInvoices, payloadIssues } from "./queries";
 
@@ -598,6 +599,12 @@ admin.get("/devices", async (c) => {
     .bind(offlineWindow(c.env), venue ?? null, venue ?? null)
     .all<Row>();
   return c.json({ devices: results.map(withDeviceStatus) });
+});
+
+/** E-mail de teste pelo mesmo caminho dos avisos (confere Email Routing + destino verificado). */
+admin.post("/alerts/test-email", async (c) => {
+  const r = await sendTestMail(c.env);
+  return c.json(r, r.status === "failed" ? 502 : 200);
 });
 
 /** Linha do tempo do agente (apertos, falhas, reinícios) + alertas recentes. */

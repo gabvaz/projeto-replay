@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { get, type DeviceRow } from "../api";
-import { DeviceTable } from "../devices";
+import { DeviceTable, TestAlertEmail } from "../devices";
 import { Card, Kpi, Loading, PageHeader, Tabs } from "../../shared/ui";
 
 type Filter = "all" | "offline" | "issues" | "revoked";
@@ -25,7 +25,7 @@ export function DevicesPage() {
 
   return (
     <>
-      <PageHeader title="Dispositivos" subtitle="Saúde dos Pi em campo · atualiza a cada 30s" />
+      <PageHeader title="Dispositivos" subtitle="Saúde dos Pi em campo · atualiza a cada 30s" actions={<TestAlertEmail />} />
       <div className="mb-4 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Kpi label="Online" value={`${active.length - offline.length}/${active.length}`} tone={offline.length ? "red" : "ready"} />
         <Kpi label="Com alerta" value={issues.length} tone={issues.length ? "amber" : undefined} hint="temp., buffer, fila, botão, câmera" />

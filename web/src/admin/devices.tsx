@@ -178,6 +178,24 @@ function ClipTimes({ p }: { p: DevicePayload | null | undefined }) {
   );
 }
 
+/** Manda um e-mail de teste pelo mesmo caminho dos avisos de equipamento. */
+export function TestAlertEmail() {
+  const send = useMutation({
+    mutationFn: () => adminFetch<{ status: "sent" | "skipped" | "failed"; to: string[]; error?: string }>("/alerts/test-email", "POST"),
+  });
+  const r = send.data;
+  return (
+    <div className="flex flex-col items-end gap-1">
+      <Button size="sm" variant="ghost" loading={send.isPending} onClick={() => send.mutate()}>
+        Testar e-mail de aviso
+      </Button>
+      {r?.status === "sent" && <span className="text-xs text-ready">Enviado pra {r.to.join(", ")} — confira a caixa (e o spam).</span>}
+      {r?.status === "skipped" && <span className="text-xs text-amber-300">E-mail de aviso ainda não configurado no servidor.</span>}
+      {send.error && <span className="text-xs text-red-300">Falhou: {errorText(send.error)}</span>}
+    </div>
+  );
+}
+
 export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow[]; showVenue?: boolean }) {
   const qc = useQueryClient();
   const [eventsOf, setEventsOf] = useState<DeviceRow | null>(null);
