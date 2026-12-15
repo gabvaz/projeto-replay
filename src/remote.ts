@@ -230,10 +230,16 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     // Live no YouTube: a Pi repassa o vídeo da câmera (sem recodificar) pro endereço de transmissão.
     // A chave é segredo: sai do banco quando a Pi recebe (SECRET_TYPES).
     const a = body.args ?? {};
-    const action = a.action === "stop" ? "stop" : a.action === "start" ? "start" : null;
+    const action = a.action === "stop" ? "stop" : a.action === "start" ? "start" : a.action === "link" ? "link" : null;
     if (!action) return c.json({ error: "invalid_args" }, 400);
+    const ytRe = /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\/\S+$/;
     if (action === "stop") args = { action };
-    else {
+    else if (action === "link") {
+      // link pra assistir só existe depois que a live começou no YouTube: troca sem reiniciar a transmissão
+      const watch = typeof a.watch_url === "string" ? a.watch_url.trim() : "";
+      if (watch && !ytRe.test(watch)) return c.json({ error: "invalid_watch_url" }, 400);
+      args = { action, watch_url: watch };
+    } else {
       const court = typeof a.court_key === "string" ? a.court_key.trim() : "";
       const key = typeof a.key === "string" ? a.key.trim() : "";
       if (!court) return c.json({ error: "court_required" }, 400);
@@ -241,7 +247,7 @@ adminRemote.post("/devices/:id/commands", async (c) => {
       const owned = await c.env.DB.prepare("SELECT 1 FROM courts WHERE public_key = ? AND venue_id = ?").bind(court, device.venue_id).first();
       if (!owned) return c.json({ error: "court_not_found" }, 404);
       const watch = typeof a.watch_url === "string" ? a.watch_url.trim() : "";
-      if (watch && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\/\S+$/.test(watch)) return c.json({ error: "invalid_watch_url" }, 400);
+      if (watch && !ytRe.test(watch)) return c.json({ error: "invalid_watch_url" }, 400);
       const minutes = Math.min(480, Math.max(15, Number(a.max_minutes) || 180));
       // requested_at: a Pi recusa um "iniciar" que ficou na fila (Pi offline) e chegou muito depois
       args = { action, court_key: court, url: "rtmps://a.rtmps.youtube.com:443/live2", key, watch_url: watch, max_minutes: minutes, requested_at: new Date().toISOString() };

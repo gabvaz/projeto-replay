@@ -30,14 +30,14 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
   const lastLive = commands.find((c) => c.type === "live");
   const lastOut = (() => {
     try {
-      return lastLive?.status === "done" ? (JSON.parse(lastLive.output ?? "") as { ok?: boolean; stopped?: boolean }) : null;
+      return lastLive?.status === "done" ? (JSON.parse(lastLive.output ?? "") as { ok?: boolean; stopped?: boolean; link?: boolean }) : null;
     } catch {
       return null;
     }
   })();
   const newer = Boolean(lastLive?.done_at && device.last_seen_at && lastLive.done_at >= device.last_seen_at);
   const stoppedNow = newer && Boolean(lastOut?.stopped);
-  const startingNow = newer && Boolean(lastOut?.ok && !lastOut.stopped) && !p?.live;
+  const startingNow = newer && Boolean(lastOut?.ok && !lastOut.stopped && !lastOut.link) && !p?.live;
   const live = stoppedNow ? null : (p?.live ?? null);
 
   const [court, setCourt] = useState("");
@@ -45,6 +45,7 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
   const [showKey, setShowKey] = useState(false);
   const [watch, setWatch] = useState("");
   const [minutes, setMinutes] = useState(180);
+  const [linkEdit, setLinkEdit] = useState<string | null>(null);
   const [sentId, setSentId] = useState<string | null>(null);
   const send = useMutation({
     mutationFn: (args: Record<string, unknown>) => adminFetch<{ id: string }>(`/devices/${device.id}/commands`, "POST", { type: "live", args }),
@@ -91,11 +92,33 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
             </div>
             {live.error && <ErrorNote>Última falha: {live.error}</ErrorNote>}
             {live.restarts > 0 && <p className="text-xs text-zinc-500">Reconectou {live.restarts} vez(es).</p>}
-            {live.watch_url && (
-              <a href={live.watch_url} target="_blank" rel="noreferrer" className="text-sm font-semibold text-sky-300 hover:underline">
-                Abrir a live no YouTube
-              </a>
-            )}
+            {/* o link do YouTube só existe depois que a live começa: cola aqui, sem reiniciar a transmissão */}
+            <form
+              className="flex flex-col gap-1.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                send.mutate({ action: "link", watch_url: (linkEdit ?? live.watch_url ?? "").trim() });
+                setLinkEdit(null);
+              }}
+            >
+              <span className="text-xs font-semibold text-zinc-400">Link pra assistir (aparece como “Ao vivo” na página da quadra)</span>
+              <div className="flex flex-wrap gap-2">
+                <input
+                  className={`${inputCls} min-w-0 flex-1`}
+                  value={linkEdit ?? live.watch_url ?? ""}
+                  onChange={(e) => setLinkEdit(e.target.value)}
+                  placeholder="YouTube Studio › Compartilhar › Copiar link"
+                />
+                <Button type="submit" disabled={linkEdit === null || running(last) || send.isPending}>
+                  Salvar link
+                </Button>
+              </div>
+              {live.watch_url && (
+                <a href={live.watch_url} target="_blank" rel="noreferrer" className="text-sm font-semibold text-sky-300 hover:underline">
+                  Abrir a live no YouTube
+                </a>
+              )}
+            </form>
             <div>
               <Button
                 variant="danger"
@@ -163,7 +186,7 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
               </span>
             </label>
             <label className="flex flex-col gap-1 text-xs font-semibold text-zinc-400">
-              Link pra assistir (opcional: aparece como “Ao vivo” na página da quadra)
+              Link pra assistir (opcional; se ainda não tem, cole depois que a live começar — ou use o fixo do canal: youtube.com/@seucanal/live)
               <input className={inputCls} value={watch} onChange={(e) => setWatch(e.target.value)} placeholder="https://youtube.com/live/…" />
             </label>
             <div className="flex flex-wrap items-center gap-3">

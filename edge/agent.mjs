@@ -2252,6 +2252,14 @@ async function runCommand(cmd) {
         return commandResult(id, false, old ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo" : r.out.trim() || `exit ${r.code}`);
       }
       case "live": {
+        if (args.action === "link") {
+          // só o link pra assistir (o site mostra o "Ao vivo"): a transmissão segue sem piscar
+          if (!live) return commandResult(id, false, JSON.stringify({ ok: false, reason: "não tem live no ar nesta Pi" }));
+          live.watch_url = String(args.watch_url ?? "");
+          await liveSave();
+          setTimeout(() => hbSoon?.(1), 500);
+          return commandResult(id, true, JSON.stringify({ ok: true, link: true }));
+        }
         const r = args.action === "stop" ? (await liveStop("pelo painel"), { ok: true, stopped: true }) : await liveStart(args);
         // painel vê o novo estado em segundos: ligada conta como "no ar" depois de 5 s transmitindo
         setTimeout(() => hbSoon?.(1), args.action === "stop" ? 500 : 6_500);
