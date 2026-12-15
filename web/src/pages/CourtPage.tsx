@@ -1,10 +1,11 @@
 import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
-import { SearchX } from "lucide-react";
+import { CheckSquare, SearchX, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { fetchClips, fetchCourt, NotFoundError, type ClipSummary } from "../api";
 import { AppHeader } from "../components/AppHeader";
+import { IosSaveHint, MULTI_MAX, MultiActions } from "../components/ClipActions";
 import { CourtHero } from "../components/CourtHero";
 import { EmptyState } from "../components/EmptyState";
 import { HourGroup } from "../components/HourGroup";
@@ -72,6 +73,40 @@ export function CourtPage() {
 
   const [toast, dismissToast] = useNewClipToast(clips.data?.clips, date);
 
+  // "Selecionar": marcar vários replays e enviar/salvar de uma vez
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [limitNote, setLimitNote] = useState(false);
+  useEffect(() => {
+    setSelecting(false);
+    setPicked([]);
+  }, [date]);
+  const toggle = (id: string) =>
+    setPicked((p) => {
+      if (p.includes(id)) return p.filter((x) => x !== id);
+      if (p.length >= MULTI_MAX) {
+        setLimitNote(true);
+        setTimeout(() => setLimitNote(false), 2500);
+        return p;
+      }
+      return [...p, id];
+    });
+  const [tip, setTip] = useState(() => {
+    try {
+      return !localStorage.getItem("loop-tip-preview");
+    } catch {
+      return false;
+    }
+  });
+  const closeTip = () => {
+    setTip(false);
+    try {
+      localStorage.setItem("loop-tip-preview", "1");
+    } catch {
+      /* modo privado */
+    }
+  };
+
   // Quadra existe mas a arena do endereço está errada → URL certa.
   const venueKey = court.data?.venue_key;
   if (venueKey && venueKey !== arena) {
@@ -101,9 +136,13 @@ export function CourtPage() {
   }
 
   const list = clips.data?.clips ?? [];
-  // hoje: o mais recente vai no topo, com Enviar/Salvar; o resto fica na grade por hora
-  const featured = isToday ? list[0] : undefined;
+  // hoje: o mais recente vai no topo, com Enviar/Salvar; o resto fica na grade por hora.
+  // Selecionando, ele volta pra grade (dá pra marcar junto).
+  const featured = isToday && !selecting ? list[0] : undefined;
   const groups = groupByHour(featured ? list.slice(1) : list);
+  const pickedSet = new Set(picked);
+  const pickedClips = list.filter((x) => pickedSet.has(x.id));
+  const shareTitle = `loop · ${court.data?.venue_name ?? ""} · ${court.data?.name ?? ""}`;
   const c = court.data;
   // arena de uma quadra só: a página da arena pula pra cá, então "voltar" pra ela não faz sentido
   const backTo = venueKey && (c?.courts_count ?? 2) > 1 ? paths.arena(venueKey) : undefined;
@@ -143,7 +182,41 @@ export function CourtPage() {
               window.scrollTo({ top: 0 });
             }}
             hours={groups.map((g) => ({ hour: g.hour, count: g.clips.length }))}
+            action={
+              list.length > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelecting((v) => !v);
+                    setPicked([]);
+                  }}
+                  aria-pressed={selecting}
+                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition ${
+                    selecting ? "bg-white text-ink" : "bg-surface text-zinc-300 hover:text-white"
+                  }`}
+                >
+                  {selecting ? <X className="size-4" /> : <CheckSquare className="size-4" />}
+                  {selecting ? "Cancelar" : "Selecionar"}
+                </button>
+              ) : undefined
+            }
           />
+        )}
+
+        {selecting ? (
+          <p className="text-sm text-zinc-400">Toque nos replays pra marcar (até {MULTI_MAX}) e envie ou salve todos de uma vez.</p>
+        ) : (
+          tip &&
+          list.length > 1 && (
+            <p className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-zinc-400">
+              <span>
+                <strong className="text-zinc-200">Dica:</strong> segure o dedo num replay pra ver a prévia sem abrir.
+              </span>
+              <button type="button" onClick={closeTip} aria-label="Fechar dica" className="rounded-full p-1 hover:bg-white/10">
+                <X className="size-3.5" />
+              </button>
+            </p>
+          )
         )}
 
         {clips.isPending && <GallerySkeleton featured={false} aspect="aspect-[3/4]" />}
@@ -151,14 +224,43 @@ export function CourtPage() {
         {clips.data && list.length === 0 && <EmptyState isToday={isToday} />}
 
         {groups.map((g) => (
-          <HourGroup key={g.hour} hour={g.hour} clips={g.clips} isToday={isToday} />
+          <HourGroup
+            key={g.hour}
+            hour={g.hour}
+            clips={g.clips}
+            isToday={isToday}
+            selection={selecting ? { ids: pickedSet, toggle } : null}
+          />
         ))}
 
-        <footer className="mt-4 text-center text-xs text-zinc-600">
+        <footer className={`mt-4 text-center text-xs text-zinc-600 ${selecting ? "pb-36" : ""}`}>
           {isToday && clips.data ? "Atualiza sozinho a cada 15 s · " : ""}
           Os vídeos ficam {c?.retention_days ?? 7} dias no ar
         </footer>
       </main>
+
+      {selecting && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
+          <div className="mx-auto flex max-w-3xl flex-col gap-2 px-4 py-3">
+            <p className="text-center text-sm font-semibold">
+              {limitNote
+                ? `No máximo ${MULTI_MAX} de uma vez`
+                : picked.length
+                  ? `${picked.length} ${picked.length === 1 ? "replay selecionado" : "replays selecionados"}`
+                  : "Nenhum replay selecionado"}
+            </p>
+            <MultiActions
+              clips={pickedClips}
+              title={shareTitle}
+              onDone={() => {
+                setSelecting(false);
+                setPicked([]);
+              }}
+            />
+            <IosSaveHint className="text-center" />
+          </div>
+        </div>
+      )}
     </BrandScope>
   );
 }

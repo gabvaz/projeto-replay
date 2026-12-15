@@ -49,7 +49,7 @@ URLs públicas:
 | `/arenas` | Todas as arenas (com quadra e fora de `churned`) |
 | `/arenas/:arena` | Arena: quadras com foto e “ao vivo” real + hoje na arena + patrocinadores |
 | `/quadras` | Todas as quadras, agrupadas por arena |
-| `/arenas/:arena/:quadra` | Quadra: mais recente com Enviar/Salvar, atalhos por hora, outros dias · `/qr` = cartaz |
+| `/arenas/:arena/:quadra` | Quadra: mais recente com Enviar/Salvar, atalhos por hora, outros dias, prévia ao segurar, selecionar vários · `/qr` = cartaz |
 | `/replay/:id` | Replay em tela cheia; arrastar troca pros outros lances do dia da quadra |
 
 `:arena` = `venues.public_key` (gerado do nome ao criar; migration 0011 preencheu os vazios) · `:quadra` = `courts.public_key`.

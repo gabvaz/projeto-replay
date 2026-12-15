@@ -158,7 +158,7 @@ Portal (`/portal/*`, sessão da arena): `session`, `me`, `overview`, `courts`, `
 | `/` | Home (código da quadra, links) |
 | `/arenas` · `/arenas/:arena` | Arenas · arena: cartões de quadra com a foto do último replay e “ao vivo” real, “Hoje na arena”, patrocinadores, “Como funciona”. Arena de 1 quadra pula direto pra quadra |
 | `/quadras` | Todas as quadras |
-| `/arenas/:arena/:quadra` (+ `/qr`) | Quadra: topo compacto com “câmera ligada” real, o replay mais recente com Enviar/Salvar ali mesmo, faixa de patrocínio, barra fixa com o dia e atalhos por hora, grade 3:4 · cartaz QR |
+| `/arenas/:arena/:quadra` (+ `/qr`) | Quadra: topo compacto com “câmera ligada” real, o replay mais recente com Enviar/Salvar ali mesmo, faixa de patrocínio, barra fixa com o dia, atalhos por hora e **Selecionar** (marca até 10 e envia/salva todos de uma vez: menu de compartilhar com os arquivos; sem ele, Enviar copia os links e Salvar baixa um por um), grade 3:4 com **prévia ao segurar o dedo** (ou parar o mouse em cima: toca mudo no cartão, ~9 s antes do fim) · cartaz QR |
 | `/replay/:id` | Replay em tela cheia: os lances do mesmo dia da quadra numa pilha vertical (arrastar troca de lance; no computador, setas e ↑/↓), o da vez toca sozinho sem som (botão de som se o vídeo tem áudio), toque pausa; o endereço acompanha o lance (`replaceState`). Enviar (arquivo) e Salvar (no iPhone abre o menu com “Salvar vídeo”) sempre à mão. “view” conta depois de 2 s assistindo |
 | `/painel/*` | Admin: arenas, dispositivos, equipamentos, financeiro |
 | `/arena/*` | Portal: quadras, status, clips, faturas, personalizar |

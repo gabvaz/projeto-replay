@@ -1,5 +1,5 @@
 import { ChevronDown } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { shiftDate, shortDate } from "../api";
 
 type Props = {
@@ -9,6 +9,8 @@ type Props = {
   onDate: (date: string) => void;
   /** Horas com replay (mais nova primeiro) e quantos em cada. */
   hours: { hour: number; count: number }[];
+  /** Botão fixo à direita (ex.: "Selecionar"), fora da faixa que rola. */
+  action?: ReactNode;
 };
 
 export const hourId = (h: number) => `h${String(h).padStart(2, "0")}`;
@@ -25,7 +27,7 @@ function dayLabel(date: string, today: string): string {
  * Barra fixa embaixo do cabeçalho: o dia (seletor nativo, que no celular abre a roleta do sistema) e
  * atalhos por hora com a contagem. Tocar numa hora rola até ela; rolando, a hora da vez fica marcada.
  */
-export function TimeBar({ today, days, date, onDate, hours }: Props) {
+export function TimeBar({ today, days, date, onDate, hours, action }: Props) {
   const dates = Array.from({ length: days }, (_, i) => shiftDate(today, -i));
   const [active, setActive] = useState<number | null>(null);
   const rail = useRef<HTMLDivElement>(null);
@@ -68,8 +70,8 @@ export function TimeBar({ today, days, date, onDate, hours }: Props) {
   }, [active]);
 
   return (
-    <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 -mx-4 border-y border-line bg-ink/90 backdrop-blur-xl">
-      <div ref={rail} className="no-scrollbar flex items-center gap-1.5 overflow-x-auto px-4 py-2">
+    <div className="sticky top-[calc(3.5rem+env(safe-area-inset-top))] z-20 -mx-4 flex items-center border-y border-line bg-ink/90 backdrop-blur-xl">
+      <div ref={rail} className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-4 py-2">
         <label className="relative flex shrink-0 items-center gap-1 rounded-full border border-zinc-600 bg-surface px-3 py-1.5 text-sm font-semibold text-white">
           {dayLabel(date, today)}
           <ChevronDown className="size-4 text-zinc-400" />
@@ -107,6 +109,7 @@ export function TimeBar({ today, days, date, onDate, hours }: Props) {
           </a>
         ))}
       </div>
+      {action && <div className="shrink-0 border-l border-line py-2 pr-4 pl-2">{action}</div>}
     </div>
   );
 }

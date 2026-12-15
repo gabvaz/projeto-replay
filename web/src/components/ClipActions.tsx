@@ -141,3 +141,130 @@ export function IosSaveHint({ className = "" }: { className?: string }) {
   if (!isIOS()) return null;
   return <p className={`text-[11px] text-zinc-500 ${className}`}>No iPhone, “Salvar” abre o menu: toque em “Salvar vídeo”.</p>;
 }
+
+/* ------------------------------------------------------------ vários de uma vez */
+
+/** Máximo por envio: o menu de compartilhar segura bem até uns 10 vídeos (~3 MB cada). */
+export const MULTI_MAX = 10;
+
+type MultiState = { kind: "idle" } | { kind: "loading"; done: number; total: number } | { kind: "tap-again" } | { kind: "done"; text: string };
+
+/**
+ * Enviar/Salvar vários replays (modo "Selecionar" da quadra). Baixa os arquivos um a um (com progresso)
+ * e abre o menu de compartilhar com todos — no iPhone o menu tem "Salvar N vídeos". Sem menu de
+ * arquivos: Enviar copia os links; Salvar baixa um por um.
+ */
+export function MultiActions({ clips, title, onDone }: { clips: ClipRef[]; title: string; onDone: () => void }) {
+  const [state, setState] = useState<MultiState>({ kind: "idle" });
+  const files = useRef<{ key: string; list: File[] } | null>(null);
+  const key = clips.map((c) => c.id).join(",");
+  const ios = isIOS();
+  const canFiles = typeof navigator !== "undefined" && typeof navigator.canShare === "function";
+
+  async function prepare(src: "play" | "download"): Promise<File[]> {
+    if (files.current?.key === `${src}:${key}`) return files.current.list;
+    const list: File[] = [];
+    for (const [i, c] of clips.entries()) {
+      setState({ kind: "loading", done: i, total: clips.length });
+      const blob = await (await fetch(src === "play" ? c.play_url : c.download_url)).blob();
+      list.push(new File([blob], `replay-${c.id}.mp4`, { type: "video/mp4" }));
+    }
+    files.current = { key: `${src}:${key}`, list };
+    return list;
+  }
+
+  async function shareAll(src: "play" | "download"): Promise<boolean> {
+    try {
+      const list = await prepare(src);
+      if (!navigator.canShare({ files: list })) return false;
+      await navigator.share({ files: list, title });
+      return true;
+    } catch (err) {
+      const name = (err as DOMException)?.name;
+      if (name === "NotAllowedError") setState({ kind: "tap-again" });
+      else if (name !== "AbortError") {
+        console.warn("compartilhar vários falhou", err);
+        setState({ kind: "idle" });
+      } else setState({ kind: "idle" });
+      throw err;
+    }
+  }
+
+  async function send() {
+    if (!clips.length) return;
+    try {
+      if (canFiles && (await shareAll("play"))) {
+        clips.forEach((c) => sendEvent(c.id, "share"));
+        setState({ kind: "idle" });
+        onDone();
+        return;
+      }
+    } catch {
+      return;
+    }
+    const links = clips.map((c) => `${location.origin}/replay/${c.id}`).join("\n");
+    if (typeof navigator.share === "function") {
+      await navigator.share({ text: links, title }).catch(() => {});
+    } else {
+      await navigator.clipboard.writeText(links);
+      setState({ kind: "done", text: "Links copiados" });
+      setTimeout(() => setState({ kind: "idle" }), 2000);
+    }
+  }
+
+  async function save() {
+    if (!clips.length) return;
+    if (ios && canFiles) {
+      try {
+        if (await shareAll("download")) {
+          setState({ kind: "idle" });
+          onDone();
+        }
+      } catch {
+        /* estado já tratado */
+      }
+      return;
+    }
+    // computador/Android: um download por vídeo (o navegador pode pedir pra permitir vários)
+    for (const [i, c] of clips.entries()) {
+      setState({ kind: "loading", done: i, total: clips.length });
+      const a = document.createElement("a");
+      a.href = c.download_url;
+      a.download = `replay-${c.id}.mp4`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      await new Promise((r) => setTimeout(r, 600));
+    }
+    setState({ kind: "idle" });
+    onDone();
+  }
+
+  const loading = state.kind === "loading";
+  const label =
+    state.kind === "loading"
+      ? `Preparando ${state.done + 1}/${state.total}…`
+      : state.kind === "tap-again"
+        ? "Toque pra enviar"
+        : state.kind === "done"
+          ? state.text
+          : null;
+  const none = clips.length === 0;
+  return (
+    <div className="flex gap-2">
+      <button
+        type="button"
+        onClick={() => void send()}
+        disabled={none || loading}
+        className={`${base} ${sizes.lg} ${primaryCls} ${state.kind === "tap-again" ? "animate-pulse" : ""}`}
+      >
+        {loading ? <Loader2 className="size-5 animate-spin" /> : state.kind === "done" ? <Check className="size-5" /> : <Send className="size-5" />}
+        {label ?? "Enviar"}
+      </button>
+      <button type="button" onClick={() => void save()} disabled={none || loading} className={`${base} ${sizes.lg} ${secondaryCls}`}>
+        <Download className="size-5" />
+        Salvar
+      </button>
+    </div>
+  );
+}
