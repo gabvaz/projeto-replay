@@ -40,7 +40,7 @@ Duas topologias de rede (wizard, passo 7):
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
 Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
 
-> **Estado (15/12/2026, fim da tarde):** produção = `main` (versão `458ac492`): painel novo em `/painel-novo`, **patrocinadores** (painel e portal) e **som por câmera**. Agent da nuvem **0.12.0** (a Pi de teste segue na 0.11.3 até “Atualizar agent”; sem atualizar ela funciona como antes, sem logos nem som). Migrations em produção até a **0019**. Bookmark do Time Travel antes da 0019: `00003dc3-0000016a-00005142-e94320efed33876d61bd28105d9ae523` (antes da 0017/0018: `00003dc3-00000112-00005142-67945e949f89c0f8b47bb6d811f989e3`). Versão anterior (rollback do código): `49dde7f5`. A arena de teste é “Arcoplay” (`/arenas/arcoplay`; `/arenas/arcoplay-2` redireciona).
+> **Estado (15/12/2026, noite):** produção = `main` (versão `835b2feb`): painel novo em `/painel-novo`, patrocinadores (painel e portal), som por câmera e **acesso às câmeras pelo Tailscale** (Pi como ponte 4via6). Agent da nuvem **0.12.1**; a Pi de teste está na 0.12.0 (patrocínio e som ok) — falta “Atualizar agent” + “Atualizar scripts” + “Ligar” (Rede e Wi‑Fi) e aprovar a rota no painel do Tailscale. Migrations em produção até a **0020**. Bookmarks do Time Travel: antes da 0020 `00003dc3-0000038c-00005142-6225995f1b41fa55487f06a18fc203b3` · antes da 0019 `00003dc3-0000016a-00005142-e94320efed33876d61bd28105d9ae523` · antes da 0017/0018 `00003dc3-00000112-00005142-67945e949f89c0f8b47bb6d811f989e3`. Versão anterior (rollback do código): `458ac492`. A arena de teste é “Arcoplay” (`/arenas/arcoplay`; `/arenas/arcoplay-2` redireciona).
 
 URLs públicas:
 
