@@ -22,6 +22,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import {
   appendFile,
+  copyFile,
   mkdir,
   readdir,
   readFile,
@@ -81,7 +82,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.9.3";
+const AGENT_VERSION = "0.10.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -94,7 +95,10 @@ const EDGE_PORT = Number(process.env.EDGE_PORT ?? 8788);
 const PRE_ROLL_SEC = Number(process.env.PRE_ROLL_SEC ?? 15);
 const POST_ROLL_SEC = Number(process.env.POST_ROLL_SEC ?? 3);
 const SEGMENT_SEC = Number(process.env.SEGMENT_SEC ?? 2);
+/** Por quadra: só filtra a rajada/repetição do mesmo controle. Outras quadras nunca esperam por ela. */
 const COOLDOWN_SEC = Number(process.env.COOLDOWN_SEC ?? 5);
+/** Replays esperando a vez de gerar (o trecho de cada um já está guardado). Passou disso: BUSY. */
+const REPLAY_QUEUE_MAX = Math.max(1, Number(process.env.REPLAY_QUEUE_MAX ?? 6));
 // Fila offline: arena sem internet por uma noite não pode perder replays. 200 era o padrão antigo
 // gravado no edge.env (instalações até 12/2026) → vira 1000; outro valor explícito é respeitado.
 const OUTBOX_MAX_MB = (() => {
@@ -137,8 +141,12 @@ const recentRf = [];
 const MAX_RECENT_RF = 30;
 
 let stopping = false;
+/** Gerando um clipe agora (a geração é uma por vez; o resto espera em encodeChain). */
 let busy = false;
-let cooldownUntil = 0;
+/** Apertos aceitos que ainda não viraram clipe (inclui o que está gerando). */
+let replaysPending = 0;
+const courtCooldownUntil = new Map();
+let encodeChain = Promise.resolve();
 let lastButtonHb = 0;
 let uploadFailures = 0;
 let nextUploadAt = 0;
@@ -606,6 +614,8 @@ async function saveEvents() {
 
 async function ensureDirs() {
   await mkdir(BUFFER_ROOT, { recursive: true });
+  // trechos de replays que estavam na fila quando o agent parou (reinício/atualização): sem dono agora
+  await rm(path.join(BUFFER_ROOT, "_fila"), { recursive: true, force: true }).catch(() => {});
   for (const cam of cameras) await clearBuffer(cam.court_key);
   await mkdir(OUTBOX_DIR, { recursive: true });
 }
@@ -764,7 +774,11 @@ function runFfmpeg(args, label) {
   });
 }
 
-async function buildClip(outPath, courtKey) {
+/**
+ * Copia na hora os segmentos do lance (pre+post) pra uma pasta só desse replay: o buffer gira a cada
+ * ~40 s e o clipe pode esperar a vez na fila. Cópia em /dev/shm é instantânea (~2–5 MB por replay).
+ */
+async function snapshotWindow(courtKey, dir) {
   const cam = camByCourt(courtKey);
   const wantSec = PRE_ROLL_SEC + POST_ROLL_SEC;
   const segments = await listSegmentsNewestFirst(cam.court_key);
@@ -782,12 +796,23 @@ async function buildClip(outPath, courtKey) {
     throw new Error(`buffer ainda frio (${cam.court_key}): ${covered.toFixed(0)}s de ${wantSec}s`);
   }
 
-  const window = picked.reverse();
+  await mkdir(dir, { recursive: true });
+  const files = [];
+  for (const [i, s] of picked.reverse().entries()) {
+    const dest = path.join(dir, `${String(i).padStart(3, "0")}.ts`);
+    await copyFile(s.full, dest);
+    files.push(dest);
+  }
+  return files;
+}
+
+/** Gera o clipe a partir dos segmentos guardados (concat + recorte/rotação). */
+async function encodeClip(outPath, files, rotation) {
   const listPath = `${outPath}.concat.txt`;
-  const listBody = window.map((s) => `file '${s.full.replace(/\\/g, "/")}'`).join("\n");
+  const listBody = files.map((f) => `file '${f.replace(/\\/g, "/")}'`).join("\n");
   await writeFile(listPath, listBody, "utf8");
 
-  const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs(cam.rotation).input;
+  const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs(rotation).input;
   try {
     await runFfmpeg(
       [
@@ -802,7 +827,7 @@ async function buildClip(outPath, courtKey) {
         ...rotationIn,
         "-i",
         listPath,
-        ...clipOutputArgs(cam.rotation),
+        ...clipOutputArgs(rotation),
         outPath,
       ],
       "concat",
@@ -986,44 +1011,80 @@ function startUploadLoop() {
 
 /* ----------------------------------------------------------------- replay */
 
-async function handleReplay(source = "api", courtHint = null) {
-  if (busy || Date.now() < cooldownUntil) {
-    log(`replay ignorado (${busy ? "busy" : "cooldown"})`);
-    return { ok: false, error: "busy" };
-  }
-  const courtKey = resolveCourtKey(courtHint);
-  const cam = camByCourt(courtKey);
-  if (!cam) return { ok: false, error: "no_camera" };
+/* ----------------------------------------------------------------- replay
+ * Fila: cada aperto aceito guarda o próprio trecho na hora (depois do post-roll) e espera a vez de gerar.
+ * Dois botões quase juntos → os dois replays saem, um depois do outro. Recusa só:
+ *   - mesma quadra de novo em < COOLDOWN_SEC (rajada/repetição do mesmo controle) → "cooldown";
+ *   - REPLAY_QUEUE_MAX replays já esperando → "queue_full".
+ */
+const SNAP_ROOT = path.join(BUFFER_ROOT, "_fila");
 
-  busy = true;
+/** Síncrono (sem await): quem chama decide a resposta pro ESP antes de qualquer outro aperto entrar. */
+function replayRejection(courtHint) {
+  if (!cameras.length) return "no_camera";
+  const cam = camByCourt(resolveCourtKey(courtHint));
+  if (!cam) return "no_camera";
+  if (Date.now() < (courtCooldownUntil.get(cam.court_key) ?? 0)) return "cooldown";
+  if (replaysPending >= REPLAY_QUEUE_MAX) return "queue_full";
+  return null;
+}
+
+function enqueueEncode(fn) {
+  const run = encodeChain.then(fn);
+  encodeChain = run.catch(() => {});
+  return run;
+}
+
+async function handleReplay(source = "api", courtHint = null, { quiet = false } = {}) {
+  const why = replayRejection(courtHint);
+  if (why) {
+    if (!quiet) log(`replay ignorado (${why})`);
+    return { ok: false, error: why === "no_camera" ? "no_camera" : "busy", reason: why };
+  }
+  const cam = camByCourt(resolveCourtKey(courtHint));
+  const courtKey = cam.court_key;
+  const rotation = cam.rotation;
+  courtCooldownUntil.set(courtKey, Date.now() + COOLDOWN_SEC * 1000);
+  replaysPending++;
+
   const t0 = Date.now();
   const clipId = randomUUID();
-  pushEvent("press", `${source}:${cam.court_key}`);
+  const snapDir = path.join(SNAP_ROOT, clipId);
+  pushEvent("press", `${source}:${courtKey}`);
   try {
-    log(`replay trigger (${source}) court=${cam.court_key} — post-roll ${POST_ROLL_SEC}s`);
+    log(`replay trigger (${source}) court=${courtKey} — post-roll ${POST_ROLL_SEC}s · na fila: ${replaysPending}`);
     await new Promise((r) => setTimeout(r, POST_ROLL_SEC * 1000));
     const recordedAt = new Date().toISOString();
-    const mp4 = entryPath(clipId, "mp4");
-    await buildClip(mp4, cam.court_key);
-    await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
-      log("thumbnail falhou (clip segue sem):", err.message ?? err);
+    const files = await snapshotWindow(courtKey, snapDir);
+    const waited = Date.now();
+    await enqueueEncode(async () => {
+      busy = true;
+      try {
+        const mp4 = entryPath(clipId, "mp4");
+        await encodeClip(mp4, files, rotation);
+        await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
+          log("thumbnail falhou (clip segue sem):", err.message ?? err);
+        });
+        const meta = { clip_id: clipId, court_key: courtKey, recorded_at: recordedAt };
+        await writeFile(`${entryPath(clipId, "json")}.tmp`, JSON.stringify(meta));
+        await rename(`${entryPath(clipId, "json")}.tmp`, entryPath(clipId, "json"));
+        await enforceOutboxLimit();
+      } finally {
+        busy = false;
+      }
     });
-    const meta = { clip_id: clipId, court_key: cam.court_key, recorded_at: recordedAt };
-    await writeFile(`${entryPath(clipId, "json")}.tmp`, JSON.stringify(meta));
-    await rename(`${entryPath(clipId, "json")}.tmp`, entryPath(clipId, "json"));
-    await enforceOutboxLimit();
-    log(`clip gerado em ${Date.now() - t0}ms (${cam.court_key})`);
+    log(`clip gerado em ${Date.now() - t0}ms (${courtKey}; ${Math.round((Date.now() - waited) / 1000)}s na fila+geração)`);
   } catch (err) {
     log("replay failed:", err.message ?? err);
     await removeEntry(clipId);
-    pushEvent("clip_fail", String(err.message ?? err));
+    pushEvent("clip_fail", `${courtKey}: ${String(err.message ?? err)}`);
     return { ok: false, error: String(err.message ?? err) };
   } finally {
-    busy = false;
-    cooldownUntil = Date.now() + COOLDOWN_SEC * 1000;
+    replaysPending--;
+    await rm(snapDir, { recursive: true, force: true }).catch(() => {});
   }
 
-  return { ok: true, clip_id: clipId, court_key: cam.court_key };
+  return { ok: true, clip_id: clipId, court_key: courtKey };
 }
 
 /** UI/teclado: espera a fila pra poder mostrar o link do clip. */
@@ -1102,6 +1163,43 @@ function startSerial() {
   // expõe pro HTTP de debug (só 127.0.0.1)
   serialSend = send;
 
+  /*
+   * O LED do ESP é um só pra todos os controles. Ele acompanha UM replay por vez (o "dono": REC → OK/ERR);
+   * os que entram enquanto isso vão pra fila em silêncio e saem na sequência.
+   * O ESP manda "RF <código>" de TODO aperto que ouve — inclusive ocupado — e "BTN <código>" só quando está
+   * livre. Por isso o aperto é aceito pela linha RF, e o BTN logo atrás (mesmo código) é só eco.
+   */
+  let espInFlight = false;
+  let lastRfAccepted = { rf: "", at: 0 };
+  const dropNotedUntil = new Map(); // fila cheia: 1 registro por aperto (a rajada do controle repete o código)
+  const pressFromSerial = (rf, courtHint, viaRf) => {
+    const why = replayRejection(courtHint);
+    if (why) {
+      if (why === "queue_full") {
+        const key = courtHint ?? "?";
+        if (Date.now() < (dropNotedUntil.get(key) ?? 0)) return;
+        dropNotedUntil.set(key, Date.now() + 2000);
+        log(`replay recusado: fila cheia (${REPLAY_QUEUE_MAX})`);
+        pushEvent("queue_drop", `fila cheia: ${key}`);
+      }
+      if (!viaRf || !espInFlight) send(why === "no_camera" ? "ERR" : "BUSY");
+      return;
+    }
+    if (viaRf) lastRfAccepted = { rf, at: Date.now() };
+    const owner = !espInFlight;
+    if (owner) {
+      espInFlight = true;
+      send("REC");
+    }
+    void handleReplay(rf ? `button:${rf}` : "button", courtHint).then((r) => {
+      if (owner) {
+        espInFlight = false;
+        send(r.ok ? "OK" : r.error === "busy" ? "BUSY" : "ERR");
+      }
+      if (r.ok) void flushOutbox();
+    });
+  };
+
   let lastWhy = "";
   let wasConnected = false;
   let lastSerialEvAt = 0;
@@ -1156,6 +1254,7 @@ function startSerial() {
     let loggedFirst = false;
     lastWhy = "";
     wasConnected = true;
+    espInFlight = false;
     log("botão conectado em", BUTTON_SERIAL);
     pushSerial("serial_up", BUTTON_SERIAL);
 
@@ -1184,7 +1283,7 @@ function startSerial() {
               : "";
           if (rf) noteRf(rf, { learn: fromRf });
 
-          // RF <code> = learn (+ disparo se mapeado). BTN / BTN <code> = disparo.
+          // RF <code> = todo aperto ouvido (learn + disparo se mapeado). BTN / BTN <code> = disparo com o ESP livre.
           let courtHint = null;
           if (rf && buttonMap.has(rf)) courtHint = buttonMap.get(rf);
           else if (rf && buttonMap.size) {
@@ -1205,15 +1304,15 @@ function startSerial() {
             continue;
           }
 
-          if (busy || Date.now() < cooldownUntil) {
-            send("BUSY");
+          if (fromRf) {
+            // rajada do mesmo controle (ou repetição em < COOLDOWN_SEC): sem resposta, o ESP não espera nada aqui
+            if (replayRejection(courtHint) === "cooldown") continue;
+            pressFromSerial(rf, courtHint, true);
             continue;
           }
-          send("REC");
-          void handleReplay(rf ? `button:${rf}` : "button", courtHint).then((r) => {
-            send(r.ok ? "OK" : r.error === "busy" ? "BUSY" : "ERR");
-            if (r.ok) void flushOutbox();
-          });
+          // BTN do mesmo código que acabou de entrar pela linha RF: o ESP já recebeu REC
+          if (rf && espInFlight && lastRfAccepted.rf === rf && Date.now() - lastRfAccepted.at < 3000) continue;
+          pressFromSerial(rf, courtHint, false);
         }
       }
       if (buf.length > 256) buf = "";
@@ -1615,7 +1714,14 @@ async function runCommand(cmd) {
         if (key && !cameras.some((c) => c.court_key === key)) throw new Error(`quadra ${key} não tem câmera nesta Pi`);
         const r = await replayAndUpload("painel", key || null);
         if (!r.ok) {
-          const why = r.error === "busy" ? "ocupada gerando outro replay — tente em alguns segundos" : r.error === "no_camera" ? "sem câmera" : r.error;
+          const why =
+            r.reason === "cooldown"
+              ? `essa quadra acabou de gravar um replay — tente em ${COOLDOWN_SEC} s`
+              : r.reason === "queue_full"
+                ? `fila cheia (${REPLAY_QUEUE_MAX} replays esperando) — tente em alguns segundos`
+                : r.error === "no_camera"
+                  ? "sem câmera"
+                  : r.error;
           return commandResult(id, false, JSON.stringify({ ok: false, reason: why }));
         }
         return commandResult(id, true, JSON.stringify({ ok: true, clip_id: r.clip_id, court_key: r.court_key, enviado: !r.queued }));
@@ -1825,6 +1931,7 @@ async function sendHeartbeat() {
     buffer_alive: bufferAlive,
     segments,
     busy,
+    replays_pending: replaysPending,
     queue_len: (await listOutbox()).length,
     ffmpeg_restarts: ffmpegRestarts,
     ffmpeg_restarts_1h: ffmpegRestarts1h,
@@ -1967,6 +2074,7 @@ function startHttp() {
         JSON.stringify({
           ok: true,
           busy,
+          replays_pending: replaysPending,
           court: defaultCourtKey(),
           cameras: cams,
           buttons: [...buttonMap.entries()].map(([rf, court_key]) => ({ rf, court_key })),

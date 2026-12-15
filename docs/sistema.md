@@ -39,8 +39,8 @@ ESP32 + receptor **RXB6 433 MHz** (DATA → GPIO 27, antena ~17 cm), lib `rc-swi
 
 | Direção | Linha | Significado |
 |---|---|---|
-| ESP → Pi | `RF <code>` | Código recebido (learn no agent; dispara se mapeado) |
-| ESP → Pi | `BTN <code>` / `BTN` | Disparo (com código RF / fio) |
+| ESP → Pi | `RF <code>` | Todo código ouvido, **mesmo com o ESP ocupado** (learn; dispara se mapeado) |
+| ESP → Pi | `BTN <code>` / `BTN` | Disparo com o ESP livre (com código RF / fio) — com código, é eco do `RF` logo antes |
 | ESP → Pi | `HB` | Heartbeat a cada 10 s |
 | Pi → ESP | `ACK` · `REC` · `OK` · `ERR` · `BUSY` | Vivo · gravando · clip ok · falhou/sem mapa · ocupado |
 | debug → ESP | `T` | Simula aperto |
@@ -50,6 +50,8 @@ LED azul (GPIO 2): aceso = conversando com a Pi · apagado = sem host (32 s sem 
 Na Pi: regra udev `edge/pi/99-replay-button.rules` cria `/dev/replay-button` para CP210x (`10c4:ea60`), CH340 (`1a86:7523`), CH9102 (`1a86:55d4`), ESP32‑S3/C3 nativo (`303a:1001`). Chip fora da lista = sem symlink = agent não acha o botão.
 
 Um aperto gera várias linhas `RF` do mesmo código (rajada). Sem mapa RF salvo, **todo** aperto dispara replay na 1ª quadra.
+
+**Vários controles (0.10.0):** o ESP é um só pra todos os controles e, enquanto mostra "gravando", não manda `BTN` de outro controle — mas continua mandando `RF <code>`. O agent aceita o aperto pela linha `RF` (o `BTN` logo atrás é só eco) e põe na **fila de replays**: o LED acompanha um replay por vez (REC → OK/ERR); os outros entram em silêncio e saem na sequência. Dois controles **exatamente** juntos podem colidir no rádio (433 MHz é um canal só) — limite físico. O LED desiste do "gravando" em 60 s (`RECORDING_TIMEOUT_MS`): com fila longa o replay sai mesmo se o LED marcar erro.
 
 ## 4. Agent (`edge/agent.mjs`, sem deps npm)
 
@@ -62,12 +64,13 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 | `CAMERAS_JSON` | `/etc/replay/cameras.json` | Multi‑câmera + mapa RF (manda sobre o legado) |
 | `COURT_KEY` / `RTSP_URL` / `RTSP_TRANSPORT` / `CAMERA_MAC` | — | Legado 1 câmera |
 | `PRE_ROLL_SEC` / `POST_ROLL_SEC` / `SEGMENT_SEC` | 20 / 3 / 2 (código: 15 / 3 / 2) | Janela do clip |
-| `COOLDOWN_SEC` | 5 | Ignora apertos seguintes |
-| `OUTPUT_FORMAT` | `story` (código: vazio) | `story` = 9:16 540×960 re-encode (~10 s na Pi 3; LED do ESP desiste em 30 s); vazio = copy |
+| `COOLDOWN_SEC` | 5 | **Por quadra**: ignora a mesma quadra de novo nesse tempo (rajada/repetição do controle); outras quadras não esperam |
+| `REPLAY_QUEUE_MAX` | 6 | Replays esperando a vez de gerar; passou disso → `BUSY` + evento `queue_drop` |
+| `OUTPUT_FORMAT` | `story` (código: vazio) | `story` = 9:16 540×960 re-encode (~14–18 s na Pi 3 com câmera 720p e cooler; LED do ESP desiste em 60 s); vazio = copy |
 | `CAMERA_ROTATION` | 0 | 0/90/270 (também por câmera no JSON: `rotation`) |
 | `BUTTON_SERIAL` | `/dev/replay-button` | Só Linux |
 | `BUFFER_DIR` | `/dev/shm/replay` | Segmentos `.ts` (RAM) |
-| `OUTBOX_DIR` / `OUTBOX_MAX_MB` | `/var/lib/replay/outbox` / 200 | Fila offline (todo `.json` ali é clip!) |
+| `OUTBOX_DIR` / `OUTBOX_MAX_MB` | `/var/lib/replay/outbox` / 1000 (200 antigo vira 1000) | Fila offline (todo `.json` ali é clip!) |
 | `CAM_STATE_FILE` | `<dirname(OUTBOX_DIR)>/cam-state.json` | IP reencontrado / MAC aprendido |
 | `HEARTBEAT_SEC` / `EDGE_PORT` | 60 / 8788 | |
 | `DEVICE_ID` / `DEVICE_VENUE_ID` | — | Só informativo: o wizard grava pra saber de qual device/arena a Pi é (o agent ignora) |
@@ -82,7 +85,7 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 ```
 
 - **Buffer:** ffmpeg contínuo por câmera, `-c:v copy -an`, segmentos MPEG‑TS com `segment_wrap`. Backoff de restart 1/2/5/10/30 s (zera após 60 s vivo). Watchdog de stall mata o ffmpeg sem segmento novo há `max(3×SEGMENT, 6)` s.
-- **Clip:** espera post-roll, concat dos segmentos pela duração real, gera MP4 + thumb, grava na outbox (`.json` por último = atômico), upload com backoff 5 s → 5 min.
+- **Clip (fila, 0.10.0):** aperto aceito → espera post-roll → **copia na hora** os segmentos do lance (pela duração real) pra `BUFFER_DIR/_fila/<clip>/` (o buffer gira a cada ~40 s; 2–5 MB por replay em RAM) → espera a vez na fila (`encodeChain`: um re-encode por vez) → MP4 + thumb na outbox (`.json` por último = atômico) → upload com backoff 5 s → 5 min. `_fila/` é limpa no boot (replays que estavam na fila num reinício se perdem). Heartbeat/`/health`: `busy` (gerando agora) e `replays_pending` (aceitos ainda sem clipe). Recusa: mesma quadra em < `COOLDOWN_SEC` ou fila cheia (`REPLAY_QUEUE_MAX`).
 - **Reencontro por MAC (0.6.0):** 3 falhas rápidas (<30 s) → varre as faixas IPv4 da Pi (conexão TCP 554 por host força ARP), acha o MAC, troca o host na URL, salva no `cam-state.json`, evento `camera_relocated`. Cooldown 2 min. MAC vem do `cameras.json` ou é aprendido do ARP após 30 s gravando (`camera_mac_learned`). Estado só vale enquanto o `rtsp` do `cameras.json` for o mesmo.
 - **Rede (0.8.0):** `uplink` (interface da rota padrão = por onde a internet sai), `wifi` (`ssid`, `dbm`, `signal`, `con`, `reserve`). `net_clash` só conta cabo **sem rota padrão própria** (adaptador USB no roteador da arena é legítimo). Porta das câmeras = `eth0`/`end0` (helper e wizard).
 - **Rede (0.6.1):** heartbeat e `/health` levam `net` (`{eth0: ["192.168.10.1/24"], wlan0: [...], tailscale0: [...]}`) e `net_clash` quando o cabo está na mesma /24 do Wi‑Fi (a Pi passa a responder pelo cabo e o SSH pelo Wi‑Fi cai).
