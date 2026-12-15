@@ -151,7 +151,7 @@ export function CamerasManager({
   const [clipCourt, setClipCourt] = useState("");
   const [learnNote, setLearnNote] = useState("");
   const [cfgDev, setCfgDev] = useState<ScanDevice | null>(null);
-  const [cfgForm, setCfgForm] = useState({ password: "", password2: "", new_ip: "", video: true });
+  const [cfgForm, setCfgForm] = useState({ password: "", password2: "", new_ip: "", video: true, brand: "" });
   const [videoCourt, setVideoCourt] = useState("");
   const byId = (id?: string) => (id ? commands.find((c) => c.id === id) : undefined);
   const send = useMutation({
@@ -293,7 +293,7 @@ export function CamerasManager({
       ip: configRes.ip ?? cfgDev.ip,
       user: "admin",
       password: cfgForm.password,
-      brand: cfgBrand(`${cfgDev.brand} ${cfgDev.vendor} ${cfgDev.label}`) ?? "auto",
+      brand: cfgForm.brand || "auto",
       path: configRes.rtsp_path ?? "",
       mac: cfgDev.mac ?? "",
     });
@@ -316,9 +316,18 @@ export function CamerasManager({
     return new Set([...n].filter(([, v]) => v > 1).map(([k]) => k));
   }, [scan]);
 
+  /** Marca da câmera: o que ela disse (SADP/ONVIF) ou, se ficou calada, a de outra câmera com o mesmo prefixo de MAC. */
+  const brandOf = (d: ScanDevice): "hikvision" | "intelbras" | null => {
+    const own = cfgBrand(`${d.brand} ${d.vendor} ${d.label}`);
+    if (own || !d.mac) return own;
+    const oui = d.mac.slice(0, 8).toLowerCase();
+    const twin = (scan?.devices ?? []).find((o) => o !== d && o.mac?.slice(0, 8).toLowerCase() === oui && cfgBrand(`${o.brand} ${o.vendor} ${o.label}`));
+    return twin ? cfgBrand(`${twin.brand} ${twin.vendor} ${twin.label}`) : null;
+  };
+
   function openConfig(d: ScanDevice) {
     setCfgDev(d);
-    setCfgForm({ password: "", password2: "", new_ip: d.in_subnet ? "" : nextFreeIp(), video: true });
+    setCfgForm({ password: "", password2: "", new_ip: d.in_subnet ? "" : nextFreeIp(), video: true, brand: brandOf(d) ?? "" });
     setIds((s) => ({ ...s, config: undefined }));
   }
 
@@ -568,13 +577,10 @@ export function CamerasManager({
                 {dupIps.has(d.ip) && <Badge tone="red">IP repetido — deixe só uma ligada</Badge>}
                 {d.activated === false && <Badge tone="amber">nunca usada (sem senha)</Badge>}
                 {!d.in_subnet && <Badge tone="amber">fora da faixa</Badge>}
-                {cfgBrand(`${d.brand} ${d.vendor} ${d.label}`) && (!d.in_subnet || d.activated === false) && !dupIps.has(d.ip) && (
+                {(!d.in_subnet || d.activated === false) && !dupIps.has(d.ip) && (
                   <button type="button" className="text-xs font-semibold text-sky-300 hover:underline" onClick={() => openConfig(d)}>
                     configurar
                   </button>
-                )}
-                {!cfgBrand(`${d.brand} ${d.vendor} ${d.label}`) && !d.in_subnet && (
-                  <span className="text-[11px] text-zinc-500">marca sem configuração pelo painel — use o wizard</span>
                 )}
                 {d.in_subnet && (
                   <button
@@ -615,6 +621,11 @@ export function CamerasManager({
                 <input className={inputCls} type="password" autoComplete="new-password" placeholder="Repita a senha" value={cfgForm.password2} onChange={(e) => setCfgForm({ ...cfgForm, password2: e.target.value })} />
               )}
               <input className={inputCls} placeholder="IP novo (ex.: 192.168.10.12)" value={cfgForm.new_ip} onChange={(e) => setCfgForm({ ...cfgForm, new_ip: e.target.value.trim() })} />
+              <select className={inputCls} value={cfgForm.brand} onChange={(e) => setCfgForm({ ...cfgForm, brand: e.target.value })}>
+                <option value="">Marca da câmera…</option>
+                <option value="hikvision">Hikvision / HiLook</option>
+                <option value="intelbras">Intelbras / Dahua</option>
+              </select>
               <label className="flex items-center gap-2 text-xs text-zinc-300">
                 <input type="checkbox" checked={cfgForm.video} onChange={(e) => setCfgForm({ ...cfgForm, video: e.target.checked })} />
                 Ajustar vídeo pra Pi (1280×720, 20 fps, H.264, quadro-chave 2 s)
@@ -627,6 +638,7 @@ export function CamerasManager({
                 disabled={configCmd?.status === "pending" || configCmd?.status === "sent"}
                 onClick={() => {
                   const fresh = cfgDev.activated === false;
+                  if (!cfgForm.brand) return alert("Escolha a marca da câmera (outras marcas: use o wizard).");
                   if (!cfgForm.password) return alert("Informe a senha.");
                   if (fresh && !strongPassword(cfgForm.password)) return alert("Senha nova: 8 a 16 caracteres, com 2 tipos (letras, números, símbolos).");
                   if (fresh && cfgForm.password !== cfgForm.password2) return alert("As senhas não conferem.");
@@ -638,7 +650,7 @@ export function CamerasManager({
                       action: "configure",
                       ip: cfgDev.ip,
                       mac: cfgDev.mac ?? "",
-                      brand: cfgBrand(`${cfgDev.brand} ${cfgDev.vendor} ${cfgDev.label}`),
+                      brand: cfgForm.brand,
                       user: "admin",
                       password: cfgForm.password,
                       new_ip: cfgForm.new_ip,
