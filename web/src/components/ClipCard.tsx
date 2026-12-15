@@ -11,6 +11,8 @@ type Props = {
   className?: string;
   /** Morph thumb→player. Desligar quando o player já está na tela (nomes de transição são únicos). */
   morph?: boolean;
+  /** Grade da quadra: cartão mais baixo (3:4) — o que diferencia os lances é o horário, não a foto. */
+  compact?: boolean;
 };
 
 export function ClipThumb({ clip, transitioning }: { clip: ClipSummary; transitioning: boolean }) {
@@ -54,7 +56,7 @@ export function ClipThumb({ clip, transitioning }: { clip: ClipSummary; transiti
   );
 }
 
-export function ClipCard({ clip, isToday, delay = 0, className = "", morph = true }: Props) {
+export function ClipCard({ clip, isToday, delay = 0, className = "", morph = true, compact = false }: Props) {
   const to = `/replay/${clip.id}`;
   const transitioning = useViewTransitionState(to) && morph;
   const fresh = isFresh(clip.time_local, isToday);
@@ -65,7 +67,7 @@ export function ClipCard({ clip, isToday, delay = 0, className = "", morph = tru
       state={{ thumb: clip.thumb_url, aspect: clip.aspect }}
       viewTransition
       style={{ animationDelay: `${delay}ms` }}
-      className={`group animate-rise-in relative block aspect-[9/16] overflow-hidden rounded-xl bg-surface ring-1 sm:rounded-2xl ring-line transition hover:ring-white/30 active:scale-[0.98] ${className}`}
+      className={`group animate-rise-in relative block ${compact ? "aspect-[3/4]" : "aspect-[9/16]"} overflow-hidden rounded-xl bg-surface ring-1 sm:rounded-2xl ring-line transition hover:ring-white/30 active:scale-[0.98] ${className}`}
     >
       <ClipThumb clip={clip} transitioning={transitioning} />
       <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
@@ -82,7 +84,7 @@ export function ClipCard({ clip, isToday, delay = 0, className = "", morph = tru
         )}
       </div>
       <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 p-2 sm:p-3">
-        <span className="font-mono text-2xl leading-none tabular-nums sm:text-3xl">{clip.time_local}</span>
+        <span className={`font-mono leading-none tabular-nums ${compact ? "text-xl sm:text-2xl" : "text-2xl sm:text-3xl"}`}>{clip.time_local}</span>
         <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-white/15 backdrop-blur transition group-hover:bg-white group-hover:text-ink sm:size-9">
           <Play className="size-3.5 translate-x-px fill-current sm:size-4" />
         </span>

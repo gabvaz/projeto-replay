@@ -1,6 +1,6 @@
 import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, Clock, Download, Film, Play } from "lucide-react";
+import { CalendarClock, Film, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router";
 import {
@@ -9,6 +9,7 @@ import {
   fetchClips,
   NotFoundError,
   sendEvent,
+  shiftDate,
   shortDate,
   todayBrt,
   type ClipAspect,
@@ -17,9 +18,17 @@ import {
 import { AppHeader } from "../components/AppHeader";
 import { RecDot } from "../components/Logo";
 import { ClipCard } from "../components/ClipCard";
-import { ShareButton } from "../components/ShareButton";
+import { IosSaveHint, SaveButton, SendButton } from "../components/ClipActions";
 import { courtHref, paths } from "../routes";
 import { BrandLogo, BrandScope } from "../shared/brand";
+
+/** "hoje" / "ontem" / "13/12". */
+function dayWord(date: string): string {
+  const today = todayBrt();
+  if (date === today) return "hoje";
+  if (date === shiftDate(today, -1)) return "ontem";
+  return shortDate(date);
+}
 
 type NavState = { thumb?: string | null; aspect?: ClipAspect } | null;
 
@@ -35,7 +44,10 @@ function Player({ clip, placeholder, aspect }: { clip?: ClipDetail; placeholder?
     <div
       style={{ viewTransitionName: "clip-media" }}
       className={`relative mx-auto w-full overflow-hidden rounded-3xl bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.7)] ring-1 ring-line ${
-        wide ? "aspect-video max-h-[78svh] max-w-[calc(78svh*16/9)]" : "aspect-[9/16] max-h-[78svh] max-w-[44svh]"
+        // cabe entre o título (quadra/hora) e a barra de botões, sem ficar atrás dela
+        wide
+          ? "aspect-video max-h-[calc(100svh-16rem)] max-w-[calc((100svh-16rem)*16/9)]"
+          : "aspect-[9/16] max-h-[calc(100svh-16rem)] max-w-[calc((100svh-16rem)*9/16)]"
       }`}
     >
       {clip ? (
@@ -152,40 +164,49 @@ function ClipView({ id }: { id: string }) {
     <BrandScope color={c?.brand?.color}>
       <AppHeader backTo={c ? courtHref(c.venue_key, c.court_key) : undefined} backLabel={c?.court_name} />
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pt-1 pb-[calc(6.5rem+env(safe-area-inset-bottom))]">
-        <Player clip={c} placeholder={nav?.thumb} aspect={nav?.aspect} />
-
-        <div className="animate-rise-in flex flex-col items-center gap-2 text-center">
+        {/* qual replay é este: quadra e hora antes do vídeo (embaixo, a barra de botões cobria) */}
+        <div className="animate-rise-in flex items-end justify-between gap-3">
           {c ? (
             <>
-              <p className="font-mono flex items-center gap-2 text-[11px] font-medium tracking-wider text-zinc-400">
-                <BrandLogo brand={c.brand} className="size-7" />
-                {c.venue_key ? (
-                  <Link to={paths.arena(c.venue_key)} viewTransition className="hover:text-white">
-                    {c.venue_name}
+              <div className="min-w-0">
+                <p className="font-mono flex items-center gap-1.5 truncate text-[11px] font-medium tracking-wider text-zinc-400">
+                  <BrandLogo brand={c.brand} className="size-5 rounded-md" />
+                  {c.venue_key ? (
+                    <Link to={paths.arena(c.venue_key)} viewTransition className="truncate hover:text-white">
+                      {c.venue_name}
+                    </Link>
+                  ) : (
+                    c.venue_name
+                  )}
+                </p>
+                <h1 className="font-display mt-0.5 truncate text-3xl leading-none">
+                  <Link to={courtHref(c.venue_key, c.court_key)} viewTransition className="hover:text-zinc-300">
+                    {c.court_name}
                   </Link>
-                ) : (
-                  c.venue_name
-                )}{" "}
-                ·{" "}
-                <Link to={courtHref(c.venue_key, c.court_key)} viewTransition className="hover:text-white">
-                  {c.court_name}
-                </Link>
-              </p>
-              <div className="flex flex-wrap items-center justify-center gap-2 text-sm">
-                <span className="font-mono inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 font-medium">
-                  <Clock className="size-3.5 text-rec" />
-                  {shortDate(c.date_local)} · {c.time_local}
-                </span>
-                <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-3 py-1 text-zinc-400">
-                  <CalendarClock className="size-3.5" />
-                  {expiryLabel(c.expires_at)}
-                </span>
+                  <RecDot />
+                </h1>
               </div>
+              <p className="font-mono shrink-0 text-right leading-none">
+                <span className="block text-3xl tabular-nums">{c.time_local}</span>
+                <span className="mt-1 block text-[11px] tracking-wider text-zinc-400 uppercase">{dayWord(c.date_local)}</span>
+              </p>
             </>
           ) : (
-            <div className="skeleton h-5 w-56 rounded-md" />
+            <div className="skeleton h-9 w-56 rounded-md" />
           )}
         </div>
+
+        <Player clip={c} placeholder={nav?.thumb} aspect={nav?.aspect} />
+
+        {c && (
+          <div className="flex flex-col items-center gap-1 text-center">
+            <p className="inline-flex items-center gap-1.5 text-xs text-zinc-400">
+              <CalendarClock className="size-3.5" />
+              {expiryLabel(c.expires_at)}: baixe ou envie antes
+            </p>
+            <IosSaveHint />
+          </div>
+        )}
 
         {c && <SponsorStrip sponsors={c.sponsors} />}
 
@@ -195,19 +216,8 @@ function ClipView({ id }: { id: string }) {
       {c && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink/85 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
           <div className="mx-auto flex max-w-3xl gap-3 px-4 py-3">
-            <a
-              href={c.download_url}
-              download
-              className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-white px-4 py-3.5 text-base font-bold text-ink transition hover:bg-nevoa active:scale-[0.98]"
-            >
-              <Download className="size-5" />
-              Baixar
-            </a>
-            <ShareButton
-              clipId={c.id}
-              videoUrl={c.play_url}
-              title={`loop · ${c.venue_name} · ${c.court_name}`}
-            />
+            <SendButton clip={c} title={`loop · ${c.venue_name} · ${c.court_name}`} size="lg" />
+            <SaveButton clip={c} title={`loop · ${c.venue_name} · ${c.court_name}`} size="lg" />
           </div>
         </div>
       )}

@@ -7,6 +7,10 @@ export type Court = {
   venue_name: string;
   venue_key?: string | null;
   brand?: Brand;
+  /** Câmera da quadra gravando agora (Pi mandou sinal há < 3 min com essa quadra). */
+  live?: boolean;
+  /** Quantas quadras a arena tem (1 = a página da arena pula direto pra quadra). */
+  courts_count?: number;
   sponsors?: PublicSponsor[];
   retention_days: number;
   today: string;
@@ -18,6 +22,10 @@ export type VenueCourt = {
   clips_today?: number;
   /** UTC "YYYY-MM-DD HH:MM:SS" do último replay no ar. */
   last_clip_at?: string | null;
+  /** Miniatura e formato do último replay (cartão da quadra). */
+  last_thumb_url?: string | null;
+  last_aspect?: ClipAspect | null;
+  live?: boolean;
 };
 
 export type Venue = {
@@ -25,6 +33,7 @@ export type Venue = {
   name: string;
   brand?: Brand;
   courts: VenueCourt[];
+  sponsors?: PublicSponsor[];
   /** Últimos replays de todas as quadras (mais novo primeiro). */
   latest?: ClipSummary[];
   retention_days: number;

@@ -156,13 +156,15 @@ Portal (`/portal/*`, sessão da arena): `session`, `me`, `overview`, `courts`, `
 | Rota | Página |
 |---|---|
 | `/` | Home (código da quadra, links) |
-| `/arenas` · `/arenas/:arena` | Arenas · arena (quadras + últimos replays) |
+| `/arenas` · `/arenas/:arena` | Arenas · arena: cartões de quadra com a foto do último replay e “ao vivo” real, “Hoje na arena”, patrocinadores, “Como funciona”. Arena de 1 quadra pula direto pra quadra |
 | `/quadras` | Todas as quadras |
-| `/arenas/:arena/:quadra` (+ `/qr`) | Replays por dia · cartaz QR |
-| `/replay/:id` | Um replay |
+| `/arenas/:arena/:quadra` (+ `/qr`) | Quadra: topo compacto com “câmera ligada” real, o replay mais recente com Enviar/Salvar ali mesmo, faixa de patrocínio, barra fixa com o dia e atalhos por hora, grade 3:4 · cartaz QR |
+| `/replay/:id` | Um replay: quadra e hora em cima, Enviar (arquivo) e Salvar (no iPhone abre o menu com “Salvar vídeo”) |
 | `/painel/*` | Admin: arenas, dispositivos, equipamentos, financeiro |
 | `/arena/*` | Portal: quadras, status, clips, faturas, personalizar |
 | `/quadra/:key`, `/q/:key`, `/c/:key`, `/galeria/:key`, `/g/:key`, `/v/:id` | Antigos → redirect (servidor 301 + cliente) |
+
+“Câmera ligada” / “ao vivo” (site público) = a Pi da arena mandou heartbeat há menos de 3 min, com `buffer_alive` e a quadra em `last_payload.courts` (`COURT_LIVE_SQL` em `src/index.ts`). Sem isso a pílula some — não há mais “AO VIVO” só por ser hoje.
 
 ## 6. Dados (D1)
 

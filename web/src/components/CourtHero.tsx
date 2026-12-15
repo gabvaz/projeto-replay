@@ -4,51 +4,55 @@ import { BrandLogo, type Brand } from "../shared/brand";
 import { RecDot } from "./Logo";
 
 type Props = {
+  /** Linha de cima (arena, ou "4 quadras" na página da arena). */
   venueName?: string;
   venueHref?: string | null;
   courtName?: string;
   brand?: Brand;
-  isToday: boolean;
+  /** Câmera gravando agora (sinal real da Pi). Sem sinal, a pílula some — nada de "ao vivo" de enfeite. */
+  live?: boolean;
+  liveLabel?: string;
   count?: number;
+  countLabel?: string;
 };
 
-export function CourtHero({ venueName, venueHref, courtName, brand, isToday, count }: Props) {
+/** Topo compacto da quadra/arena: o conteúdo (o replay) tem de aparecer na primeira tela do celular. */
+export function CourtHero({ venueName, venueHref, courtName, brand, live, liveLabel = "câmera ligada", count, countLabel = "hoje" }: Props) {
   const venueLabel = venueName ?? <span className="skeleton inline-block h-3 w-28 rounded" />;
   return (
-    <section className="animate-rise-in flex items-start gap-4 pt-2 pb-1">
-      <BrandLogo brand={brand} className="mt-1 size-16 sm:size-20" />
-      <div className="min-w-0">
+    <section className="animate-rise-in flex items-center gap-3 pt-1">
+      <BrandLogo brand={brand} className="size-12" />
+      <div className="min-w-0 flex-1">
         <p className="font-mono flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-zinc-400">
-          <MapPin className="size-3.5 text-cimento" />
+          <MapPin className="size-3.5 shrink-0 text-cimento" />
           {venueHref && venueName ? (
-            <Link to={venueHref} viewTransition className="hover:text-white">
+            <Link to={venueHref} viewTransition className="truncate hover:text-white">
               {venueLabel}
             </Link>
           ) : (
-            venueLabel
+            <span className="truncate">{venueLabel}</span>
           )}
         </p>
-        <h1 className="font-display mt-1 text-6xl leading-[0.92] sm:text-7xl">
+        <h1 className="font-display mt-0.5 text-4xl leading-none break-words sm:text-5xl">
           {courtName ? (
             <>
               {courtName}
               <RecDot />
             </>
           ) : (
-            <span className="skeleton inline-block h-14 w-56 rounded-lg" />
+            <span className="skeleton inline-block h-9 w-48 rounded-lg" />
           )}
         </h1>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          {isToday && (
-            <span className="font-mono inline-flex items-center gap-2 rounded-full border border-rec/30 bg-rec/10 px-3 py-1 text-[11px] font-medium tracking-wider text-rec">
-              <span className="animate-pulse-dot size-2 rounded-full bg-rec" />
-              AO VIVO
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {live && (
+            <span className="font-mono inline-flex items-center gap-1.5 rounded-full border border-ready/40 bg-ready/10 px-2.5 py-0.5 text-[11px] font-medium tracking-wide text-ready">
+              <span className="animate-pulse-dot size-1.5 rounded-full bg-ready" />
+              {liveLabel}
             </span>
           )}
           {count !== undefined && (
-            <span className="rounded-full border border-line bg-surface px-3 py-1 text-xs font-semibold text-zinc-300">
-              <span className="font-mono tabular-nums text-white">{count}</span>{" "}
-              {count === 1 ? "replay" : "replays"} {isToday ? "hoje" : "neste dia"}
+            <span className="rounded-full border border-line bg-surface px-2.5 py-0.5 text-xs font-semibold text-zinc-300">
+              <span className="font-mono tabular-nums text-white">{count}</span> {count === 1 ? "replay" : "replays"} {countLabel}
             </span>
           )}
         </div>

@@ -6,15 +6,15 @@ import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-r
 import { fetchClips, fetchCourt, NotFoundError, type ClipSummary } from "../api";
 import { AppHeader } from "../components/AppHeader";
 import { CourtHero } from "../components/CourtHero";
-import { DayPicker } from "../components/DayPicker";
 import { EmptyState } from "../components/EmptyState";
-import { FeaturedClip } from "../components/FeaturedClip";
 import { HourGroup } from "../components/HourGroup";
-import { Logo, RecDot } from "../components/Logo";
+import { LatestClip } from "../components/LatestClip";
+import { RecDot } from "../components/Logo";
 import { GallerySkeleton } from "../components/Skeletons";
+import { TimeBar } from "../components/TimeBar";
 import { Toast } from "../components/Toast";
 import { paths } from "../routes";
-import { BrandScope } from "../shared/brand";
+import { BrandLogo, BrandScope } from "../shared/brand";
 
 const POLL_MS = 15_000;
 const TOAST_MS = 4_000;
@@ -101,12 +101,16 @@ export function CourtPage() {
   }
 
   const list = clips.data?.clips ?? [];
+  // hoje: o mais recente vai no topo, com Enviar/Salvar; o resto fica na grade por hora
   const featured = isToday ? list[0] : undefined;
   const groups = groupByHour(featured ? list.slice(1) : list);
+  const c = court.data;
+  // arena de uma quadra só: a página da arena pula pra cá, então "voltar" pra ela não faz sentido
+  const backTo = venueKey && (c?.courts_count ?? 2) > 1 ? paths.arena(venueKey) : undefined;
 
   return (
-    <BrandScope color={court.data?.brand?.color}>
-      <AppHeader backTo={venueKey ? paths.arena(venueKey) : undefined} backLabel={court.data?.venue_name} />
+    <BrandScope color={c?.brand?.color}>
+      <AppHeader backTo={backTo} backLabel={c?.venue_name} right={<BrandLogo brand={c?.brand} className="size-9" />} />
       <Toast
         message={toast}
         onClick={() => {
@@ -114,22 +118,30 @@ export function CourtPage() {
           window.scrollTo({ top: 0, behavior: "smooth" });
         }}
       />
-      <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pb-10">
+      <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 pb-10">
         <CourtHero
-          venueName={court.data?.venue_name}
-          venueHref={venueKey ? paths.arena(venueKey) : null}
-          courtName={court.data?.name}
-          brand={court.data?.brand}
-          isToday={isToday}
+          venueName={c?.venue_name}
+          venueHref={backTo ?? null}
+          courtName={c?.name}
+          live={c?.live && isToday}
           count={clips.data ? list.length : undefined}
+          countLabel={isToday ? "hoje" : "neste dia"}
         />
 
+        {featured && <LatestClip key={featured.id} clip={featured} title={`loop · ${c?.venue_name ?? ""} · ${c?.name ?? ""}`} />}
+
+        <SponsorStrip sponsors={c?.sponsors} variant="inline" />
+
         {today && (
-          <DayPicker
+          <TimeBar
             today={today}
-            days={court.data?.retention_days ?? 7}
-            value={date!}
-            onChange={(d) => setParams(d === today ? {} : { d }, { replace: true })}
+            days={c?.retention_days ?? 7}
+            date={date!}
+            onDate={(d) => {
+              setParams(d === today ? {} : { d }, { replace: true });
+              window.scrollTo({ top: 0 });
+            }}
+            hours={groups.map((g) => ({ hour: g.hour, count: g.clips.length }))}
           />
         )}
 
@@ -137,19 +149,13 @@ export function CourtPage() {
 
         {clips.data && list.length === 0 && <EmptyState isToday={isToday} />}
 
-        {featured && <FeaturedClip key={featured.id} clip={featured} />}
-
         {groups.map((g) => (
           <HourGroup key={g.hour} hour={g.hour} clips={g.clips} isToday={isToday} />
         ))}
 
-        <SponsorStrip sponsors={court.data?.sponsors} />
-
-        <footer className="mt-6 flex flex-col items-center gap-2 text-center text-xs text-zinc-600">
-          <Logo iconOnly className="opacity-50" />
-          {isToday && clips.data
-            ? "Atualiza sozinho a cada 15s"
-            : `Vídeos ficam disponíveis por ${court.data?.retention_days ?? 7} dias`}
+        <footer className="mt-4 text-center text-xs text-zinc-600">
+          {isToday && clips.data ? "Atualiza sozinho a cada 15 s · " : ""}
+          Os vídeos ficam {c?.retention_days ?? 7} dias no ar
         </footer>
       </main>
     </BrandScope>
