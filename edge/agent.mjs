@@ -83,7 +83,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.2";
+const AGENT_VERSION = "0.12.3";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -150,6 +150,8 @@ const courtCooldownUntil = new Map();
 let encodeChain = Promise.resolve();
 let encodeRunning = false; // algo pesado (replay, autoteste, teste de desempenho) gerando agora
 let lastButtonHb = 0;
+/** Vigia do ESP tentando recuperar sozinho (o aviso “botão sem sinal” espera o fim das tentativas). */
+let buttonRecovering = false;
 let uploadFailures = 0;
 let nextUploadAt = 0;
 let flushing = null;
@@ -1560,6 +1562,17 @@ function startSerial() {
   let reader = null;
   let portFd = -1;
   let retryTimer = null;
+  // Vigia: porta aberta e o ESP mudo (travou, ficou preso em reset, ou a ponte USB travou) → recupera sozinho,
+  // subindo de nível a cada 35 s sem HB: pulso no EN → reabrir a porta → reiniciar o USB do ESP (loop-ctl).
+  // Esgotou: avisa (e-mail) e repete a escada a cada 5 min. Em campo não tem quem desplugue o ESP.
+  const SILENT_MS = 35_000;
+  const LADDER_REPEAT_MS = 5 * 60_000;
+  let openedAt = 0;
+  let rxBytes = 0;
+  let lastRxAt = 0;
+  let bootText = "";
+  let gotHb = false;
+  let recover = { step: 0, at: 0, exhausted: false };
 
   const send = (msg) => {
     if (portFd < 0) return;
@@ -1624,7 +1637,7 @@ function startSerial() {
     lastWhy = why ?? "";
     if (wasConnected) {
       wasConnected = false;
-      pushSerial("serial_down", why || BUTTON_SERIAL);
+      if (!recover.step) pushSerial("serial_down", why || BUTTON_SERIAL);
     }
     reader?.destroy();
     reader = null;
@@ -1664,21 +1677,35 @@ function startSerial() {
     lastWhy = "";
     wasConnected = true;
     espInFlight = false;
+    openedAt = Date.now();
+    rxBytes = 0;
+    lastRxAt = 0;
+    bootText = "";
+    gotHb = false;
     log("botão conectado em", BUTTON_SERIAL);
-    pushSerial("serial_up", BUTTON_SERIAL);
+    if (!recover.step) pushSerial("serial_up", BUTTON_SERIAL);
 
     reader.on("data", (chunk) => {
+      const text = chunk.toString("utf8");
+      rxBytes += chunk.length;
+      lastRxAt = Date.now();
+      if (!gotHb && bootText.length < 600) bootText += text; // boot do ESP: vai pro log se ele não chegar ao 1º HB
       if (!loggedFirst) {
         loggedFirst = true;
-        log("botão: rx", JSON.stringify(chunk.toString("utf8").slice(0, 80)));
+        log("botão: rx", JSON.stringify(text.slice(0, 80)));
       }
-      buf += chunk.toString("utf8");
+      buf += text;
       let nl;
       while ((nl = buf.indexOf("\n")) >= 0) {
         const line = buf.slice(0, nl).replace(/\r/g, "").trim().toUpperCase();
         buf = buf.slice(nl + 1);
         if (line === "HB") {
           lastButtonHb = Date.now();
+          if (!gotHb) {
+            gotHb = true;
+            log(`botão: 1º HB ${Date.now() - openedAt} ms depois de abrir a porta`);
+          }
+          if (recover.step) espRecovered();
           send("ACK");
           continue;
         }
@@ -1729,6 +1756,48 @@ function startSerial() {
     reader.on("error", (err) => retry(`leitura: ${err.message}`));
     reader.on("close", () => retry("porta fechou"));
   };
+
+  const STEP_LABEL = ["", "pulso de reset no ESP", "reabrindo a porta", "reiniciando o USB do ESP"];
+  const espRecovered = () => {
+    const how = STEP_LABEL[recover.step] ?? "";
+    log(`botão: ESP voltou (depois de: ${how})`);
+    pushEvent("serial_up", `ESP voltou sozinho (${how})`);
+    recover = { step: 0, at: 0, exhausted: false };
+    buttonRecovering = false;
+  };
+  const watchdog = () => {
+    if (stopping || portFd < 0) return;
+    const now = Date.now();
+    if (now - Math.max(lastButtonHb, openedAt, recover.at) < SILENT_MS) return;
+    if (recover.step >= 3) {
+      if (!recover.exhausted) {
+        recover.exhausted = true;
+        buttonRecovering = false; // agora sim: “botão sem sinal” (e-mail)
+        log("botão: ESP não voltou com as 3 tentativas; repito a cada 5 min");
+        pushEvent("serial_down", "ESP sem sinal depois de 3 tentativas — conferir cabo/ESP (repete a cada 5 min)");
+      }
+      if (now - recover.at < LADDER_REPEAT_MS) return;
+      recover.step = 0;
+    }
+    const step = recover.step + 1;
+    const silentS = Math.round((now - Math.max(lastButtonHb, openedAt)) / 1000);
+    const rx = rxBytes ? `${rxBytes} bytes, último há ${Math.round((now - lastRxAt) / 1000)} s` : "nada recebido";
+    log(`botão: ESP mudo há ${silentS} s desde a última ação (${rx}) — tentativa ${step}/3: ${STEP_LABEL[step]}`);
+    if (step === 1 && bootText) log("botão: boot do ESP:", JSON.stringify(bootText.slice(0, 600)));
+    if (!recover.exhausted) pushEvent("serial_down", `ESP sem sinal: tentativa ${step}/3 (${STEP_LABEL[step]})`);
+    recover = { step, at: now, exhausted: recover.exhausted };
+    if (!recover.exhausted) buttonRecovering = true;
+    if (step === 1) releaseEspReset(portFd);
+    else if (step === 2) retry("sem sinal: reabrindo a porta");
+    else
+      void loopCtl("button-usb-reset", 30_000).then((r) => {
+        const out = r.out.trim();
+        if (/uso: loop-ctl/.test(out)) log("botão: scripts da Pi antigos (sem button-usb-reset) — rode “Atualizar scripts”");
+        else log(`botão: reiniciar USB → ${out || `exit ${r.code}`}`);
+        // a tty some e volta: o leitor fecha e o retry reabre sozinho
+      });
+  };
+  setInterval(watchdog, 5_000).unref?.();
 
   open();
 }
@@ -2550,7 +2619,9 @@ async function sendHeartbeat() {
     ffmpeg_restarts_1h: ffmpegRestarts1h,
     mem: memSummary(),
     // logo depois de ligar o ESP ainda está conectando: não reporta "botão sem sinal" nos 1ºs 90 s
-    ...(BUTTON_SERIAL && process.uptime() > 90 ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS } : {}),
+    ...(BUTTON_SERIAL && process.uptime() > 90
+      ? { button_alive: Date.now() - lastButtonHb < BUTTON_HB_TIMEOUT_MS, button_recovering: buttonRecovering }
+      : {}),
     load1: loadavg()[0],
     mem_free_mb: Math.round(freemem() / 1048576),
     mem_total_mb: Math.round(totalmem() / 1048576),

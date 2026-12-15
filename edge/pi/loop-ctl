@@ -4,7 +4,7 @@
 # entradas vêm de arquivos em /var/lib/replay com nome fixo e são validadas aqui.
 #
 #   sudo /opt/replay/bin/loop-ctl <restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|
-#                                  wifi-save|wifi-edit|ts-subnet|install-tools|diag|selftest>
+#                                  wifi-save|wifi-edit|ts-subnet|button-usb-reset|install-tools|diag|selftest>
 set -euo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -311,6 +311,22 @@ PY
     fi
     ;;
 
+  button-usb-reset)
+    # ESP mudo e o agent já tentou o pulso no EN e reabrir a porta: re-enumera a ponte USB→serial (CH9102/CP210x)
+    # sem cortar a energia (a Pi 3 B+ só desliga todas as portas juntas — derrubaria o eth0 das câmeras).
+    tty=$(basename "$(readlink -f /dev/replay-button 2>/dev/null)")
+    [[ "$tty" =~ ^tty(ACM|USB)[0-9]+$ ]] || { echo "sem /dev/replay-button"; exit 1; }
+    d=$(readlink -f "/sys/class/tty/$tty/device")
+    while [[ -n "$d" && "$d" != / && ! "$(basename "$d")" =~ ^[0-9]+-[0-9.]+$ ]]; do d=$(dirname "$d"); done
+    usb=$(basename "$d")
+    [[ "$usb" =~ ^[0-9]+-[0-9.]+$ && -w "/sys/bus/usb/devices/$usb/authorized" ]] || { echo "USB do ESP não encontrado ($tty)"; exit 1; }
+    echo 0 > "/sys/bus/usb/devices/$usb/authorized"
+    sleep 2
+    echo 1 > "/sys/bus/usb/devices/$usb/authorized"
+    log "button-usb-reset $usb ($tty)"
+    echo "USB $usb reiniciado ($tty)"
+    ;;
+
   selftest)
     echo "loop-ctl ok"
     ;;
@@ -346,7 +362,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|wifi-edit|ts-subnet|install-tools|diag|selftest|eth-name" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|wifi-edit|ts-subnet|button-usb-reset|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

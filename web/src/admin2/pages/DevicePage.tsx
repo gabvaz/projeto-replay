@@ -421,7 +421,7 @@ export function DevicePage() {
             />
             <Stat label="Fila" value={p?.queue_len ?? "—"} tone={p?.queue_len ? "warn" : "none"} hint={p?.replays_pending ? `${p.replays_pending} replay(s) esperando` : "replays esperando envio"} />
             <Stat label="Uptime" value={uptime(p?.uptime_s)} />
-            <Stat label="Botão (ESP)" value={p?.button_alive === undefined ? "—" : p.button_alive ? "ok" : "sem sinal"} tone={p?.button_alive === false ? "bad" : "none"} />
+            <Stat label="Botão (ESP)" value={p?.button_alive === undefined ? "—" : p.button_alive ? "ok" : p.button_recovering ? "recuperando…" : "sem sinal"} tone={p?.button_alive === false ? "bad" : "none"} />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-3">

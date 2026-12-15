@@ -76,7 +76,8 @@ export function payloadIssueList(p: Row | null): Issue[] {
   if (typeof p.queue_len === "number" && p.queue_len > QUEUE_ALERT) {
     issues.push({ code: "queue", text: `${p.queue_len} clips na fila` });
   }
-  if (p.button_alive === false) issues.push({ code: "button", text: "botão sem sinal" });
+  // Enquanto o agent tenta recuperar o ESP sozinho (pulso no EN, reabrir, reiniciar USB) não abre aviso.
+  if (p.button_alive === false && p.button_recovering !== true) issues.push({ code: "button", text: "botão sem sinal" });
   const wifi = p.wifi as Row | undefined;
   const viaWifi = typeof p.uplink === "string" && /^wl/.test(p.uplink);
   if (wifi && viaWifi && typeof wifi.dbm === "number" && wifi.dbm <= -80) {

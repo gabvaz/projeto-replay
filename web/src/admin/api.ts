@@ -108,6 +108,7 @@ export type DevicePayload = {
   uptime_s?: number;
   queue_len?: number;
   button_alive?: boolean;
+  button_recovering?: boolean;
   ffmpeg_restarts?: number;
   ffmpeg_restarts_1h?: number;
   /** agent ≥ 0.6.1: IPs por interface e conflito cabo × Wi‑Fi */
