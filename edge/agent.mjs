@@ -42,6 +42,7 @@ import {
   readFileSync,
   statfsSync,
   constants as fsConstants,
+  realpathSync,
 } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -84,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.4";
+const AGENT_VERSION = "0.12.5";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1575,6 +1576,14 @@ function startSerial() {
   let gotHb = false;
   let recover = { step: 0, at: 0, exhausted: false };
   let missingSince = 0; // /dev/replay-button sumiu (USB caiu ou ficou desautorizado)
+  let openedTarget = ""; // ttyACM0… que está aberto; o USB que volta pode vir como ttyACM1
+  const target = () => {
+    try {
+      return realpathSync(BUTTON_SERIAL);
+    } catch {
+      return "";
+    }
+  };
   let lastUsbFixAt = 0;
 
   const send = (msg) => {
@@ -1678,6 +1687,7 @@ function startSerial() {
     } catch (err) {
       return retry(`open: ${err.message}`);
     }
+    openedTarget = target();
     releaseEspReset(portFd);
 
     reader = createReadStream("", { fd: portFd, highWaterMark: 64, autoClose: false });
@@ -1764,6 +1774,8 @@ function startSerial() {
     });
     reader.on("error", (err) => retry(`leitura: ${err.message}`));
     reader.on("close", () => retry("porta fechou"));
+    // USB some: a leitura da tty devolve EOF (sem erro); com autoClose:false não vem "close".
+    reader.on("end", () => retry("porta encerrou (USB saiu?)"));
   };
 
   const STEP_LABEL = ["", "pulso de reset no ESP", "reabrindo a porta", "reiniciando o USB do ESP"];
@@ -1785,6 +1797,12 @@ function startSerial() {
       return;
     }
     if (portFd < 0) return;
+    // O USB voltou com outro nome (ttyACM0 → ttyACM1) e o fd aberto é do que morreu: reabre.
+    const t = target();
+    if (t && openedTarget && t !== openedTarget) {
+      retry(`porta mudou (${path.basename(openedTarget)} → ${path.basename(t)})`);
+      return;
+    }
     if (now - Math.max(lastButtonHb, openedAt, recover.at) < SILENT_MS) return;
     if (recover.step >= 3) {
       if (!recover.exhausted) {
