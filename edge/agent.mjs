@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.13.0";
+const AGENT_VERSION = "0.14.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -187,6 +187,8 @@ function loadCamerasConfig() {
         audio: c.audio === true,
         /** Recorte 9:16 (painel › câmera › Recorte); null = centro, sem zoom. */
         crop: normCrop(c.crop),
+        /** Formato do replay: "9:16" (padrão) ou "16:9" (painel › câmera › Formato). */
+        format: normFormat(c.format),
         bufferDir: path.join(BUFFER_ROOT, court_key.replace(/[^\w.-]+/g, "_")),
       };
     })
@@ -560,22 +562,34 @@ function normCrop(c) {
   return crop.zoom === 1 && crop.x === 0.5 && crop.y === 0.5 ? null : crop;
 }
 
+/** Formato do replay por câmera (cameras.json › format): "9:16" (540x960, o de sempre) ou "16:9" (1280x720). */
+function normFormat(f) {
+  return f === "16:9" ? "16:9" : "9:16";
+}
+const FRAME = { "9:16": { w: 540, h: 960 }, "16:9": { w: 1280, h: 720 } };
+
 /**
- * Quadro 9:16 do replay: gira se a câmera está deitada/de cabeça pra baixo e recorta.
- * Sem ajuste: faixa do centro na altura toda (o de sempre). Com ajuste: janela 9:16 do tamanho do zoom,
- * na posição escolhida — as contas são em fração da imagem, então valem pra qualquer resolução.
+ * Quadro do replay: gira se a câmera está deitada/de cabeça pra baixo e recorta no formato da câmera.
+ * Sem ajuste: 9:16 = faixa do centro na altura toda (o de sempre); 16:9 = imagem inteira (câmera 16:9).
+ * Com ajuste: janela do formato do tamanho do zoom, na posição escolhida — as contas são em fração
+ * da imagem, então valem pra qualquer resolução.
  */
-function storyFilter(rotation, crop = null) {
+function storyFilter(rotation, crop = null, format = "9:16") {
   const pre = rotation === 90 ? "transpose=1," : rotation === 270 ? "transpose=2," : rotation === 180 ? "hflip,vflip," : "";
+  const fmt = normFormat(format);
+  const { w: OW, h: OH } = FRAME[fmt];
   const c = normCrop(crop);
-  if (!c) {
+  if (!c && fmt === "9:16") {
     if (rotation === 90 || rotation === 270) return `${pre}scale=540:960`;
     return `${pre}crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960`;
   }
-  const base = "min(iw\\,ih*9/16)"; // largura do maior 9:16 que cabe (vírgula escapada: é um filtro só)
-  const w = `trunc(${base}/${c.zoom}/2)*2`;
-  const h = `trunc(${base}*16/9/${c.zoom}/2)*2`;
-  return `${pre}crop=w=${w}:h=${h}:x=(iw-ow)*${c.x}:y=(ih-oh)*${c.y},scale=540:960`;
+  const z = c ?? { x: 0.5, y: 0.5, zoom: 1 };
+  // largura do maior quadro do formato que cabe na imagem (vírgula escapada: é um filtro só)
+  const base = fmt === "9:16" ? "min(iw\\,ih*9/16)" : "min(iw\\,ih*16/9)";
+  const ratio = fmt === "9:16" ? "16/9" : "9/16"; // altura = largura × isso
+  const w = `trunc(${base}/${z.zoom}/2)*2`;
+  const h = `trunc(${base}*${ratio}/${z.zoom}/2)*2`;
+  return `${pre}crop=w=${w}:h=${h}:x=(iw-ow)*${z.x}:y=(ih-oh)*${z.y},scale=${OW}:${OH}`;
 }
 
 /**
@@ -589,10 +603,10 @@ const ENCODERS = {
 };
 let clipEncoder = "sw";
 
-function clipOutputArgs(rotation = CAMERA_ROTATION, mode = clipEncoder, crop = null) {
+function clipOutputArgs(rotation = CAMERA_ROTATION, mode = clipEncoder, crop = null, format = "9:16") {
   if (OUTPUT_FORMAT === "story") {
     // 540x960 no Pi 3: re-encode bem mais leve que 720x1280 (o LED do ESP desiste em 60 s).
-    return ["-vf", storyFilter(rotation, crop), ...ENCODERS[mode].enc, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"];
+    return ["-vf", storyFilter(rotation, crop, format), ...ENCODERS[mode].enc, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"];
   }
   const rot = rotationArgs(rotation);
   return ["-c", "copy", ...rot.output, "-movflags", "+faststart"];
@@ -873,10 +887,10 @@ async function snapshotWindow(courtKey, dir) {
  * Saída 9:16 com patrocinadores (imagens já no tamanho final, uma `overlay` cada) e som (se a câmera tiver
  * `audio: true` e o buffer tiver áudio). Sem nenhum dos dois = exatamente o `clipOutputArgs` de sempre.
  */
-function storyOutputArgs(rotation, mode, { sponsors = [], audio = false, crop = null } = {}) {
-  if (!sponsors.length && !audio) return { inputs: [], out: clipOutputArgs(rotation, mode, crop) };
+function storyOutputArgs(rotation, mode, { sponsors = [], audio = false, crop = null, format = "9:16" } = {}) {
+  if (!sponsors.length && !audio) return { inputs: [], out: clipOutputArgs(rotation, mode, crop, format) };
   const inputs = sponsors.flatMap((s) => ["-i", s.file]);
-  let graph = `[0:v]${storyFilter(rotation, crop)}[v0]`;
+  let graph = `[0:v]${storyFilter(rotation, crop, format)}[v0]`;
   sponsors.forEach((s, i) => {
     graph += `;[v${i}][${i + 1}:v]overlay=${s.x}:${s.y}[v${i + 1}]`;
   });
@@ -896,7 +910,7 @@ function storyOutputArgs(rotation, mode, { sponsors = [], audio = false, crop = 
 }
 
 /** Gera o clipe a partir dos segmentos guardados (concat + recorte/rotação + patrocinadores + som). */
-async function encodeClip(outPath, files, rotation, { audio = false, crop = null } = {}) {
+async function encodeClip(outPath, files, rotation, { audio = false, crop = null, format = "9:16" } = {}) {
   const listPath = `${outPath}.concat.txt`;
   const listBody = files.map((f) => `file '${f.replace(/\\/g, "/")}'`).join("\n");
   await writeFile(listPath, listBody, "utf8");
@@ -904,7 +918,7 @@ async function encodeClip(outPath, files, rotation, { audio = false, crop = null
   const story = OUTPUT_FORMAT === "story";
   const rotationIn = story ? [] : rotationArgs(rotation).input;
   const run = (mode, extras) => {
-    const o = story ? storyOutputArgs(rotation, mode, { crop, ...extras }) : { inputs: [], out: clipOutputArgs(rotation, mode) };
+    const o = story ? storyOutputArgs(rotation, mode, { crop, format, ...extras }) : { inputs: [], out: clipOutputArgs(rotation, mode) };
     return runFfmpeg(
       [
         "-hide_banner",
@@ -927,7 +941,8 @@ async function encodeClip(outPath, files, rotation, { audio = false, crop = null
       { low: true, timeoutMs: 90_000 },
     );
   };
-  const extras = { sponsors: story ? sponsorOverlay.items : [], audio };
+  // cada formato tem o seu layout (as imagens já vêm no tamanho e posição de cada quadro)
+  const extras = { sponsors: story ? (normFormat(format) === "16:9" ? sponsorOverlay.items16 : sponsorOverlay.items) : [], audio };
   // patrocinador/som com problema nunca derruba o replay: tenta de novo sem eles
   const runSafe = async (mode) => {
     try {
@@ -972,14 +987,16 @@ async function encodeClip(outPath, files, rotation, { audio = false, crop = null
  */
 /** STATE_DIR é declarado mais abaixo no arquivo: calcular só na hora de usar. */
 const sponsorsDir = () => path.join(STATE_DIR, "sponsors");
-let sponsorOverlay = { version: "none", items: [] };
+/** items = quadro 9:16 (540x960); items16 = quadro 16:9 (1280x720). */
+let sponsorOverlay = { version: "none", items: [], items16: [] };
 let sponsorSync = null;
 
 async function loadSponsorOverlay() {
   try {
     const saved = JSON.parse(await readFile(path.join(sponsorsDir(), "sponsors.json"), "utf8"));
     const items = (saved.items || []).filter((s) => existsSync(s.file));
-    sponsorOverlay = { version: String(saved.version || "none"), items };
+    const items16 = (saved.items16 || []).filter((s) => existsSync(s.file));
+    sponsorOverlay = { version: String(saved.version || "none"), items, items16 };
     if (items.length) log(`patrocinadores: ${items.length} (versão ${sponsorOverlay.version})`);
   } catch {
     /* ainda não baixou nenhum */
@@ -999,31 +1016,39 @@ async function syncSponsors() {
   const res = await edgeFetch("/edge/sponsors", { method: "GET", headers: {} }, 30_000);
   if (!res.ok) throw new Error(`/edge/sponsors ${res.status}`);
   const cfg = await res.json();
-  const W = cfg.frame?.width || 540;
-  const H = cfg.frame?.height || 960;
   const dir = path.join(sponsorsDir(), String(cfg.version));
   await mkdir(dir, { recursive: true });
-  const items = [];
+  // um conjunto por formato: 9:16 (x, y, w) e 16:9 (x16, y16, w16, nuvem ≥ migration 0021)
+  const frames = [
+    { key: "items", W: cfg.frame?.width || 540, H: cfg.frame?.height || 960, sx: "x", sy: "y", sw: "w", suffix: "" },
+    ...(cfg.frame16 ? [{ key: "items16", W: cfg.frame16.width || 1280, H: cfg.frame16.height || 720, sx: "x16", sy: "y16", sw: "w16", suffix: "16" }] : []),
+  ];
+  const out = { items: [], items16: [] };
   for (const s of cfg.items || []) {
     const img = await edgeFetch(`/edge/sponsors/${encodeURIComponent(s.id)}/image`, { method: "GET", headers: {} }, 30_000);
     if (!img.ok) throw new Error(`imagem ${s.id}: ${img.status}`);
     const raw = path.join(dir, `${s.id}.${s.ext === "png" ? "png" : "jpg"}`);
     await writeFile(raw, Buffer.from(await img.arrayBuffer()));
-    // tamanho final em pixels (par, pro yuv420), sem sair do quadro
-    const w = Math.max(16, Math.min(W, Math.round((s.w * W) / 2) * 2));
-    const h = Math.max(2, Math.min(H, Math.round((w * s.image_h) / s.image_w / 2) * 2));
-    const x = Math.max(0, Math.min(W - w, Math.round(s.x * W)));
-    const y = Math.max(0, Math.min(H - h, Math.round(s.y * H)));
-    const file = path.join(dir, `${s.id}.scaled.png`);
-    await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-vf", `scale=${w}:${h}:flags=lanczos,format=rgba`, file], "sponsor/scale", {
-      low: true,
-      timeoutMs: 30_000,
-    });
-    items.push({ id: s.id, file, x, y, w, h });
+    for (const f of frames) {
+      if (typeof s[f.sw] !== "number") continue;
+      const { W, H } = f;
+      // tamanho final em pixels (par, pro yuv420), sem sair do quadro
+      const w = Math.max(16, Math.min(W, Math.round((s[f.sw] * W) / 2) * 2));
+      const h = Math.max(2, Math.min(H, Math.round((w * s.image_h) / s.image_w / 2) * 2));
+      const x = Math.max(0, Math.min(W - w, Math.round(s[f.sx] * W)));
+      const y = Math.max(0, Math.min(H - h, Math.round(s[f.sy] * H)));
+      const file = path.join(dir, `${s.id}.scaled${f.suffix}.png`);
+      await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-vf", `scale=${w}:${h}:flags=lanczos,format=rgba`, file], "sponsor/scale", {
+        low: true,
+        timeoutMs: 30_000,
+      });
+      out[f.key].push({ id: s.id, file, x, y, w, h });
+    }
   }
-  await writeFile(path.join(sponsorsDir(), "sponsors.json"), JSON.stringify({ version: cfg.version, items }));
-  sponsorOverlay = { version: String(cfg.version), items };
-  log(`patrocinadores: ${items.length} (versão ${cfg.version})`);
+  const { items, items16 } = out;
+  await writeFile(path.join(sponsorsDir(), "sponsors.json"), JSON.stringify({ version: cfg.version, items, items16 }));
+  sponsorOverlay = { version: String(cfg.version), items, items16 };
+  log(`patrocinadores: ${items.length} (versão ${cfg.version}${items16.length ? `, 16:9: ${items16.length}` : ""})`);
   // versões antigas saem do disco
   for (const name of await readdir(sponsorsDir()).catch(() => [])) {
     if (name !== String(cfg.version) && name !== "sponsors.json") await rm(path.join(sponsorsDir(), name), { recursive: true, force: true });
@@ -1055,7 +1080,7 @@ async function benchClip(id, args) {
     const input = path.join(dir, "in.ts");
     await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", input], "bench/in");
     const source = await probeVideo(input);
-    const vf = storyFilter(cam.rotation, cam.crop);
+    const vf = storyFilter(cam.rotation, cam.crop, cam.format);
     const hwAt = (kbps) => ENCODERS.hw.enc.map((a) => (/^\d+k$/.test(a) ? `${kbps}k` : a));
     const out = (v) => path.join(dir, `${v}.mp4`);
     const tail = ["-pix_fmt", "yuv420p", "-an"];
@@ -1336,7 +1361,7 @@ async function uploadEntry(entry) {
   const slotRes = await edgeFetch("/edge/clips/upload-slot", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ court_key: entry.court_key, clip_id: entry.clip_id, recorded_at: entry.recorded_at }),
+    body: JSON.stringify({ court_key: entry.court_key, clip_id: entry.clip_id, recorded_at: entry.recorded_at, aspect: entry.aspect ?? "9:16" }),
   });
   if (!slotRes.ok) {
     const msg = `upload-slot ${slotRes.status}: ${await slotRes.text()}`;
@@ -1496,18 +1521,21 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
     let encStart = 0;
     let encEnd = 0;
     let encMode = clipEncoder;
+    let aspect = "9:16";
     await enqueueEncode(async () => {
       busy = true;
       encStart = Date.now();
       try {
         const mp4 = entryPath(clipId, "mp4");
         encMode = clipEncoder;
-        await encodeClip(mp4, files, rotation, { audio: Boolean(camByCourt(courtKey)?.audio), crop: camByCourt(courtKey)?.crop });
+        const camNow = camByCourt(courtKey);
+        aspect = OUTPUT_FORMAT === "story" ? normFormat(camNow?.format) : "16:9";
+        await encodeClip(mp4, files, rotation, { audio: Boolean(camNow?.audio), crop: camNow?.crop, format: aspect });
         encEnd = Date.now();
         await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
           log("thumbnail falhou (clip segue sem):", err.message ?? err);
         });
-        const meta = { clip_id: clipId, court_key: courtKey, recorded_at: recordedAt };
+        const meta = { clip_id: clipId, court_key: courtKey, recorded_at: recordedAt, aspect };
         await writeFile(`${entryPath(clipId, "json")}.tmp`, JSON.stringify(meta));
         await rename(`${entryPath(clipId, "json")}.tmp`, entryPath(clipId, "json"));
         await enforceOutboxLimit();

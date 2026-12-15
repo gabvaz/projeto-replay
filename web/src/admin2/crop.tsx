@@ -2,21 +2,20 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, RotateCcw, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { adminFetch, ago, errorText, type DeviceCommand, type DeviceRow } from "../admin/api";
-import type { Sponsor } from "../shared/sponsors";
+import type { ReplayFormat, Sponsor } from "../shared/sponsors";
 import { Button, ErrorNote, Modal } from "../shared/ui";
 import { Spinner } from "./ui";
 
 /**
- * Recorte do replay 9:16 de uma câmera: arrasta o quadro sobre a foto atual dela e escolhe o zoom.
- * Mesmas contas do agent (`storyFilter` em edge/agent.mjs): janela 9:16 = maior que cabe ÷ zoom,
+ * Recorte do replay de uma câmera (no formato dela, 9:16 ou 16:9): arrasta o quadro sobre a foto atual e
+ * escolhe o zoom. Mesmas contas do agent (`storyFilter` em edge/agent.mjs): janela = maior do formato que cabe ÷ zoom,
  * posição x/y de 0 a 1. Fica no cameras.json (campo `crop`) e vai pra Pi no “Gravar na Pi”.
  */
 
 export type Crop = { x: number; y: number; zoom: number };
 
-const OUT_H = 960; // altura do replay
-const PREVIEW_W = 216;
-const PREVIEW_H = 384;
+/** Altura do replay e tamanho da prévia por formato. */
+const OUT = { "9:16": { h: 960, pw: 216, ph: 384 }, "16:9": { h: 720, pw: 384, ph: 216 } } as const;
 const MAX_ZOOM = 2;
 /** Mais que isso de ampliação (pixels do replay ÷ pixels da câmera) e o replay fica visivelmente borrado. */
 const BLUR_AT = 1.9;
@@ -24,11 +23,12 @@ const BLUR_AT = 1.9;
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 const round3 = (n: number) => Math.round(n * 1000) / 1000;
 
-/** Janela 9:16 em pixels da imagem (já girada), igual ao ffmpeg. */
-function windowOf(W: number, H: number, c: Crop) {
-  const base = Math.min(W, (H * 9) / 16);
+/** Janela do formato em pixels da imagem (já girada), igual ao ffmpeg. */
+function windowOf(W: number, H: number, c: Crop, format: ReplayFormat) {
+  const tall = format === "9:16";
+  const base = tall ? Math.min(W, (H * 9) / 16) : Math.min(W, (H * 16) / 9);
   const w = Math.floor(base / c.zoom / 2) * 2;
-  const h = Math.floor((base * 16) / 9 / c.zoom / 2) * 2;
+  const h = Math.floor((tall ? (base * 16) / 9 : (base * 9) / 16) / c.zoom / 2) * 2;
   return { w, h, left: (W - w) * c.x, top: (H - h) * c.y };
 }
 
@@ -59,6 +59,7 @@ export function CropModal({
   court,
   courtName,
   rotation,
+  format,
   initial,
   streamHeight,
   onApply,
@@ -70,6 +71,7 @@ export function CropModal({
   court: string;
   courtName: string;
   rotation: number;
+  format: ReplayFormat;
   initial?: Partial<Crop> | null;
   /** Altura do vídeo da câmera (da leitura da Pi), pra avisar perda de nitidez. */
   streamHeight?: number;
@@ -125,7 +127,9 @@ export function CropModal({
   /* ---- editor: foto inteira com o quadro arrastável */
   const W = frame?.width ?? 16;
   const H = frame?.height ?? 9;
-  const win = windowOf(W, H, crop);
+  const win = windowOf(W, H, crop, format);
+  const { h: OUT_H, pw: PREVIEW_W, ph: PREVIEW_H } = OUT[format];
+  const wideOut = format === "16:9";
   const stageRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; left: number; top: number } | null>(null);
   const onDown = (e: ReactPointerEvent) => {
@@ -172,7 +176,7 @@ export function CropModal({
       open
       wide
       onClose={onClose}
-      title={`Recorte do replay — ${courtName}`}
+      title={`Recorte do replay (${format}) — ${courtName}`}
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
@@ -192,7 +196,7 @@ export function CropModal({
         <p className="text-sm text-zinc-400">
           Arraste o quadro sobre a foto da câmera e ajuste o zoom. Vale para os próximos replays desta quadra, depois de <strong>Gravar na Pi</strong>.
         </p>
-        <div className="flex flex-col gap-4 md:flex-row md:items-start">
+        <div className={`flex flex-col gap-4 ${wideOut ? "" : "md:flex-row md:items-start"}`}>
           <div className="min-w-0 flex-1">
             <div
               ref={stageRef}
@@ -282,7 +286,11 @@ export function CropModal({
                   src={s.image_url!}
                   alt={s.name}
                   className="pointer-events-none absolute"
-                  style={{ left: s.x * PREVIEW_W, top: s.y * PREVIEW_H, width: s.w * PREVIEW_W }}
+                  style={
+                    wideOut
+                      ? { left: s.x16 * PREVIEW_W, top: s.y16 * PREVIEW_H, width: s.w16 * PREVIEW_W }
+                      : { left: s.x * PREVIEW_W, top: s.y * PREVIEW_H, width: s.w * PREVIEW_W }
+                  }
                 />
               ))}
             </div>

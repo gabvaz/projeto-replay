@@ -166,6 +166,7 @@ Mesma lógica e mesmos comandos de antes; muda a organização.
 
 | **Acesso remoto às câmeras** | Pi › Rede e Wi‑Fi › **Acesso às câmeras pelo Tailscale** | “Ligar” faz a Pi virar ponte do Tailscale pra rede das câmeras. O painel mostra o passo a passo pra aprovar a rota no Tailscale (uma vez por Pi) e avisa quando foi aprovada. A partir daí, “Página da câmera” (cartões, procurar câmeras e Arena › Quadras) abre `http://192-168-10-X-via-<nº da Pi>/` — de qualquer lugar, no computador com Tailscale. Cada Pi tem seu número, então arenas com a mesma faixa 192.168.10.x não se misturam. “Desligar” desfaz. |
 | **Recorte do replay** | Pi › Câmeras › cartão da câmera › **Recorte** | Foto atual da câmera com o quadro 9:16 por cima: arrastar move (setas do teclado também), o controle de zoom vai até 2×, “Centro, sem zoom” volta ao padrão. Ao lado, a prévia do replay já com os patrocinadores da arena. Aviso quando o zoom deixa a imagem borrada pra resolução da câmera. O cartão mostra o recorte atual; vale depois de “Gravar na Pi”. |
+| **Formato do replay** | Pi › Câmeras › cartão › **Formato** · Arena › Patrocinadores › **Layout do replay** | Cada câmera escolhe “Em pé (9:16)” ou “Deitado (16:9)” (trocar zera o recorte; o editor de recorte passa a usar o quadro do formato). O layout dos patrocinadores tem uma aba por formato, com posições prontas ajustadas ao quadro deitado; o portal da arena usa o mesmo editor. |
 
 ### Não mudou
 

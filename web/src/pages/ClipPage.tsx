@@ -11,6 +11,7 @@ import {
   sendEvent,
   shortDate,
   todayBrt,
+  type ClipAspect,
   type ClipDetail,
 } from "../api";
 import { AppHeader } from "../components/AppHeader";
@@ -20,18 +21,22 @@ import { ShareButton } from "../components/ShareButton";
 import { courtHref, paths } from "../routes";
 import { BrandLogo, BrandScope } from "../shared/brand";
 
-type NavState = { thumb?: string | null } | null;
+type NavState = { thumb?: string | null; aspect?: ClipAspect } | null;
 
-function Player({ clip, placeholder }: { clip?: ClipDetail; placeholder?: string | null }) {
+function Player({ clip, placeholder, aspect }: { clip?: ClipDetail; placeholder?: string | null; aspect?: ClipAspect }) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const viewed = useRef(false);
   const [started, setStarted] = useState(false);
   const poster = clip?.thumb_url ?? placeholder ?? undefined;
+  // em pé (9:16, o padrão) cabe na altura da tela; deitado (16:9) ocupa a largura
+  const wide = (clip?.aspect ?? aspect) === "16:9";
 
   return (
     <div
       style={{ viewTransitionName: "clip-media" }}
-      className="relative mx-auto aspect-[9/16] max-h-[78svh] w-full max-w-[44svh] overflow-hidden rounded-3xl bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.7)] ring-1 ring-line"
+      className={`relative mx-auto w-full overflow-hidden rounded-3xl bg-black shadow-[0_30px_80px_-30px_rgb(0_0_0/0.7)] ring-1 ring-line ${
+        wide ? "aspect-video max-h-[78svh] max-w-[calc(78svh*16/9)]" : "aspect-[9/16] max-h-[78svh] max-w-[44svh]"
+      }`}
     >
       {clip ? (
         <video
@@ -147,7 +152,7 @@ function ClipView({ id }: { id: string }) {
     <BrandScope color={c?.brand?.color}>
       <AppHeader backTo={c ? courtHref(c.venue_key, c.court_key) : undefined} backLabel={c?.court_name} />
       <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pt-1 pb-[calc(6.5rem+env(safe-area-inset-bottom))]">
-        <Player clip={c} placeholder={nav?.thumb} />
+        <Player clip={c} placeholder={nav?.thumb} aspect={nav?.aspect} />
 
         <div className="animate-rise-in flex flex-col items-center gap-2 text-center">
           {c ? (

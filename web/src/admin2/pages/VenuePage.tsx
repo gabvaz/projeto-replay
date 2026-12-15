@@ -615,7 +615,7 @@ function SponsorsTab({ venueId }: { venueId: string }) {
     create: (body) => adminFetch(base, "POST", body),
     image: (sid, body) => adminFetch(`${base}/${sid}/image`, "PUT", body),
     patch: (sid, body) => adminFetch(`${base}/${sid}`, "PATCH", body),
-    layout: (items) => adminFetch(`${base}/layout`, "PUT", { items }),
+    layout: (items, format) => adminFetch(`${base}/layout`, "PUT", { items, format }),
     remove: (sid) => adminFetch(`${base}/${sid}`, "DELETE"),
   };
   return (

@@ -274,7 +274,7 @@ app.get("/api/venues/:key", async (c) => {
       .bind(dayStart, venue.id)
       .all<{ key: string; name: string; clips_today: number; last_clip_at: string | null }>(),
     c.env.DB.prepare(
-      `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key,
+      `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key, cl.aspect,
               strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date_local,
               strftime('%H:%M', cl.created_at, '-3 hours') AS time_local,
               CAST(strftime('%H', cl.created_at, '-3 hours') AS INTEGER) AS hour,
@@ -323,7 +323,7 @@ app.get("/api/venues/:key/clips", async (c) => {
 
   const dayStart = `${date} 00:00:00`;
   const { results } = await c.env.DB.prepare(
-    `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key,
+    `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key, cl.aspect,
             strftime('%H:%M', cl.created_at, '-3 hours') AS time_local,
             CAST(strftime('%H', cl.created_at, '-3 hours') AS INTEGER) AS hour,
             co.public_key AS court_key, co.name AS court_name
@@ -372,7 +372,7 @@ app.get("/api/courts/:key/clips", async (c) => {
 
   const dayStart = `${date} 00:00:00`;
   const { results } = await c.env.DB.prepare(
-    `SELECT id, bytes, expires_at, thumb_key,
+    `SELECT id, bytes, expires_at, thumb_key, aspect,
             strftime('%H:%M', created_at, '-3 hours') AS time_local,
             CAST(strftime('%H', created_at, '-3 hours') AS INTEGER) AS hour
      FROM clips
@@ -405,7 +405,7 @@ app.get("/api/courts/:key/clips", async (c) => {
 
 app.get("/api/clips/:id", async (c) => {
   const clip = await c.env.DB.prepare(
-    `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key,
+    `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key, cl.aspect,
             strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date_local,
             strftime('%H:%M', cl.created_at, '-3 hours') AS time_local,
             co.public_key AS court_key, co.name AS court_name, v.name AS venue_name,
@@ -454,13 +454,13 @@ app.post("/api/clips/:id/events", async (c) => {
 
 /**
  * Pi pede um slot de upload.
- * Body: { court_key: "demo01", clip_id?: string, recorded_at?: ISO }
+ * Body: { court_key: "demo01", clip_id?: string, recorded_at?: ISO, aspect?: "9:16" | "16:9" }
  * Idempotente por clip_id: a fila do Pi repete o pedido depois de queda de internet.
  * recorded_at (até 24h atrás) vira o created_at, pra galeria mostrar a hora do lance.
  */
 app.post("/edge/clips/upload-slot", async (c) => {
   const device = c.get("device");
-  type SlotBody = { court_key?: string; clip_id?: string; recorded_at?: string };
+  type SlotBody = { court_key?: string; clip_id?: string; recorded_at?: string; aspect?: string };
   const body = await c.req.json<SlotBody>().catch((): SlotBody => ({}));
   const courtKey = body.court_key;
   if (!courtKey) return c.json({ error: "court_key_required" }, 400);
@@ -481,10 +481,10 @@ app.post("/edge/clips/upload-slot", async (c) => {
   const recordedAt = pastTime(body.recorded_at, 24 * 3600_000) ?? sqlTime(new Date());
 
   await c.env.DB.prepare(
-    `INSERT OR IGNORE INTO clips (id, court_id, object_key, status, device_id, created_at, expires_at)
-     VALUES (?, ?, ?, 'pending', ?, ?, datetime(?, ?))`,
+    `INSERT OR IGNORE INTO clips (id, court_id, object_key, status, device_id, created_at, expires_at, aspect)
+     VALUES (?, ?, ?, 'pending', ?, ?, datetime(?, ?), ?)`,
   )
-    .bind(clipId, court.id, objectKey, device.id, recordedAt, recordedAt, `+${retentionDays(c.env)} days`)
+    .bind(clipId, court.id, objectKey, device.id, recordedAt, recordedAt, `+${retentionDays(c.env)} days`, body.aspect === "16:9" ? "16:9" : "9:16")
     .run();
 
   const existing = await c.env.DB.prepare("SELECT device_id, status FROM clips WHERE id = ?")

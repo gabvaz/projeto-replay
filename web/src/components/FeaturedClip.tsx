@@ -1,6 +1,6 @@
 import { Play } from "lucide-react";
 import { Link, useViewTransitionState } from "react-router";
-import { isFresh, type ClipSummary } from "../api";
+import { isFresh, isWide, type ClipSummary } from "../api";
 import { ClipThumb } from "./ClipCard";
 
 /** O replay mais recente de hoje, grande, com CTA. */
@@ -8,15 +8,19 @@ export function FeaturedClip({ clip }: { clip: ClipSummary }) {
   const to = `/replay/${clip.id}`;
   const transitioning = useViewTransitionState(to);
   const fresh = isFresh(clip.time_local, true);
+  // replay deitado (16:9): imagem em cima, na largura toda; em pé: imagem à esquerda
+  const wide = isWide(clip);
 
   return (
     <Link
       to={to}
-      state={{ thumb: clip.thumb_url }}
+      state={{ thumb: clip.thumb_url, aspect: clip.aspect }}
       viewTransition
-      className="group animate-rise-in relative flex overflow-hidden rounded-3xl border border-line bg-surface transition hover:border-white/20 active:scale-[0.99]"
+      className={`group animate-rise-in relative flex overflow-hidden rounded-3xl border border-line bg-surface transition hover:border-white/20 active:scale-[0.99] ${
+        wide ? "flex-col sm:flex-row" : ""
+      }`}
     >
-      <div className="relative aspect-[9/16] w-[42%] shrink-0 overflow-hidden sm:w-56">
+      <div className={`relative shrink-0 overflow-hidden ${wide ? "aspect-video w-full sm:w-96" : "aspect-[9/16] w-[42%] sm:w-56"}`}>
         <ClipThumb clip={clip} transitioning={transitioning} />
       </div>
       <div className="flex flex-1 flex-col justify-between gap-4 p-4 sm:p-6">

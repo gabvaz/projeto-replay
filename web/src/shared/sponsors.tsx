@@ -4,7 +4,8 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { Badge, Button, ErrorNote, Field, inputCls, Modal } from "./ui";
 
 /*
- * Patrocinadores da arena + editor de layout (onde cada logo aparece no replay 9:16).
+ * Patrocinadores da arena + editor de layout (onde cada logo aparece no replay), um layout por formato:
+ * 9:16 (540x960, x/y/w) e 16:9 (1280x720, x16/y16/w16) — cada câmera grava num dos dois.
  * Mesmo componente no painel (/painel-novo › arena › Patrocinadores) e no portal da arena
  * (/arena/patrocinadores): quem usa passa as chamadas da API dele.
  */
@@ -18,9 +19,21 @@ export type Sponsor = {
   x: number;
   y: number;
   w: number;
+  x16: number;
+  y16: number;
+  w16: number;
   active: boolean;
   sort: number;
 };
+
+export type ReplayFormat = "9:16" | "16:9";
+type Frame = { W: number; H: number; k: number; fx: "x" | "x16"; fy: "y" | "y16"; fw: "w" | "w16" };
+/** k = escala das larguras prontas (o mesmo logo ocupa menos fração do quadro deitado). */
+const FRAMES: Record<ReplayFormat, Frame> = {
+  "9:16": { W: 540, H: 960, k: 1, fx: "x", fy: "y", fw: "w" },
+  "16:9": { W: 1280, H: 720, k: 0.45, fx: "x16", fy: "y16", fw: "w16" },
+};
+const boxOf = (s: Sponsor, f: Frame): Box => ({ id: s.id, x: s[f.fx], y: s[f.fy], w: s[f.fw] });
 
 export type SponsorApi = {
   key: unknown[];
@@ -28,13 +41,11 @@ export type SponsorApi = {
   create: (body: { name: string; image?: { type: string; data_base64: string } }) => Promise<{ id: string }>;
   image: (id: string, body: { type: string; data_base64: string }) => Promise<unknown>;
   patch: (id: string, body: Partial<Pick<Sponsor, "name" | "active" | "x" | "y" | "w" | "sort">>) => Promise<unknown>;
-  layout: (items: { id: string; x: number; y: number; w: number; sort: number }[]) => Promise<unknown>;
+  layout: (items: { id: string; x: number; y: number; w: number; sort: number }[], format: ReplayFormat) => Promise<unknown>;
   remove: (id: string) => Promise<unknown>;
 };
 
 const MAX_BYTES = 500_000;
-const FRAME_W = 540;
-const FRAME_H = 960;
 const ERR: Record<string, string> = {
   image_too_large: "Imagem grande demais (máx. 500 KB).",
   invalid_image: "Use PNG ou JPEG (PNG com fundo transparente fica melhor).",
@@ -59,41 +70,41 @@ async function fileToImage(file: File): Promise<{ type: string; data_base64: str
 }
 
 /** Altura (fração do quadro) a partir da largura e da proporção da imagem. */
-const hFrac = (s: Pick<Sponsor, "w" | "image_w" | "image_h">) =>
-  s.image_w && s.image_h ? (s.w * FRAME_W * (s.image_h / s.image_w)) / FRAME_H : 0.06;
+const hFrac = (s: Pick<Sponsor, "image_w" | "image_h"> & { w: number }, f: Frame = FRAMES["9:16"]) =>
+  s.image_w && s.image_h ? (s.w * f.W * (s.image_h / s.image_w)) / f.H : 0.06;
 
 type Box = { id: string; x: number; y: number; w: number };
 
 /** Posições prontas: o resto é ajuste fino arrastando. */
-const PRESETS: { id: string; label: string; place: (list: Sponsor[]) => Box[] }[] = [
+const PRESETS: { id: string; label: string; place: (list: Sponsor[], f: Frame) => Box[] }[] = [
   {
     id: "bottom",
     label: "Faixa embaixo",
-    place: (list) => {
+    place: (list, f) => {
       const n = list.length;
-      const w = Math.min(0.3, 0.9 / n - 0.02);
+      const w = Math.min(0.3 * f.k, 0.9 / n - 0.02);
       return list.map((s, i) => {
         const x = 0.05 + i * ((0.9 - w) / Math.max(1, n - 1));
-        return { id: s.id, x: n === 1 ? (1 - w) / 2 : x, y: Math.min(0.97 - hFrac({ ...s, w }), 0.9), w };
+        return { id: s.id, x: n === 1 ? (1 - w) / 2 : x, y: Math.min(0.97 - hFrac({ ...s, w }, f), 0.9), w };
       });
     },
   },
   {
     id: "top",
     label: "Faixa em cima",
-    place: (list) => {
+    place: (list, f) => {
       const n = list.length;
-      const w = Math.min(0.3, 0.9 / n - 0.02);
+      const w = Math.min(0.3 * f.k, 0.9 / n - 0.02);
       return list.map((s, i) => ({ id: s.id, x: n === 1 ? (1 - w) / 2 : 0.05 + i * ((0.9 - w) / Math.max(1, n - 1)), y: 0.03, w }));
     },
   },
   {
     id: "corners",
     label: "Cantos",
-    place: (list) =>
+    place: (list, f) =>
       list.map((s, i) => {
-        const w = 0.26;
-        const h = hFrac({ ...s, w });
+        const w = 0.26 * f.k;
+        const h = hFrac({ ...s, w }, f);
         const c = i % 4;
         return { id: s.id, x: c % 2 === 0 ? 0.03 : 0.97 - w, y: c < 2 ? 0.97 - h : 0.03, w };
       }),
@@ -101,12 +112,12 @@ const PRESETS: { id: string; label: string; place: (list: Sponsor[]) => Box[] }[
   {
     id: "stack",
     label: "Coluna à direita",
-    place: (list) => {
+    place: (list, f) => {
       let y = 0.03;
       return list.map((s) => {
-        const w = 0.22;
+        const w = 0.22 * f.k;
         const box = { id: s.id, x: 0.97 - w, y, w };
-        y = Math.min(0.95, y + hFrac({ ...s, w }) + 0.015);
+        y = Math.min(0.95, y + hFrac({ ...s, w }, f) + 0.015);
         return box;
       });
     },
@@ -136,6 +147,7 @@ export function SponsorsManager({
 
   const sponsors = q.data?.sponsors ?? [];
   const shown = sponsors.filter((s) => s.active && s.image_url);
+  const [format, setFormat] = useState<ReplayFormat>("9:16");
 
   return (
     <div className="flex flex-col gap-6">
@@ -199,7 +211,31 @@ export function SponsorsManager({
           </p>
         </div>
 
-        <LayoutEditor api={api} sponsors={shown} background={background} onSaved={refresh} />
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-zinc-500">Layout do replay</span>
+            <div role="tablist" aria-label="Formato do replay" className="inline-flex rounded-lg border border-line p-0.5">
+              {(["9:16", "16:9"] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  role="tab"
+                  aria-selected={format === f}
+                  onClick={() => setFormat(f)}
+                  className={`rounded-md px-2.5 py-1 text-xs font-semibold ${format === f ? "bg-white text-ink" : "text-zinc-400 hover:text-white"}`}
+                >
+                  {f === "9:16" ? "Em pé (9:16)" : "Deitado (16:9)"}
+                </button>
+              ))}
+            </div>
+          </div>
+          <p className="text-xs text-zinc-500">
+            {format === "9:16"
+              ? "Vale para as câmeras com replay em pé (o padrão)."
+              : "Vale para as câmeras com replay deitado (16:9). Cada formato tem o seu layout."}
+          </p>
+          <LayoutEditor key={format} api={api} sponsors={shown} format={format} background={format === "9:16" ? background : null} onSaved={refresh} />
+        </div>
       </div>
 
       {creating && <NewSponsorModal api={api} onClose={() => setCreating(false)} onSaved={refresh} />}
@@ -259,20 +295,34 @@ function NewSponsorModal({ api, onClose, onSaved }: { api: SponsorApi; onClose: 
   );
 }
 
-/** Quadro 9:16 com os logos: arrasta pra mover, puxa o canto pra mudar o tamanho. */
-function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi; sponsors: Sponsor[]; background?: string | null; onSaved: () => void }) {
+/** Quadro do replay (9:16 ou 16:9) com os logos: arrasta pra mover, puxa o canto pra mudar o tamanho. */
+function LayoutEditor({
+  api,
+  sponsors,
+  format,
+  background,
+  onSaved,
+}: {
+  api: SponsorApi;
+  sponsors: Sponsor[];
+  format: ReplayFormat;
+  background?: string | null;
+  onSaved: () => void;
+}) {
+  const f = FRAMES[format];
+  const wide = format === "16:9";
   const stage = useRef<HTMLDivElement>(null);
   const [boxes, setBoxes] = useState<Record<string, Box>>({});
   const [dirty, setDirty] = useState(false);
   const drag = useRef<{ id: string; mode: "move" | "size"; px: number; py: number; start: Box } | null>(null);
-  const sig = sponsors.map((s) => `${s.id}:${s.x}:${s.y}:${s.w}`).join("|");
+  const sig = sponsors.map((s) => `${s.id}:${s[f.fx]}:${s[f.fy]}:${s[f.fw]}`).join("|");
   useEffect(() => {
     if (dirty) return;
-    setBoxes(Object.fromEntries(sponsors.map((s) => [s.id, { id: s.id, x: s.x, y: s.y, w: s.w }])));
+    setBoxes(Object.fromEntries(sponsors.map((s) => [s.id, boxOf(s, f)])));
   }, [sig, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const save = useMutation({
-    mutationFn: () => api.layout(sponsors.map((s, i) => ({ ...(boxes[s.id] ?? s), id: s.id, sort: i }))),
+    mutationFn: () => api.layout(sponsors.map((s, i) => ({ ...(boxes[s.id] ?? boxOf(s, f)), id: s.id, sort: i })), format),
     onSuccess: () => {
       setDirty(false);
       onSaved();
@@ -280,8 +330,8 @@ function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi;
   });
 
   const clampBox = (b: Box, s: Sponsor): Box => {
-    const w = Math.min(1, Math.max(0.05, b.w));
-    const h = hFrac({ ...s, w });
+    const w = Math.min(1, Math.max(wide ? 0.03 : 0.05, b.w));
+    const h = hFrac({ ...s, w }, f);
     return { ...b, w, x: Math.min(1 - w, Math.max(0, b.x)), y: Math.min(1 - h, Math.max(0, b.y)) };
   };
 
@@ -289,7 +339,7 @@ function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi;
     e.preventDefault();
     e.stopPropagation();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
-    drag.current = { id: s.id, mode, px: e.clientX, py: e.clientY, start: boxes[s.id] ?? s };
+    drag.current = { id: s.id, mode, px: e.clientX, py: e.clientY, start: boxes[s.id] ?? boxOf(s, f) };
   }
   function onMove(e: ReactPointerEvent) {
     const d = drag.current;
@@ -318,7 +368,7 @@ function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi;
             disabled={!sponsors.length}
             className="rounded-full border border-line px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:border-asfalto hover:text-white disabled:opacity-40"
             onClick={() => {
-              setBoxes(Object.fromEntries(p.place(sponsors).map((b) => [b.id, clampBox(b, sponsors.find((s) => s.id === b.id)!)])));
+              setBoxes(Object.fromEntries(p.place(sponsors, f).map((b) => [b.id, clampBox(b, sponsors.find((s) => s.id === b.id)!)])));
               setDirty(true);
             }}
           >
@@ -333,20 +383,26 @@ function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi;
           onPointerMove={onMove}
           onPointerUp={onUp}
           onPointerCancel={onUp}
-          className="relative aspect-[9/16] w-[min(100%,300px)] touch-none overflow-hidden rounded-2xl bg-zinc-800 ring-1 ring-line select-none"
+          className={`relative touch-none overflow-hidden rounded-2xl bg-zinc-800 ring-1 ring-line select-none ${
+            wide ? "aspect-video w-[min(100%,480px)]" : "aspect-[9/16] w-[min(100%,300px)]"
+          }`}
           style={background ? { backgroundImage: `url(${background})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}
         >
-          {!background && <span className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">quadro do replay (9:16)</span>}
+          {!background && <span className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">quadro do replay ({format})</span>}
           {/* onde o lance costuma estar: evite cobrir */}
-          <span className="pointer-events-none absolute inset-x-[12%] top-[22%] bottom-[22%] rounded-xl border border-dashed border-white/25" />
+          <span
+            className={`pointer-events-none absolute rounded-xl border border-dashed border-white/25 ${
+              wide ? "inset-x-[18%] top-[16%] bottom-[20%]" : "inset-x-[12%] top-[22%] bottom-[22%]"
+            }`}
+          />
           {sponsors.map((s) => {
-            const b = boxes[s.id] ?? s;
+            const b = boxes[s.id] ?? boxOf(s, f);
             return (
               <div
                 key={s.id}
                 onPointerDown={(e) => onDown(e, s, "move")}
                 className="absolute cursor-move outline outline-1 outline-white/40 hover:outline-white"
-                style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${hFrac({ ...s, w: b.w }) * 100}%` }}
+                style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${hFrac({ ...s, w: b.w }, f) * 100}%` }}
                 title={`${s.name} — arraste pra mover`}
               >
                 {s.image_url && <img src={s.image_url} alt={s.name} draggable={false} className="pointer-events-none size-full object-contain" />}

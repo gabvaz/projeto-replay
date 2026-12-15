@@ -56,6 +56,10 @@ export type SponsorRow = {
   x: number;
   y: number;
   w: number;
+  /** Layout no quadro 16:9 (migration 0021). */
+  x16: number;
+  y16: number;
+  w16: number;
   active: number;
   sort: number;
   updated_at: string;
@@ -73,6 +77,9 @@ const present = (s: SponsorRow) => ({
   x: s.x,
   y: s.y,
   w: s.w,
+  x16: s.x16,
+  y16: s.y16,
+  w16: s.w16,
   active: Boolean(s.active),
   sort: s.sort,
 });
@@ -88,11 +95,13 @@ export async function listSponsors(db: D1Database, venueId: string): Promise<Spo
 /** O que a Pi sobrepõe (ativos e com imagem) e a versão disso — muda quando qualquer coisa visível muda. */
 export async function sponsorsForEdge(db: D1Database, venueId: string) {
   const items = (await listSponsors(db, venueId)).filter((s) => s.active && s.image_key && s.image_w && s.image_h);
-  const sig = items.map((s) => `${s.id}|${s.image_key}|${s.x}|${s.y}|${s.w}`).join(";");
+  const sig = items.map((s) => `${s.id}|${s.image_key}|${s.x}|${s.y}|${s.w}|${s.x16}|${s.y16}|${s.w16}`).join(";");
   const version = items.length ? (await sha256Hex(sig)).slice(0, 12) : "none";
   return {
     version,
     frame: { width: 540, height: 960 },
+    /** Replay 16:9 (agent ≥ 0.14): mesmas imagens, posições x16/y16/w16. */
+    frame16: { width: 1280, height: 720 },
     items: items.map((s) => ({
       id: s.id,
       ext: s.image_key!.endsWith(".png") ? "png" : "jpg",
@@ -101,6 +110,9 @@ export async function sponsorsForEdge(db: D1Database, venueId: string) {
       x: s.x,
       y: s.y,
       w: s.w,
+      x16: s.x16,
+      y16: s.y16,
+      w16: s.w16,
     })),
   };
 }
@@ -188,7 +200,7 @@ export async function handleImage(c: Context<Env>, who: Who, id: string) {
 
 /** Nome, ativo e posição de um patrocinador. */
 export async function handlePatch(c: Context<Env>, who: Who, id: string) {
-  const body = await readBody<{ name: string; active: boolean; x: number; y: number; w: number; sort: number }>(c);
+  const body = await readBody<{ name: string; active: boolean; x: number; y: number; w: number; x16: number; y16: number; w16: number; sort: number }>(c);
   const sets: string[] = [];
   const values: unknown[] = [];
   if ("name" in body) {
@@ -201,7 +213,7 @@ export async function handlePatch(c: Context<Env>, who: Who, id: string) {
     sets.push("active = ?");
     values.push(body.active ? 1 : 0);
   }
-  for (const [k, min, max] of [["x", 0, 0.98], ["y", 0, 0.98], ["w", 0.05, 1]] as const) {
+  for (const [k, min, max] of [["x", 0, 0.98], ["y", 0, 0.98], ["w", 0.05, 1], ["x16", 0, 0.98], ["y16", 0, 0.98], ["w16", 0.03, 1]] as const) {
     if (k in body) {
       const v = clamp01(body[k], min, max);
       if (v === null) return c.json({ error: "invalid_position" }, 400);
@@ -223,24 +235,26 @@ export async function handlePatch(c: Context<Env>, who: Who, id: string) {
   return c.json({ ok: true });
 }
 
-/** Layout inteiro de uma vez (editor do painel): [{ id, x, y, w, sort }]. */
+/** Layout inteiro de uma vez (editor do painel): [{ id, x, y, w, sort }] no quadro 9:16, ou no 16:9 com `format: "16:9"`. */
 export async function handleLayout(c: Context<Env>, who: Who) {
-  const body = await readBody<{ items: Row[] }>(c);
+  const body = await readBody<{ items: Row[]; format: string }>(c);
+  const wide = body.format === "16:9";
   const items = Array.isArray(body.items) ? body.items.slice(0, MAX_SPONSORS) : [];
   if (!items.length) return c.json({ error: "nothing_to_update" }, 400);
   const stmts: D1PreparedStatement[] = [];
   for (const [i, it] of items.entries()) {
     const x = clamp01(it.x, 0, 0.98);
     const y = clamp01(it.y, 0, 0.98);
-    const w = clamp01(it.w, 0.05, 1);
+    const w = clamp01(it.w, wide ? 0.03 : 0.05, 1);
     if (typeof it.id !== "string" || x === null || y === null || w === null) return c.json({ error: "invalid_position" }, 400);
+    const cols = wide ? "x16 = ?, y16 = ?, w16 = ?" : "x = ?, y = ?, w = ?";
     stmts.push(
       c.env.DB.prepare(
-        "UPDATE venue_sponsors SET x = ?, y = ?, w = ?, sort = ?, updated_at = datetime('now') WHERE id = ? AND venue_id = ?",
+        `UPDATE venue_sponsors SET ${cols}, sort = ?, updated_at = datetime('now') WHERE id = ? AND venue_id = ?`,
       ).bind(x, y, w, Number.isInteger(it.sort) ? it.sort : i, it.id, who.venueId),
     );
   }
-  stmts.push(audit(c.env.DB, who.actor, "sponsor.layout", `${items.length} item(s)`, who.venueId));
+  stmts.push(audit(c.env.DB, who.actor, "sponsor.layout", `${wide ? "16:9" : "9:16"}: ${items.length} item(s)`, who.venueId));
   await c.env.DB.batch(stmts);
   return c.json({ ok: true });
 }

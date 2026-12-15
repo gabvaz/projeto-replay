@@ -54,6 +54,9 @@ export type CourtListItem = {
   last_clip_at: string | null;
 };
 
+export type ClipAspect = "9:16" | "16:9";
+export const isWide = (c?: { aspect?: ClipAspect } | null) => c?.aspect === "16:9";
+
 export type ClipSummary = {
   id: string;
   bytes: number | null;
@@ -63,6 +66,8 @@ export type ClipSummary = {
   thumb_url: string | null;
   play_url: string;
   download_url: string;
+  /** Formato do vídeo: "9:16" (em pé, o padrão) ou "16:9" (deitado) — escolhido por câmera no painel. */
+  aspect?: ClipAspect;
   /** Presente nos replays da arena (vários quadras). */
   court_key?: string;
   court_name?: string;
@@ -85,6 +90,7 @@ export type ClipDetail = {
   thumb_url: string | null;
   play_url: string;
   download_url: string;
+  aspect?: ClipAspect;
 };
 
 export class NotFoundError extends Error {}

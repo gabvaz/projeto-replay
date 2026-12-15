@@ -1,7 +1,7 @@
 import { Play } from "lucide-react";
 import { useState } from "react";
 import { Link, useViewTransitionState } from "react-router";
-import { isFresh, type ClipSummary } from "../api";
+import { isFresh, isWide, type ClipSummary } from "../api";
 
 type Props = {
   clip: ClipSummary;
@@ -26,6 +26,22 @@ export function ClipThumb({ clip, transitioning }: { clip: ClipSummary; transiti
       </div>
     );
   }
+  if (isWide(clip)) {
+    // replay deitado no cartão em pé: o vídeo inteiro no meio, a própria imagem desfocada preenchendo
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        <img src={clip.thumb_url} alt="" aria-hidden loading="lazy" className="absolute inset-0 h-full w-full scale-125 object-cover opacity-60 blur-xl" />
+        <img
+          src={clip.thumb_url}
+          alt={`Replay das ${clip.time_local}`}
+          loading="lazy"
+          onError={() => setFailed(true)}
+          style={style}
+          className="relative h-full w-full object-contain transition duration-500 group-hover:scale-105"
+        />
+      </div>
+    );
+  }
   return (
     <img
       src={clip.thumb_url}
@@ -46,7 +62,7 @@ export function ClipCard({ clip, isToday, delay = 0, className = "", morph = tru
   return (
     <Link
       to={to}
-      state={{ thumb: clip.thumb_url }}
+      state={{ thumb: clip.thumb_url, aspect: clip.aspect }}
       viewTransition
       style={{ animationDelay: `${delay}ms` }}
       className={`group animate-rise-in relative block aspect-[9/16] overflow-hidden rounded-xl bg-surface ring-1 sm:rounded-2xl ring-line transition hover:ring-white/30 active:scale-[0.98] ${className}`}

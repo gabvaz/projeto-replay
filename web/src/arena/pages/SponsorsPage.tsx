@@ -8,7 +8,7 @@ const api: SponsorApi = {
   create: (body) => portalFetch("/sponsors", "POST", body),
   image: (id, body) => portalFetch(`/sponsors/${id}/image`, "PUT", body),
   patch: (id, body) => portalFetch(`/sponsors/${id}`, "PATCH", body),
-  layout: (items) => portalFetch("/sponsors/layout", "PUT", { items }),
+  layout: (items, format) => portalFetch("/sponsors/layout", "PUT", { items, format }),
   remove: (id) => portalFetch(`/sponsors/${id}`, "DELETE"),
 };
 

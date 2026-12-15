@@ -242,7 +242,7 @@ export async function clipsForDay(
   const start = brtDayStartUtc(date);
   const { results } = await db
     .prepare(
-      `SELECT cl.id, cl.status, cl.bytes, cl.thumb_key, cl.expires_at, co.id AS court_id,
+      `SELECT cl.id, cl.status, cl.bytes, cl.thumb_key, cl.aspect, cl.expires_at, co.id AS court_id,
               co.name AS court_name, co.public_key AS court_key, v.name AS venue_name,
               strftime('%H:%M', cl.created_at, '-3 hours') AS time_local,
               (SELECT COUNT(*) FROM clip_events e WHERE e.clip_id = cl.id AND e.type = 'view') AS views,

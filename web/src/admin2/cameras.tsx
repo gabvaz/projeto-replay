@@ -332,6 +332,20 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
     setDirty(true);
   }
 
+  function setFormat(key: string, f: "9:16" | "16:9") {
+    if (!cfg) return;
+    // recorte é por formato: trocar o formato volta pro padrão (centro, sem zoom)
+    setCfg({
+      ...cfg,
+      cameras: cfg.cameras.map((c) => {
+        if (c.court_key !== key) return c;
+        const { crop: _old, format: _f, ...rest } = c; // eslint-disable-line @typescript-eslint/no-unused-vars
+        return f === "16:9" ? { ...rest, format: f } : rest;
+      }),
+    });
+    setDirty(true);
+  }
+
   function setRot(key: string, r: number) {
     if (!cfg) return;
     setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === key ? { ...c, rotation: r } : c)) });
@@ -679,10 +693,21 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                       <input type="checkbox" checked={c.audio === true} onChange={(e) => void setAudio(c.court_key, e.target.checked)} />
                       Som
                     </label>
+                    <label className="flex items-center gap-1.5 text-xs text-zinc-500" title="Formato do replay desta câmera">
+                      Formato
+                      <select
+                        className={`${inputCls} w-32 py-1`}
+                        value={c.format === "16:9" ? "16:9" : "9:16"}
+                        onChange={(e) => setFormat(c.court_key, e.target.value === "16:9" ? "16:9" : "9:16")}
+                      >
+                        <option value="9:16">Em pé (9:16)</option>
+                        <option value="16:9">Deitado (16:9)</option>
+                      </select>
+                    </label>
                     <Button
                       size="sm"
                       variant="ghost"
-                      title="Onde o quadro 9:16 do replay pega a imagem desta câmera"
+                      title="Onde o quadro do replay pega a imagem desta câmera"
                       onClick={() => setCropping(c.court_key)}
                     >
                       <Crop className="size-3.5" /> Recorte: {cropLabel(c.crop as Partial<CropCfg> | undefined)}
@@ -1003,6 +1028,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
           court={cropping}
           courtName={courtName(cropping)}
           rotation={Number(cfg.cameras.find((c) => c.court_key === cropping)?.rotation ?? 0)}
+          format={cfg.cameras.find((c) => c.court_key === cropping)?.format === "16:9" ? "16:9" : "9:16"}
           initial={cfg.cameras.find((c) => c.court_key === cropping)?.crop as Partial<CropCfg> | undefined}
           streamHeight={streams[cropping]?.height}
           onClose={() => setCropping(null)}
