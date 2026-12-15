@@ -36,6 +36,8 @@ export type CommandType = (typeof COMMAND_TYPES)[number];
 
 /** Comando pendente há mais que isso (Pi offline) expira em vez de rodar fora de hora. */
 const PENDING_TTL_HOURS = 24;
+/** Entregue à Pi e sem resposta (a resposta se perdeu, ou o agent reiniciou no meio): o painel não fica “Aplicando…” pra sempre. */
+const SENT_TTL_MINUTES = 30;
 const MAX_OUTPUT = 16_000;
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
 const FILE_NAME_RE = /^[a-z0-9][a-z0-9._-]{0,60}$/i;
@@ -94,6 +96,14 @@ export async function takePendingCommands(db: D1Database, deviceId: string) {
        WHERE device_id = ? AND status = 'pending' AND created_at < datetime('now', ?)`,
     )
     .bind(deviceId, `-${PENDING_TTL_HOURS} hours`)
+    .run();
+  await db
+    .prepare(
+      `UPDATE device_commands SET status = 'expired', done_at = datetime('now'),
+         output = COALESCE(output, 'a Pi recebeu, mas a resposta não chegou (o comando pode ter rodado: confira o estado atual)')
+       WHERE device_id = ? AND status = 'sent' AND sent_at < datetime('now', ?)`,
+    )
+    .bind(deviceId, `-${SENT_TTL_MINUTES} minutes`)
     .run();
   const { results } = await db
     .prepare(

@@ -83,7 +83,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.1";
+const AGENT_VERSION = "0.12.2";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1791,14 +1791,17 @@ async function commandFile(id, name, body, type) {
 }
 
 async function commandResult(id, ok, output) {
-  try {
-    await edgeFetch(`/edge/commands/${id}/result`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ ok, output: String(output ?? "").slice(0, 16_000) }),
-    });
-  } catch (err) {
-    log("resultado do comando não enviado:", err.message ?? err);
+  // Rede piscando bem na hora (ex.: o Tailscale reconfigurando rotas) não pode deixar o comando “Aplicando…” no painel.
+  const body = JSON.stringify({ ok, output: String(output ?? "").slice(0, 16_000) });
+  for (const wait of [0, 2_000, 5_000, 15_000]) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const res = await edgeFetch(`/edge/commands/${id}/result`, { method: "POST", headers: { "content-type": "application/json" }, body });
+      if (res.status < 500) return; // 4xx (comando vencido/desconhecido) não melhora tentando de novo
+      log("resultado do comando: HTTP", res.status);
+    } catch (err) {
+      log("resultado do comando não enviado:", err.message ?? err);
+    }
   }
 }
 

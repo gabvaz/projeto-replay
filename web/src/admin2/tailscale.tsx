@@ -5,7 +5,10 @@ import { adminFetch, ago, errorText, type DeviceCommand, type DeviceRow } from "
 import { Button, ErrorNote } from "../shared/ui";
 import { Callout, Panel, Spinner, useConfirm } from "./ui";
 
-const running = (c?: DeviceCommand) => c?.status === "pending" || c?.status === "sent";
+const utc = (s: string) => Date.parse(s.replace(" ", "T") + "Z");
+/** Entregue há mais de 3 min e a Pi seguiu mandando heartbeat: a resposta se perdeu (o ts-subnet leva < 1 min). */
+const unconfirmed = (c: DeviceCommand | undefined, lastSeen: string | null) =>
+  c?.status === "sent" && !!c.sent_at && !!lastSeen && utc(lastSeen) - utc(c.sent_at) > 3 * 60_000;
 
 /**
  * Pi como ponte do Tailscale pra rede das câmeras (4via6): a página de cada câmera abre de qualquer lugar
@@ -26,6 +29,8 @@ export function TailscaleAccess({ device, commands, onSent }: { device: DeviceRo
   const ts = p?.ts;
   const tsIp = (p?.net?.tailscale0 ?? [])[0]?.split("/")[0];
   const last = (sentId ? commands.find((c) => c.id === sentId) : undefined) ?? commands.find((c) => c.type === "tailscale_subnet");
+  const lost = unconfirmed(last, device.last_seen_at);
+  const running = (c?: DeviceCommand) => !lost && (c?.status === "pending" || c?.status === "sent");
   const oldAgent = p !== null && p !== undefined && !("ts" in p);
   const example = ts?.site ? `http://192-168-10-10-via-${ts.site}/` : null;
   let result: { ok?: boolean; reason?: string } | null = null;
@@ -134,6 +139,9 @@ export function TailscaleAccess({ device, commands, onSent }: { device: DeviceRo
               <p className="flex items-center gap-2 text-sky-300">
                 <Spinner className="size-3" /> {last.status === "pending" ? "Na fila — a Pi pega em até 1 min…" : "Aplicando…"}
               </p>
+            )}
+            {(lost || last.status === "expired") && (
+              <p className="text-zinc-500">A Pi não confirmou a última mudança; o quadro acima mostra o que ela informou por último.</p>
             )}
             {last.status === "done" && result?.ok && <p className="text-zinc-500">Última mudança aplicada {ago(last.done_at ?? last.created_at)}.</p>}
             {(last.status === "failed" || (last.status === "done" && result && !result.ok)) && <ErrorNote>{result?.reason ?? last.output ?? "falhou"}</ErrorNote>}
