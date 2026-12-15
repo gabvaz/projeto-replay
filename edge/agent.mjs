@@ -81,7 +81,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.9.1";
+const AGENT_VERSION = "0.9.2";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1323,6 +1323,71 @@ const RTSP_PATHS = {
   generic: ["/stream1", "/live/ch0", "/h264/ch1/sub/av_stream", "/onvif1"],
 };
 
+/* ------------------------------------------- leitura do stream (resolução, fps, codec, GOP) */
+
+const FFPROBE_BIN = (() => {
+  const sib = FFMPEG_BIN ? FFMPEG_BIN.replace(/ffmpeg(\.exe)?$/i, "ffprobe$1") : "";
+  return sib && sib !== FFMPEG_BIN && existsSync(sib) ? sib : "ffprobe";
+})();
+
+const fpsOf = (s) => {
+  const [n, d] = String(s ?? "").split("/").map(Number);
+  return n && d ? n / d : n || 0;
+};
+
+/**
+ * Lê ~N s de vídeo e resume: codec, resolução, fps, intervalo entre quadros-chave e bitrate.
+ * input = RTSP (abre uma sessão a mais na câmera) ou segmentos do buffer (concat:a.ts|b.ts, sem tocar na câmera).
+ */
+async function probeVideo(input, { rtsp = false, seconds = 8 } = {}) {
+  const pre = rtsp ? ["-rtsp_transport", "tcp", "-timeout", "8000000"] : [];
+  const r = await runProc(
+    FFPROBE_BIN,
+    ["-v", "error", ...pre, "-i", input, "-select_streams", "v:0", ...(rtsp ? ["-read_intervals", `%+${seconds}`] : []),
+      "-show_entries", "stream=codec_name,profile,width,height,avg_frame_rate,r_frame_rate:packet=pts_time,flags,size", "-of", "json"],
+    { timeoutMs: (seconds + 20) * 1000 },
+  );
+  let j;
+  try {
+    j = JSON.parse(r.out.slice(r.out.indexOf("{")));
+  } catch {
+    return null;
+  }
+  const st = j.streams?.[0];
+  if (!st) return null;
+  const pk = (j.packets || []).map((p) => ({ t: Number(p.pts_time), k: String(p.flags || "").includes("K"), s: Number(p.size) || 0 })).filter((p) => Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
+  const span = pk.length > 1 ? pk[pk.length - 1].t - pk[0].t : 0;
+  const keys = pk.filter((p) => p.k).map((p) => p.t);
+  const gaps = keys.slice(1).map((t, i) => t - keys[i]).sort((a, b) => a - b);
+  const fps = fpsOf(st.avg_frame_rate) || fpsOf(st.r_frame_rate) || (span ? (pk.length - 1) / span : 0);
+  return {
+    codec: st.codec_name || "",
+    profile: st.profile || "",
+    width: st.width || 0,
+    height: st.height || 0,
+    fps: Math.round(fps * 10) / 10,
+    gop_s: gaps.length ? Math.round(gaps[Math.floor(gaps.length / 2)] * 10) / 10 : keys.length === 1 && span ? -Math.round(span) : null,
+    kbps: span ? Math.round(pk.reduce((a, p) => a + p.s, 0) * 8 / span / 1000) : null,
+    window_s: Math.round(span),
+  };
+}
+
+/** Stream de cada câmera a partir dos últimos segmentos do buffer (não abre sessão nova na câmera). */
+async function probeBuffers() {
+  const out = {};
+  for (const cam of cameras) {
+    try {
+      const segs = (await listSegmentsNewestFirst(cam.court_key)).slice(1, 6).reverse(); // pula o que está sendo escrito
+      if (segs.length < 2) continue;
+      const info = await probeVideo(`concat:${segs.map((s) => s.full).join("|")}`);
+      if (info) out[cam.court_key] = info;
+    } catch {
+      /* câmera sem buffer agora */
+    }
+  }
+  return out;
+}
+
 async function readTested() {
   try {
     const all = JSON.parse(await readFile(TESTED_FILE, "utf8"));
@@ -1367,7 +1432,8 @@ async function testCamera(id, args) {
       await writeFile(TESTED_FILE, JSON.stringify(tested), { mode: 0o600 });
       await commandFile(id, `camera-${ip.replace(/\./g, "-")}.jpg`, readFileSync(out), "image/jpeg");
       await rm(out, { force: true });
-      return { ok: true, text: JSON.stringify({ ok: true, ip, path: p, rtsp: redactRtsp(url), tried: [...tried, p] }) };
+      const stream = await probeVideo(url, { rtsp: true }).catch(() => null);
+      return { ok: true, text: JSON.stringify({ ok: true, ip, path: p, rtsp: redactRtsp(url), tried: [...tried, p], stream }) };
     }
     const f = rtspFailure(r.out);
     tried.push(p);
@@ -1523,7 +1589,8 @@ async function runCommand(cmd) {
       case "get_cameras": {
         const cfg = await readCamerasFile();
         for (const c of cfg.cameras || []) if (c.rtsp) c.rtsp = redactRtsp(c.rtsp);
-        return commandResult(id, true, JSON.stringify(cfg, null, 2));
+        // streams = leitura do que está chegando agora (fica fora do arquivo; o painel não grava isso de volta)
+        return commandResult(id, true, JSON.stringify({ ...cfg, streams: await probeBuffers() }, null, 2));
       }
       case "set_cameras": {
         const next = args.config;

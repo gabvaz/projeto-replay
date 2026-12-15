@@ -106,6 +106,23 @@ Senha com `@` → encode (`Replay@2026` → `Replay%402026`). Transport: **tcp**
 
 Hikvision/HiLook podem vir com ONVIF desligado (ou exigir usuário ONVIF próprio) — o fallback de caminhos cobre.
 
+### Configuração das câmeras (vídeo)
+
+A Pi **copia** o vídeo pro buffer (barato em qualquer resolução) e **recodifica** só na hora do clipe (recorte 9:16 → 540×960, `libx264 ultrafast`). O custo do clipe depende do que entra: resolução, fps e codec. Na página web de cada câmera, no stream que a Pi usa:
+
+| Item | Usar | Por quê |
+|---|---|---|
+| Codec | **H.264** | H.265 a Pi 3 decodifica em software, muito devagar |
+| Smart Codec / H.264+ / H.265+ | **desligado** | espaça os quadros-chave (8–10 s): clipe começa fora do ponto e o buffer erra a conta |
+| Resolução | **1280×720** | < 720 linhas: o recorte vertical fica com < 405 px e o replay sai borrado; 1080p: melhor imagem, clipe mais lento |
+| FPS | **20** (máx. 25) | 30 deixa o clipe mais lento sem ganho visível |
+| Bitrate | **VBR 1,5–2 Mbps** | suficiente pra 720p; 4 câmeras ≈ 8 Mbps no switch |
+| Intervalo de quadro I (I‑frame / GOP) | **2× o FPS** (40 a 20 fps) | 1 quadro-chave a cada 2 s = tamanho do segmento do buffer |
+
+- **Qual stream:** se o **sub‑stream** aceita 720p, configure ele e deixe o caminho padrão (Hik `/Streaming/Channels/102`, Intelbras `subtype=1`). Câmera de entrada costuma limitar o sub‑stream a 640×480 ou menos — aí configure o **principal** em 720p e use o caminho `/Streaming/Channels/101` ou `…subtype=0` no campo Caminho do painel/wizard.
+- **Onde fica** (nomes variam por firmware): Hikvision/HiLook → *Configuração › Vídeo/Áudio › Vídeo* (Tipo de stream, Resolução, Taxa de quadros, Codificação, H.264+, Intervalo de quadro I). Intelbras/Dahua → *Câmera › Vídeo / Codificação* (Stream principal/extra, Compressão, Smart Codec, Resolução, FPS, Bitrate, Intervalo de quadro I).
+- **Conferir:** painel › Remoto › Câmeras mostra o que está chegando de cada câmera (`1280×720 · 20 fps · H.264 · quadro-chave 2 s · 1,8 Mbps`) e avisa o que está fora da faixa; o **Testar** mostra o mesmo antes de adicionar. A leitura da lista vem do buffer (não abre sessão nova na câmera).
+
 ## RF
 
 1. ESP no USB que funciona + RXB6 (DATA GPIO 27).

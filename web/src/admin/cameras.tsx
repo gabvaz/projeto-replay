@@ -25,7 +25,17 @@ type ScanDevice = {
   configured_as: string | null;
 };
 type ScanResult = { ok: boolean; reason?: string; networks?: { iface: string; cidr: string }[]; devices?: ScanDevice[]; errors?: string[] };
-type TestResult = { ok: boolean; ip: string; path?: string; rtsp?: string; reason?: string; tried?: string[] };
+type StreamInfo = {
+  codec: string;
+  profile?: string;
+  width: number;
+  height: number;
+  fps: number;
+  gop_s: number | null;
+  kbps: number | null;
+  window_s?: number;
+};
+type TestResult = { ok: boolean; ip: string; path?: string; rtsp?: string; reason?: string; tried?: string[]; stream?: StreamInfo | null };
 type LearnResult = { ok: boolean; rf?: string; court_key?: string | null; reason?: string };
 type ClipResult = { ok: boolean; clip_id?: string; court_key?: string; enviado?: boolean; reason?: string };
 
@@ -54,6 +64,47 @@ function brandFromScan(b: string): string {
   if (t.includes("intelbras")) return "intelbras";
   if (t.includes("dahua") || t.includes("imou")) return "dahua";
   return "auto";
+}
+
+/** Faixa boa pra Pi 3 + replay vertical 540×960 (docs/setup.md › Configuração das câmeras). */
+function streamIssues(s: StreamInfo): string[] {
+  const out: string[] = [];
+  const codec = s.codec.toLowerCase();
+  if (codec && codec !== "h264") out.push(`codec ${s.codec.toUpperCase()}: use H.264 (a Pi 3 sofre com H.265)`);
+  if (s.height && s.height < 720) out.push("resolução baixa: o replay vertical fica borrado — use 1280×720");
+  if (s.height > 1080) out.push("acima de 1080p: o clipe demora mais — use 1280×720");
+  if (s.fps > 25) out.push("fps alto: o clipe demora mais — use 20");
+  else if (s.fps && s.fps < 12) out.push("fps baixo: movimento travado — use 20");
+  if (s.gop_s !== null && Math.abs(s.gop_s) > 4)
+    out.push(`quadro-chave a cada ${Math.abs(s.gop_s)}${s.gop_s < 0 ? "+" : ""} s (Smart Codec/H.264+ ligado?) — use intervalo = 2× fps`);
+  if (s.kbps && s.kbps > 4000) out.push("bitrate alto — 1,5 a 2 Mbps bastam em 720p");
+  return out;
+}
+
+function StreamLine({ s }: { s: StreamInfo | null | undefined }) {
+  if (!s) return null;
+  const issues = streamIssues(s);
+  const parts = [
+    s.width && s.height ? `${s.width}×${s.height}` : null,
+    s.fps ? `${s.fps} fps` : null,
+    s.codec ? s.codec.toUpperCase().replace("H264", "H.264").replace("HEVC", "H.265") : null,
+    s.gop_s !== null ? `quadro-chave ${s.gop_s < 0 ? `>${-s.gop_s}` : s.gop_s} s` : null,
+    s.kbps ? `${(s.kbps / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} Mbps` : null,
+  ].filter(Boolean);
+  return (
+    <span className="mt-1 block text-[11px]">
+      <span className="font-mono text-zinc-400">{parts.join(" · ")}</span>
+      {issues.length === 0 ? (
+        <span className="ml-2 text-ready">ok pra Pi</span>
+      ) : (
+        issues.map((t) => (
+          <span key={t} className="mt-0.5 block text-amber-300">
+            ⚠ {t}
+          </span>
+        ))
+      )}
+    </span>
+  );
 }
 
 function StatusLine({ cmd, waiting }: { cmd: DeviceCommand | undefined; waiting: string }) {
@@ -100,11 +151,13 @@ export function CamerasManager({
   const lastRead = commands.find((c) => c.type === "get_cameras" && c.status === "done");
   const readSource = ids.read ? byId(ids.read) : lastRead;
   const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [streams, setStreams] = useState<Record<string, StreamInfo>>({});
   const [dirty, setDirty] = useState(false);
   useEffect(() => {
     if (dirty || !readSource || readSource.status !== "done") return;
-    const c = parse<Cfg>(readSource.output);
+    const c = parse<Cfg & { streams?: Record<string, StreamInfo> }>(readSource.output);
     if (c && Array.isArray(c.cameras)) setCfg({ cameras: c.cameras, buttons: Array.isArray(c.buttons) ? c.buttons : [] });
+    if (c) setStreams(c.streams ?? {});
   }, [readSource?.id, readSource?.status, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /* ---- procurar */
@@ -259,6 +312,7 @@ export function CamerasManager({
                     <span className="block font-mono text-[11px] text-zinc-500">
                       {hostOf(c.rtsp) || "sem RTSP"} · {c.court_key}
                     </span>
+                    <StreamLine s={streams[c.court_key]} />
                     <span className="mt-1 flex flex-wrap items-center gap-1.5">
                       {btns.length === 0 && <span className="text-[11px] text-amber-300">sem botão RF</span>}
                       {btns.map((b) => (
@@ -492,6 +546,7 @@ export function CamerasManager({
             <p className="text-xs text-ready">
               Funcionou: <code>{test.rtsp}</code>
             </p>
+            <StreamLine s={test.stream} />
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_auto]">
               <select className={inputCls} value={court} onChange={(e) => setCourt(e.target.value)}>
                 <option value="">Quadra…</option>
