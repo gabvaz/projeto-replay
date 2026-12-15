@@ -40,7 +40,7 @@ Duas topologias de rede (wizard, passo 7):
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
 Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
 
-> **Estado (15/12/2026, tarde):** produção = branch `feat/painel-novo` (commit `2715216`, versão `49dde7f5`; ainda não juntada na `main`). Painel novo em `/painel-novo` ao lado do atual (`/painel`). Agent da nuvem **0.11.4** (a Pi de teste segue na 0.11.3 até “Atualizar agent” + “Atualizar scripts”). Migrations em produção até a **0018**. Bookmark do Time Travel antes da 0017/0018: `00003dc3-00000112-00005142-67945e949f89c0f8b47bb6d811f989e3`. Versão anterior (pra rollback do código): `a587eeb4`. A arena de teste agora é “Arcoplay” (`/arenas/arcoplay`; `/arenas/arcoplay-2` redireciona).
+> **Estado (15/12/2026, tarde):** produção = `main` (versão `49dde7f5`, PR #17). Painel novo em `/painel-novo` ao lado do atual (`/painel`). Agent da nuvem **0.11.4** (a Pi de teste segue na 0.11.3 até “Atualizar agent” + “Atualizar scripts”). Migrations em produção até a **0018**. Bookmark do Time Travel antes da 0017/0018: `00003dc3-00000112-00005142-67945e949f89c0f8b47bb6d811f989e3`. Versão anterior (pra rollback do código): `a587eeb4`. A arena de teste agora é “Arcoplay” (`/arenas/arcoplay`; `/arenas/arcoplay-2` redireciona).
 
 URLs públicas:
 
