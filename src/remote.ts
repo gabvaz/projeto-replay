@@ -30,6 +30,7 @@ export const COMMAND_TYPES = [
   "bench_clip",
   "wifi_list",
   "wifi_edit",
+  "tailscale_subnet",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -184,9 +185,9 @@ adminRemote.post("/devices/:id/commands", async (c) => {
   const body = await readBody<{ type: string; args: Row }>(c);
   const type = String(body.type ?? "");
   if (!(COMMAND_TYPES as readonly string[]).includes(type)) return c.json({ error: "invalid_type" }, 400);
-  const device = await c.env.DB.prepare("SELECT id, venue_id, revoked_at FROM devices WHERE id = ?")
+  const device = await c.env.DB.prepare("SELECT id, venue_id, revoked_at, ts_site, last_payload FROM devices WHERE id = ?")
     .bind(deviceId)
-    .first<{ id: string; venue_id: string; revoked_at: string | null }>();
+    .first<{ id: string; venue_id: string; revoked_at: string | null; ts_site: number | null; last_payload: string | null }>();
   if (!device) return c.json({ error: "device_not_found" }, 404);
   if (device.revoked_at) return c.json({ error: "device_revoked" }, 409);
 
@@ -197,6 +198,31 @@ adminRemote.post("/devices/:id/commands", async (c) => {
     if (!ssid.trim() || new TextEncoder().encode(ssid).length > 32) return c.json({ error: "invalid_ssid" }, 400);
     if (password && (password.length < 8 || password.length > 63)) return c.json({ error: "invalid_password" }, 400);
     args = { ssid, password, role: body.args?.role === "reserva" ? "reserva" : "arena" };
+  }
+  if (type === "tailscale_subnet") {
+    // Pi vira ponte do Tailscale pra rede das câmeras. 4via6: cada Pi tem um número próprio (ts_site), então
+    // várias arenas com a mesma faixa 192.168.10.0/24 não se misturam (câmera .10 da Pi 7 = 192-168-10-10-via-7).
+    const action = body.args?.action === "off" ? "off" : body.args?.action === "on" ? "on" : null;
+    if (!action) return c.json({ error: "invalid_args" }, 400);
+    let site = device.ts_site;
+    if (action === "on" && !site) {
+      const used = await c.env.DB.prepare("SELECT ts_site FROM devices WHERE ts_site IS NOT NULL").all<{ ts_site: number }>();
+      const taken = new Set(used.results.map((r) => r.ts_site));
+      site = 1;
+      while (taken.has(site) && site < 255) site++;
+      if (taken.has(site)) return c.json({ error: "no_free_site" }, 409);
+      await c.env.DB.prepare("UPDATE devices SET ts_site = ? WHERE id = ?").bind(site, device.id).run();
+    }
+    // faixa das câmeras = a da porta das câmeras (eth0/end0) que a Pi informou; padrão do Modo A
+    let cidr = "192.168.10.0/24";
+    try {
+      const net = (JSON.parse(device.last_payload ?? "{}") as { net?: Record<string, string[]> }).net ?? {};
+      const addr = (net.eth0 ?? net.end0 ?? []).find((a) => /^\d+\.\d+\.\d+\.\d+\/\d+$/.test(a));
+      if (addr) cidr = `${addr.split("/")[0].split(".").slice(0, 3).join(".")}.0/24`;
+    } catch {
+      /* payload antigo: fica o padrão */
+    }
+    args = { action, site: site ?? 0, cidr };
   }
   if (type === "wifi_edit") {
     // Rede já salva na Pi (uuid do NetworkManager, vindo de "wifi_list"): trocar a senha ou esquecer.

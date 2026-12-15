@@ -688,7 +688,7 @@ admin.get("/devices", async (c) => {
   const venue = c.req.query("venue");
   const { results } = await c.env.DB.prepare(
     `SELECT d.id, d.venue_id, v.name AS venue_name, d.kind, d.name, d.agent_version,
-            d.last_seen_at, d.last_payload, d.revoked_at, d.created_at,
+            d.last_seen_at, d.last_payload, d.revoked_at, d.created_at, d.ts_site,
             CASE WHEN d.last_seen_at > datetime('now', ?) THEN 1 ELSE 0 END AS online,
             ${DEVICE_STATS_SQL}
      FROM devices d JOIN venues v ON v.id = d.venue_id

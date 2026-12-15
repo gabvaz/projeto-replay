@@ -83,7 +83,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.0";
+const AGENT_VERSION = "0.12.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -2080,6 +2080,25 @@ async function runCommand(cmd) {
         const old = /uso: loop-ctl/.test(r.out);
         return commandResult(id, false, old ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo" : r.out.trim() || `exit ${r.code}`);
       }
+      case "tailscale_subnet": {
+        // Pi vira ponte do Tailscale pra rede das câmeras (4via6). Quem escolhe o número da Pi é a nuvem.
+        const a = { action: args.action === "off" ? "off" : "on", site: Number(args.site) || 0, cidr: String(args.cidr ?? "") };
+        const r = await loopCtl("ts-subnet", 60_000, JSON.stringify(a));
+        if (/uso: loop-ctl/.test(r.out)) {
+          return commandResult(id, false, "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo");
+        }
+        let res = null;
+        try {
+          res = JSON.parse(r.out.slice(r.out.indexOf("{")));
+        } catch {
+          /* saída inesperada: vai crua */
+        }
+        if (res?.ok) {
+          await writeFile(TS_STATE_FILE(), JSON.stringify(res.on ? { on: true, site: res.site, cidr: res.cidr, prefix: res.prefix } : { on: false }));
+          tsCache = { at: 0, value: null };
+        }
+        return commandResult(id, Boolean(res?.ok), res ? JSON.stringify(res) : r.out || `exit ${r.code}`);
+      }
       case "wifi_save": {
         // Salva a rede SEM trocar (ex.: senha nova da arena antes de ela mudar). Senha não vai pro log.
         const ssid = String(args.ssid ?? "");
@@ -2256,6 +2275,30 @@ const run = (cmd, args) => {
   const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 4000 });
   return r.status === 0 ? r.stdout : "";
 };
+
+/**
+ * Acesso às câmeras pelo Tailscale (0.12.1): o que a Pi anuncia (estado salvo pelo comando) e se a rota
+ * já foi aprovada no painel do Tailscale (`tailscale status --json` → Self.PrimaryRoutes). Cache de 2 min.
+ */
+const TS_STATE_FILE = () => path.join(STATE_DIR, "ts-subnet.json");
+let tsCache = { at: 0, value: null };
+async function tailscaleState() {
+  if (Date.now() - tsCache.at < 120_000) return tsCache.value;
+  let value = null;
+  try {
+    const saved = JSON.parse(await readFile(TS_STATE_FILE(), "utf8"));
+    value = { on: Boolean(saved.on), site: saved.site ?? null, cidr: saved.cidr ?? null, prefix: saved.prefix ?? null, approved: false };
+    if (value.on && value.prefix) {
+      const r = await runProc("tailscale", ["status", "--json"], { timeoutMs: 5_000 });
+      const st = JSON.parse(r.out.slice(r.out.indexOf("{")));
+      value.approved = (st.Self?.PrimaryRoutes ?? []).includes(value.prefix);
+    }
+  } catch {
+    /* nunca ligado (sem arquivo) ou tailscale fora do ar */
+  }
+  tsCache = { at: Date.now(), value };
+  return value;
+}
 
 /** Redes Wi‑Fi salvas no NetworkManager (mesmos campos do wizard, setup/pi-tools/loop_wifi.py → saved_wifi). */
 function savedWifi() {
@@ -2493,6 +2536,7 @@ async function sendHeartbeat() {
     courts: cameras.map((c) => c.court_key),
     audio_courts: cameras.filter((c) => c.audio).map((c) => c.court_key),
     sponsors: { version: sponsorOverlay.version, n: sponsorOverlay.items.length },
+    ts: await tailscaleState(),
     uptime_s: Math.round(process.uptime()),
     buffer_alive: bufferAlive,
     segments,

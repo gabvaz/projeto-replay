@@ -45,7 +45,7 @@ import { VENUE_TONE as STATUS_TONE } from "../tones";
 import { EquipmentModal } from "../../admin/equipment";
 import { DailyChart } from "../../shared/charts";
 import { Badge, Button, buttonCls, ErrorNote, Field, inputCls, Loading, Modal, StatusDot, Tabs } from "../../shared/ui";
-import { CAM_PAGE_HINT, camPageUrl } from "../cameras";
+import { camPageHint, camPageUrl, tsSiteOf } from "../cameras";
 import { DeviceList, NewDeviceModal } from "../devices";
 import { type VenueCamera, type VenueDetail2 } from "../types";
 import { VenueFormModal } from "../VenueForm";
@@ -352,10 +352,10 @@ function CourtsTab({ venueId, venueKey, d }: { venueId: string; venueKey?: strin
                         </Link>
                         {c.host && (
                           <a
-                            href={camPageUrl(c.host)}
+                            href={camPageUrl(c.host, undefined, tsSiteOf(d.devices.find((x) => x.id === c.device_id)))}
                             target="_blank"
                             rel="noreferrer"
-                            title={CAM_PAGE_HINT}
+                            title={camPageHint(tsSiteOf(d.devices.find((x) => x.id === c.device_id)))}
                             aria-label={`Página da câmera ${c.host}`}
                             className="shrink-0 rounded-lg p-1.5 text-sky-300 hover:bg-white/5"
                           >

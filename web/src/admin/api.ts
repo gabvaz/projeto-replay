@@ -130,6 +130,8 @@ export type DevicePayload = {
   };
   encoder_test?: { chosen: string; at?: string; source?: string; results: Record<string, { ok: boolean; ms?: number; why?: string }> };
   hb?: { last_ms: number | null; slow: number; skipped: number };
+  /** agent ≥ 0.12.1: Pi como ponte do Tailscale pra rede das câmeras (4via6) e se a rota já foi aprovada. */
+  ts?: { on: boolean; site: number | null; cidr: string | null; prefix: string | null; approved: boolean } | null;
 };
 
 export type CommandType =
@@ -151,7 +153,8 @@ export type CommandType =
   | "camera_config"
   | "bench_clip"
   | "wifi_list"
-  | "wifi_edit";
+  | "wifi_edit"
+  | "tailscale_subnet";
 
 export type DeviceCommand = {
   id: string;
@@ -200,6 +203,8 @@ export type DeviceRow = {
   press_7d: number;
   clip_ok_7d: number;
   clip_fail_7d: number;
+  /** número da Pi no endereço 4via6 do Tailscale (192-168-10-10-via-<ts_site>) */
+  ts_site?: number | null;
   /** versão do agent embutida no Worker (o que o "Atualizar agent" instala) */
   agent_latest?: string;
 };

@@ -19,6 +19,7 @@ import { courtHref } from "../../routes";
 import { Badge, Button, ErrorNote, Loading, Tabs } from "../../shared/ui";
 import { CamerasManager } from "../cameras";
 import { WifiNetworks } from "../wifi";
+import { TailscaleAccess } from "../tailscale";
 import { DeviceStatus, Issues, MemoryInfo, ReplayTimes } from "../devices";
 import { P } from "../paths";
 import { Callout, EmptyState, FilterChips, Header, Panel, Section, Spinner, Stat, useConfirm } from "../ui";
@@ -500,6 +501,13 @@ export function DevicePage() {
                     empty="Nenhuma ação de rede ainda."
                   />
                 </div>
+              </Section>
+              <Section
+                title="Acesso às câmeras pelo Tailscale"
+                description="Abrir a página de configuração das câmeras de qualquer lugar."
+                className="lg:col-span-2"
+              >
+                <TailscaleAccess device={device} commands={commands} onSent={cmds.refresh} />
               </Section>
               <Section title="Redes Wi‑Fi salvas na Pi" className="lg:col-span-2">
                 <WifiNetworks device={device} commands={commands} onSent={cmds.refresh} />

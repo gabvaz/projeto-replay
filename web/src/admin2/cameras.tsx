@@ -127,11 +127,23 @@ function StreamLine({ s }: { s: StreamInfo | null | undefined }) {
   );
 }
 
-/** Página web da câmera (configuração). Abre do computador de quem clica: só funciona estando na rede das câmeras. */
-export const camPageUrl = (host: string, ports?: number[]) =>
-  ports && !ports.includes(80) && ports.includes(443) ? `https://${host}/` : `http://${host}/`;
-export const CAM_PAGE_HINT =
-  "Abre a página de configuração da câmera direto do seu computador: funciona na rede das câmeras (no local, ligado no switch ou na rede da arena) ou com Tailscale com rota pra essa faixa. De longe, use “Ajustar vídeo” ou o wizard (túnel).";
+/**
+ * Página web da câmera (configuração). Com a Pi como ponte do Tailscale (4via6, rota aprovada), o endereço
+ * é 192-168-10-10-via-<número da Pi> e abre de qualquer lugar no computador com Tailscale; senão, o IP
+ * direto (só na rede das câmeras).
+ */
+export const camPageUrl = (host: string, ports?: number[], tsSite?: number | null) => {
+  const scheme = ports && !ports.includes(80) && ports.includes(443) ? "https" : "http";
+  return tsSite && /^\d+\.\d+\.\d+\.\d+$/.test(host) ? `${scheme}://${host.replace(/\./g, "-")}-via-${tsSite}/` : `${scheme}://${host}/`;
+};
+/** Número da Pi pro link via Tailscale, só se a rota estiver ligada e aprovada. */
+export const tsSiteOf = (d: { last_payload?: DeviceRow["last_payload"] } | undefined | null) =>
+  d?.last_payload?.ts?.on && d.last_payload.ts.approved ? d.last_payload.ts.site : null;
+export const camPageHint = (tsSite?: number | null) =>
+  tsSite
+    ? "Abre a página de configuração da câmera pelo Tailscale: funciona de qualquer lugar com o Tailscale ligado no computador."
+    : "Abre a página de configuração da câmera direto do seu computador: só funciona na rede das câmeras. Pra abrir de longe, ligue “Acesso às câmeras pelo Tailscale” em Rede e Wi‑Fi.";
+export const CAM_PAGE_HINT = camPageHint(null);
 
 function StatusLine({ cmd, waiting }: { cmd: DeviceCommand | undefined; waiting: string }) {
   if (!cmd) return null;
@@ -472,6 +484,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
   }
 
   const busy = (c?: DeviceCommand) => c?.status === "pending" || c?.status === "sent";
+  const tsSite = tsSiteOf(device);
 
   return (
     <div className="flex flex-col gap-8">
@@ -501,7 +514,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
       {/* -------------------------------------------- câmeras cadastradas */}
       <Section
         title={cfg ? `Câmeras na Pi (${cfg.cameras.length})` : "Câmeras na Pi"}
-        description="Leitura do cameras.json da Pi. Alterações valem depois de “Gravar na Pi”. O link “Página” abre a configuração da câmera (precisa estar na rede das câmeras)."
+        description="Leitura do cameras.json da Pi. Alterações valem depois de “Gravar na Pi”. O link “Página” abre a configuração da câmera."
         actions={
           <Button
             size="sm"
@@ -552,10 +565,10 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                         <span className="truncate font-mono text-zinc-600">{c.court_key}</span>
                         {hostOf(c.rtsp) && (
                           <a
-                            href={camPageUrl(hostOf(c.rtsp))}
+                            href={camPageUrl(hostOf(c.rtsp), undefined, tsSite)}
                             target="_blank"
                             rel="noreferrer"
-                            title={CAM_PAGE_HINT}
+                            title={camPageHint(tsSite)}
                             className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:underline"
                           >
                             <ExternalLink className="size-3" /> Página da câmera
@@ -603,7 +616,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                             ]
                           : []),
                         ...(hostOf(c.rtsp)
-                          ? [{ label: "Abrir página da câmera", icon: ExternalLink, href: camPageUrl(hostOf(c.rtsp)), hint: "Precisa estar na rede das câmeras" }]
+                          ? [{ label: "Abrir página da câmera", icon: ExternalLink, href: camPageUrl(hostOf(c.rtsp), undefined, tsSite), hint: tsSite ? "Pelo Tailscale" : "Precisa estar na rede das câmeras" }]
                           : []),
                         { label: "Mudar de quadra", icon: ArrowLeftRight, hint: "Outra quadra da arena (troca se ela já tiver câmera)", onClick: () => setMoving(c.court_key) },
                         { label: "Remover câmera", icon: Trash2, danger: true, onClick: () => void remove(c.court_key) },
@@ -741,7 +754,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                       {!d.in_subnet && <Badge tone="amber">fora da faixa</Badge>}
                       <span className="ml-auto flex gap-1.5">
                         {(d.ports.includes(80) || d.ports.includes(443)) && (
-                          <a href={camPageUrl(d.ip, d.ports)} target="_blank" rel="noreferrer" title={CAM_PAGE_HINT} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-sky-300 hover:bg-white/5">
+                          <a href={camPageUrl(d.ip, d.ports, d.in_subnet ? tsSite : null)} target="_blank" rel="noreferrer" title={camPageHint(d.in_subnet ? tsSite : null)} className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-semibold text-sky-300 hover:bg-white/5">
                             <ExternalLink className="size-3" /> Página
                           </a>
                         )}

@@ -88,6 +88,7 @@ export const LABEL: Record<CommandType, string> = {
   bench_clip: "Testar desempenho",
   wifi_list: "Ler redes Wi‑Fi",
   wifi_edit: "Editar rede Wi‑Fi",
+  tailscale_subnet: "Acesso às câmeras (Tailscale)",
 };
 
 export const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {
