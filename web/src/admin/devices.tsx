@@ -161,7 +161,11 @@ function ClipTimes({ p }: { p: DevicePayload | null | undefined }) {
   const enc = ENCODER_LABEL[c.encoder] ?? c.encoder;
   const t = p?.encoder_test?.results;
   const ms = (m: string) => (t?.[m]?.ok && t[m].ms ? `${(t[m].ms! / 1000).toFixed(1)} s` : "falhou");
-  const title = t ? `Autoteste (clipe de 4 s): processador ${ms("sw")} · chip ${ms("hw")} · chip dec+enc ${ms("hw2")}` : undefined;
+  const src = p?.encoder_test?.source;
+  const title = t
+    ? `Autoteste (${src ? `vídeo ${src}` : "clipe sintético de 4 s"}): processador ${ms("sw")} · chip ${ms("hw")}` +
+      (t.hw2 ? ` · chip dec+enc ${ms("hw2")}` : "")
+    : undefined;
   if (!c.n_1h) {
     return (
       <p className="text-[11px] text-zinc-500" title={title}>

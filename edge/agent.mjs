@@ -82,7 +82,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.11.1";
+const AGENT_VERSION = "0.11.2";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -547,7 +547,6 @@ function storyFilter(rotation) {
 const ENCODERS = {
   sw: { dec: [], enc: ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "3", "-crf", "26"] },
   hw: { dec: [], enc: ["-c:v", "h264_v4l2m2m", "-b:v", "2500k"] },
-  hw2: { dec: ["-c:v", "h264_v4l2m2m"], enc: ["-c:v", "h264_v4l2m2m", "-b:v", "2500k"] },
 };
 let clipEncoder = "sw";
 
@@ -891,18 +890,16 @@ async function benchClip(id, args) {
     await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", input], "bench/in");
     const source = await probeVideo(input);
     const vf = storyFilter(cam.rotation);
-    const vfFast = vf.replace("scale=540:960", "scale=540:960:flags=fast_bilinear");
+    const hwAt = (kbps) => ENCODERS.hw.enc.map((a) => (/^\d+k$/.test(a) ? `${kbps}k` : a));
     const out = (v) => path.join(dir, `${v}.mp4`);
     const tail = ["-pix_fmt", "yuv420p", "-an"];
     const base = ["-hide_banner", "-loglevel", "error", "-y"];
     const variants = [
       { id: "decode", label: "só abrir o vídeo da câmera", args: [...base, "-i", input, "-f", "null", "-"] },
       { id: "decode_scale", label: "abrir + recortar/redimensionar", args: [...base, "-i", input, "-vf", vf, "-f", "null", "-"] },
-      { id: "sw", label: "processador (atual)", file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.sw.enc, ...tail, out("sw")] },
-      { id: "sw_fast", label: "processador + redimensionar rápido", file: true, args: [...base, "-i", input, "-vf", vfFast, ...ENCODERS.sw.enc, ...tail, out("sw_fast")] },
-      { id: "hw", label: "chip de vídeo", file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.hw.enc, ...tail, out("hw")] },
-      { id: "hw_fast", label: "chip + redimensionar rápido", file: true, args: [...base, "-i", input, "-vf", vfFast, ...ENCODERS.hw.enc, ...tail, out("hw_fast")] },
-      { id: "hw2", label: "chip decodifica e codifica", file: true, args: [...base, ...ENCODERS.hw2.dec, "-i", input, "-vf", vf, ...ENCODERS.hw2.enc, ...tail, out("hw2")] },
+      { id: "sw", label: `processador${clipEncoder === "sw" ? " (em uso)" : ""}`, file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.sw.enc, ...tail, out("sw")] },
+      { id: "hw", label: `chip de vídeo até 2,5 Mbps${clipEncoder === "hw" ? " (em uso)" : ""}`, file: true, args: [...base, "-i", input, "-vf", vf, ...ENCODERS.hw.enc, ...tail, out("hw")] },
+      { id: "hw_1500", label: "chip de vídeo até 1,5 Mbps", file: true, args: [...base, "-i", input, "-vf", vf, ...hwAt(1500), ...tail, out("hw_1500")] },
     ];
     const results = {};
     const temp0 = tempNow();
@@ -983,7 +980,14 @@ let encoderInfo = { chosen: "sw", note: "autoteste ainda não rodou" };
  * confere o resultado (540×960, ~todos os quadros). auto: chip só se funcionar e for ≥ 20% mais rápido.
  * Resultado guardado por versão do agent + ffmpeg (não refaz a cada boot).
  */
-async function encoderSelfTest() {
+/**
+ * Autoteste do codificador (45 s depois de subir): gera o mesmo clipe no processador e no chip e escolhe.
+ * Usa ~18 s de vídeo real do buffer de uma câmera (como um replay); sem câmera/buffer, uma amostra
+ * sintética de 4 s — que subestima o chip (no teste real da Pi 3 com 4 câmeras: chip 30% mais rápido,
+ * na sintética só 18%). Resultado sintético com câmera configurada não fica salvo: tenta de novo em 2 min.
+ * "Chip decodifica e codifica" (hw2) saiu do autoteste: 2× mais lento que o processador nos testes reais.
+ */
+async function encoderSelfTest({ retry = true } = {}) {
   if (OUTPUT_FORMAT !== "story") return;
   const file = path.join(STATE_DIR, "encoder.json");
   const key = `${AGENT_VERSION}|${FFMPEG_MAJOR}|${ENCODER_PREF}`;
@@ -1003,22 +1007,45 @@ async function encoderSelfTest() {
     return;
   }
   const dir = path.join(BUFFER_ROOT, "_enctest");
+  await rm(dir, { recursive: true, force: true }).catch(() => {});
   await mkdir(dir, { recursive: true });
   const sample = path.join(dir, "amostra.ts");
   const results = {};
+  let source = "sintética";
+  let rotation = 0;
+  let minFrames = 70;
   try {
-    await runFfmpeg(
-      ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=20", "-t", "4",
-        "-c:v", "libx264", "-preset", "ultrafast", "-g", "40", "-pix_fmt", "yuv420p", "-f", "mpegts", sample],
-      "amostra",
-      { low: true, timeoutMs: 60_000 },
-    );
-    for (const mode of ["sw", "hw", "hw2"]) {
+    const cam = cameras[0];
+    let real = false;
+    if (cam) {
+      try {
+        const segs = await snapshotWindow(cam.court_key, path.join(dir, "seg"));
+        const list = path.join(dir, "list.txt");
+        await writeFile(list, segs.map((f) => `file '${f}'`).join("\n"));
+        await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-f", "concat", "-safe", "0", "-i", list, "-c", "copy", sample], "amostra");
+        const info = await probeVideo(sample);
+        real = true;
+        source = `câmera ${cam.court_key}${info ? ` (${info.width}×${info.height} ${info.fps} fps, ${info.window_s ?? "?"} s)` : ""}`;
+        rotation = cam.rotation;
+        minFrames = 0; // conferido contra o processador abaixo
+      } catch (err) {
+        log("autoteste: buffer ainda sem vídeo suficiente, usando amostra sintética:", err.message ?? err);
+      }
+    }
+    if (!real) {
+      await runFfmpeg(
+        ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=20", "-t", "4",
+          "-c:v", "libx264", "-preset", "ultrafast", "-g", "40", "-pix_fmt", "yuv420p", "-f", "mpegts", sample],
+        "amostra",
+        { low: true, timeoutMs: 60_000 },
+      );
+    }
+    for (const mode of ["sw", "hw"]) {
       const out = path.join(dir, `${mode}.mp4`);
       const t = Date.now();
       try {
         await runFfmpeg(
-          ["-hide_banner", "-loglevel", "error", "-y", ...ENCODERS[mode].dec, "-i", sample, ...clipOutputArgs(0, mode), out],
+          ["-hide_banner", "-loglevel", "error", "-y", ...ENCODERS[mode].dec, "-i", sample, ...clipOutputArgs(rotation, mode), out],
           `teste/${mode}`,
           { low: true, timeoutMs: 60_000 },
         );
@@ -1027,8 +1054,10 @@ async function encoderSelfTest() {
           "-show_entries", "stream=width,height,codec_name,nb_read_packets", "-of", "json", out], { encoding: "utf8" });
         const st = JSON.parse(pr.stdout || "{}").streams?.[0] ?? {};
         const frames = Number(st.nb_read_packets) || 0;
-        const ok = st.codec_name === "h264" && st.width === 540 && st.height === 960 && frames >= 70;
-        results[mode] = ok ? { ok, ms } : { ok, ms, why: `${st.width}x${st.height} ${st.codec_name} ${frames} quadros` };
+        // vídeo real: o chip tem que entregar os mesmos quadros que o processador (tolerância de 2%)
+        const need = minFrames || Math.max(1, Math.floor((results.sw?.frames ?? 1) * 0.98));
+        const ok = st.codec_name === "h264" && st.width === 540 && st.height === 960 && frames >= need;
+        results[mode] = ok ? { ok, ms, frames } : { ok, ms, frames, why: `${st.width}x${st.height} ${st.codec_name} ${frames} quadros` };
       } catch (err) {
         results[mode] = { ok: false, why: String(err.message ?? err) };
       }
@@ -1039,13 +1068,17 @@ async function encoderSelfTest() {
     await rm(dir, { recursive: true, force: true }).catch(() => {});
   }
   const sw = results.sw?.ok ? results.sw.ms : Infinity;
-  const hwBest = ["hw2", "hw"].filter((m) => results[m]?.ok).sort((a, b) => results[a].ms - results[b].ms)[0];
   let chosen = "sw";
-  if (hwBest && (ENCODER_PREF === "hw" || results[hwBest].ms <= sw * 0.8)) chosen = hwBest;
-  encoderInfo = { key, chosen, results, at: new Date().toISOString() };
+  if (results.hw?.ok && (ENCODER_PREF === "hw" || results.hw.ms <= sw * 0.8)) chosen = "hw";
+  encoderInfo = { key, chosen, results, source, at: new Date().toISOString() };
   clipEncoder = chosen;
-  await writeFile(file, JSON.stringify(encoderInfo)).catch(() => {});
-  log(`autoteste do codificador: ${JSON.stringify(results)} → ${chosen}`);
+  const synthetic = source === "sintética";
+  if (synthetic && cameras.length && retry) {
+    setTimeout(() => void enqueueEncode(() => encoderSelfTest({ retry: false })).catch((e) => log("autoteste:", e.message ?? e)), 120_000);
+  } else {
+    await writeFile(file, JSON.stringify(encoderInfo)).catch(() => {});
+  }
+  log(`autoteste do codificador (${source}): ${JSON.stringify(results)} → ${chosen}`);
 }
 
 /** 1 frame perto do fim (o lance) → JPG pequeno. Só decodifica esse frame; o vídeo não é re-encodado. */
