@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.12.5";
+const AGENT_VERSION = "0.12.6";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1772,10 +1772,15 @@ function startSerial() {
       }
       if (buf.length > 256) buf = "";
     });
-    reader.on("error", (err) => retry(`leitura: ${err.message}`));
-    reader.on("close", () => retry("porta fechou"));
+    // Só o leitor atual reage: o antigo, destruído no retry, ainda solta EBADF e fecharia a porta nova.
+    const mine = reader;
+    const onLost = (why) => {
+      if (reader === mine) retry(why);
+    };
+    reader.on("error", (err) => onLost(`leitura: ${err.message}`));
+    reader.on("close", () => onLost("porta fechou"));
     // USB some: a leitura da tty devolve EOF (sem erro); com autoClose:false não vem "close".
-    reader.on("end", () => retry("porta encerrou (USB saiu?)"));
+    reader.on("end", () => onLost("porta encerrou (USB saiu?)"));
   };
 
   const STEP_LABEL = ["", "pulso de reset no ESP", "reabrindo a porta", "reiniciando o USB do ESP"];
