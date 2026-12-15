@@ -1344,7 +1344,7 @@ async function probeVideo(input, { rtsp = false, seconds = 8 } = {}) {
   const r = await runProc(
     FFPROBE_BIN,
     ["-v", "error", ...pre, "-i", input, "-select_streams", "v:0", ...(rtsp ? ["-read_intervals", `%+${seconds}`] : []),
-      "-show_entries", "stream=codec_name,profile,width,height,avg_frame_rate,r_frame_rate:packet=pts_time,flags,size", "-of", "json"],
+      "-show_entries", "stream=codec_name,profile,width,height,avg_frame_rate,r_frame_rate:packet=flags,size", "-of", "json"],
     { timeoutMs: (seconds + 20) * 1000 },
   );
   let j;
@@ -1355,11 +1355,15 @@ async function probeVideo(input, { rtsp = false, seconds = 8 } = {}) {
   }
   const st = j.streams?.[0];
   if (!st) return null;
-  const pk = (j.packets || []).map((p) => ({ t: Number(p.pts_time), k: String(p.flags || "").includes("K"), s: Number(p.size) || 0 })).filter((p) => Number.isFinite(p.t)).sort((a, b) => a.t - b.t);
-  const span = pk.length > 1 ? pk[pk.length - 1].t - pk[0].t : 0;
-  const keys = pk.filter((p) => p.k).map((p) => p.t);
-  const gaps = keys.slice(1).map((t, i) => t - keys[i]).sort((a, b) => a - b);
-  const fps = fpsOf(st.avg_frame_rate) || fpsOf(st.r_frame_rate) || (span ? (pk.length - 1) / span : 0);
+  // Conta quadros na ordem do arquivo (os segmentos do buffer zeram o relógio a cada arquivo, então
+  // tempo absoluto não serve): GOP = quadros entre quadros-chave ÷ fps.
+  const pk = (j.packets || []).map((p) => ({ k: String(p.flags || "").includes("K"), s: Number(p.size) || 0 }));
+  const sane = (v) => (v > 0 && v <= 60 ? v : 0); // algumas câmeras anunciam 90000/1 no RTSP
+  const fps = sane(fpsOf(st.avg_frame_rate)) || sane(fpsOf(st.r_frame_rate));
+  const span = fps ? pk.length / fps : 0;
+  const keyIdx = pk.map((p, i) => (p.k ? i : -1)).filter((i) => i >= 0);
+  const gaps = fps ? keyIdx.slice(1).map((v, i) => (v - keyIdx[i]) / fps).sort((a, b) => a - b) : [];
+  const keys = keyIdx;
   return {
     codec: st.codec_name || "",
     profile: st.profile || "",
