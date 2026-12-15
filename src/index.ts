@@ -4,6 +4,7 @@ import { admin, payloadIssues } from "./admin";
 import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
 import { brandOf } from "./queries";
+import { publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
 import { adminRemote, edgeRemote, takePendingCommands } from "./remote";
 import {
@@ -85,6 +86,8 @@ app.route("/portal", arena);
 app.get("/acesso/:token", (c) => c.redirect("/arena/entrar", 302));
 app.get("/a/:token", (c) => c.redirect("/arena/entrar", 302));
 
+app.get("/brand/:venueId/sponsors/:id", (c) => serveSponsorImage(c, c.req.param("venueId"), c.req.param("id"), true));
+
 app.get("/brand/:venueId/logo", async (c) => {
   const venue = await c.env.DB.prepare("SELECT logo_key FROM venues WHERE id = ?")
     .bind(c.req.param("venueId"))
@@ -146,6 +149,7 @@ app.get("/api/courts/:key", async (c) => {
     venue_name: brand.name,
     venue_key: court.venue_key,
     brand,
+    sponsors: await publicSponsors(c.env.DB, court.venue_id),
     retention_days: retentionDays(c.env),
     today: todayBrt(),
   });
@@ -421,6 +425,7 @@ app.get("/api/clips/:id", async (c) => {
     ...rest,
     venue_name: brand.name,
     brand,
+    sponsors: await publicSponsors(c.env.DB, String(venue_id)),
     thumb_url: thumb_key ? `/clips/${clip.id}/thumb.jpg` : null,
     play_url: `/clips/${clip.id}`,
     download_url: `/clips/${clip.id}?download=1`,
@@ -625,6 +630,8 @@ app.post("/edge/heartbeat", async (c) => {
   await c.env.DB.batch(stmts);
   // Comandos remotos do painel saem aqui (a Pi não aceita conexão de entrada).
   const commands = await takePendingCommands(c.env.DB, device.id);
+  // Patrocinadores: a Pi compara a versão e baixa /edge/sponsors quando muda.
+  const sponsorsVersion = (await sponsorsForEdge(c.env.DB, device.venue_id)).version;
 
   return c.json({
     ok: true,
@@ -633,8 +640,13 @@ app.post("/edge/heartbeat", async (c) => {
     events: events.length,
     server_time: new Date().toISOString(),
     commands,
+    sponsors_version: sponsorsVersion,
   });
 });
+
+/** Patrocinadores da arena da Pi, com posição (frações do quadro 540x960). Imagem em /edge/sponsors/:id/image. */
+app.get("/edge/sponsors", async (c) => c.json(await sponsorsForEdge(c.env.DB, c.get("device").venue_id)));
+app.get("/edge/sponsors/:id/image", (c) => serveSponsorImage(c, c.get("device").venue_id, c.req.param("id"), false));
 
 app.get("/clips/:clipId/thumb.jpg", async (c) => {
   const clip = await c.env.DB.prepare(

@@ -1,3 +1,4 @@
+import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
 import { CalendarClock, Clock, Download, Film, Play } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -180,6 +181,8 @@ function ClipView({ id }: { id: string }) {
             <div className="skeleton h-5 w-56 rounded-md" />
           )}
         </div>
+
+        {c && <SponsorStrip sponsors={c.sponsors} />}
 
         {c && <MoreFromCourt clip={c} />}
       </main>

@@ -10,6 +10,7 @@ import { EntryPage } from "./pages/EntryPage";
 import { HomePage } from "./pages/HomePage";
 import { InvoicesPage } from "./pages/InvoicesPage";
 import { MorePage } from "./pages/MorePage";
+import { SponsorsPage } from "./pages/SponsorsPage";
 import { StatusPage } from "./pages/StatusPage";
 
 function toEntry(err: unknown) {
@@ -57,6 +58,7 @@ export default function ArenaApp() {
           <Route path="faturas" element={<InvoicesPage />} />
           <Route path="status" element={<StatusPage />} />
           <Route path="personalizar" element={<BrandingPage />} />
+          <Route path="patrocinadores" element={<SponsorsPage />} />
           <Route path="mais" element={<MorePage />} />
           <Route path="*" element={<Navigate to="/arena" replace />} />
         </Route>

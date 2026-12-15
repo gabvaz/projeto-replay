@@ -38,6 +38,7 @@ import {
   type Row,
 } from "./queries";
 import { brtDayStartUtc, randomHex, sha256Hex, todayBrt, type Env } from "./lib";
+import * as sponsors from "./sponsors";
 import { sendTestMail } from "./jobs";
 
 export { ensureInvoices, payloadIssues } from "./queries";
@@ -647,6 +648,19 @@ admin.delete("/courts/:id", async (c) => {
   await audit(c.env.DB, "admin", "court.delete", `${court.name} (${court.public_key}) clips=${clipsDeleted}`, court.venue_id).run();
   return c.json({ ok: true, clips_deleted: clipsDeleted });
 });
+
+/* ------------------------------------------------------- patrocinadores */
+
+const adminWho = (venueId: string) => ({ venueId, actor: "admin" });
+const venueExists = async (db: D1Database, id: string) => Boolean(await db.prepare("SELECT 1 FROM venues WHERE id = ?").bind(id).first());
+admin.get("/venues/:id/sponsors", (c) => sponsors.handleList(c, adminWho(c.req.param("id"))));
+admin.post("/venues/:id/sponsors", async (c) =>
+  (await venueExists(c.env.DB, c.req.param("id"))) ? sponsors.handleCreate(c, adminWho(c.req.param("id"))) : c.json({ error: "venue_not_found" }, 404),
+);
+admin.put("/venues/:id/sponsors/layout", (c) => sponsors.handleLayout(c, adminWho(c.req.param("id"))));
+admin.put("/venues/:id/sponsors/:sid/image", (c) => sponsors.handleImage(c, adminWho(c.req.param("id")), c.req.param("sid")));
+admin.patch("/venues/:id/sponsors/:sid", (c) => sponsors.handlePatch(c, adminWho(c.req.param("id")), c.req.param("sid")));
+admin.delete("/venues/:id/sponsors/:sid", (c) => sponsors.handleDelete(c, adminWho(c.req.param("id")), c.req.param("sid")));
 
 /* ----------------------------------------------------------- dispositivos */
 

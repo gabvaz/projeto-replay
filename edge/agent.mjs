@@ -83,7 +83,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.11.4";
+const AGENT_VERSION = "0.12.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -179,6 +179,8 @@ function loadCamerasConfig() {
         mac: normMac(c.mac),
         transport: c.transport === "udp" ? "udp" : "tcp",
         rotation: Number(c.rotation ?? CAMERA_ROTATION) || 0,
+        /** Som no replay (painel › câmera › Som). Desligado por padrão: privacidade (LGPD). */
+        audio: c.audio === true,
         bufferDir: path.join(BUFFER_ROOT, court_key.replace(/[^\w.-]+/g, "_")),
       };
     })
@@ -631,10 +633,17 @@ async function clearBuffer(courtKey) {
   await mkdir(cam.bufferDir, { recursive: true });
 }
 
+/**
+ * Som da câmera no buffer (só com `audio: true`): convertido pra AAC mono 16 kHz enquanto grava, porque
+ * o G.711 que Intelbras/Hikvision mandam não cabe no MPEG-TS. Câmera sem microfone: `0:a:0?` não acha
+ * nada e o buffer segue só com vídeo.
+ */
+const AUDIO_BUFFER = ["-c:a", "aac", "-b:a", "48k", "-ac", "1", "-ar", "16000"];
+
 function bufferArgs(cam) {
   const pattern = path.join(cam.bufferDir, "seg_%03d.ts");
   const segmentTail = [
-    "-an",
+    ...(cam.audio ? [] : ["-an"]),
     "-f",
     "segment",
     "-segment_time",
@@ -662,8 +671,10 @@ function bufferArgs(cam) {
       cam.rtsp,
       "-map",
       "0:v:0",
+      ...(cam.audio ? ["-map", "0:a:0?"] : []),
       "-c:v",
       "copy",
+      ...(cam.audio ? AUDIO_BUFFER : []),
       ...segmentTail,
     ];
   }
@@ -677,6 +688,8 @@ function bufferArgs(cam) {
     "lavfi",
     "-i",
     "testsrc=size=1280x720:rate=30",
+    // sem câmera (dev/teste): tom de teste no lugar do microfone
+    ...(cam.audio ? ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=16000", ...AUDIO_BUFFER] : []),
     "-c:v",
     "libx264",
     "-preset",
@@ -821,21 +834,49 @@ async function snapshotWindow(courtKey, dir) {
   return files;
 }
 
-/** Gera o clipe a partir dos segmentos guardados (concat + recorte/rotação). */
-async function encodeClip(outPath, files, rotation) {
+/**
+ * Saída 9:16 com patrocinadores (imagens já no tamanho final, uma `overlay` cada) e som (se a câmera tiver
+ * `audio: true` e o buffer tiver áudio). Sem nenhum dos dois = exatamente o `clipOutputArgs` de sempre.
+ */
+function storyOutputArgs(rotation, mode, { sponsors = [], audio = false } = {}) {
+  if (!sponsors.length && !audio) return { inputs: [], out: clipOutputArgs(rotation, mode) };
+  const inputs = sponsors.flatMap((s) => ["-i", s.file]);
+  let graph = `[0:v]${storyFilter(rotation)}[v0]`;
+  sponsors.forEach((s, i) => {
+    graph += `;[v${i}][${i + 1}:v]overlay=${s.x}:${s.y}[v${i + 1}]`;
+  });
+  const out = [
+    "-filter_complex",
+    graph,
+    "-map",
+    `[v${sponsors.length}]`,
+    ...(audio ? ["-map", "0:a?", "-c:a", "aac", "-b:a", "64k"] : ["-an"]),
+    ...ENCODERS[mode].enc,
+    "-pix_fmt",
+    "yuv420p",
+    "-movflags",
+    "+faststart",
+  ];
+  return { inputs, out };
+}
+
+/** Gera o clipe a partir dos segmentos guardados (concat + recorte/rotação + patrocinadores + som). */
+async function encodeClip(outPath, files, rotation, { audio = false } = {}) {
   const listPath = `${outPath}.concat.txt`;
   const listBody = files.map((f) => `file '${f.replace(/\\/g, "/")}'`).join("\n");
   await writeFile(listPath, listBody, "utf8");
 
-  const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs(rotation).input;
-  const run = (mode) =>
-    runFfmpeg(
+  const story = OUTPUT_FORMAT === "story";
+  const rotationIn = story ? [] : rotationArgs(rotation).input;
+  const run = (mode, extras) => {
+    const o = story ? storyOutputArgs(rotation, mode, extras) : { inputs: [], out: clipOutputArgs(rotation, mode) };
+    return runFfmpeg(
       [
         "-hide_banner",
         "-loglevel",
         "error",
         "-y",
-        ...(OUTPUT_FORMAT === "story" ? ENCODERS[mode].dec : []),
+        ...(story ? ENCODERS[mode].dec : []),
         "-f",
         "concat",
         "-safe",
@@ -843,26 +884,114 @@ async function encodeClip(outPath, files, rotation) {
         ...rotationIn,
         "-i",
         listPath,
-        ...clipOutputArgs(rotation, mode),
+        ...o.inputs,
+        ...o.out,
         outPath,
       ],
       `concat/${mode}`,
       { low: true, timeoutMs: 90_000 },
     );
-  try {
-    const mode = OUTPUT_FORMAT === "story" ? clipEncoder : "sw";
+  };
+  const extras = { sponsors: story ? sponsorOverlay.items : [], audio };
+  // patrocinador/som com problema nunca derruba o replay: tenta de novo sem eles
+  const runSafe = async (mode) => {
     try {
-      await run(mode);
+      await run(mode, extras);
+    } catch (err) {
+      if (!extras.sponsors.length && !extras.audio) throw err;
+      if (extras.sponsors.length && extras.audio) {
+        log(`replay com patrocinador falhou (${err.message}) — gerando sem patrocinador`);
+        try {
+          return await run(mode, { sponsors: [], audio: true });
+        } catch {
+          /* som também com problema: cai pro replay simples */
+        }
+      }
+      log(`replay com patrocinador/som falhou (${err.message}) — gerando sem`);
+      await run(mode, { sponsors: [], audio: false });
+    }
+  };
+  try {
+    const mode = story ? clipEncoder : "sw";
+    try {
+      await runSafe(mode);
     } catch (err) {
       if (mode === "sw") throw err;
       // chip de vídeo falhou de verdade num clipe: volta pro processador (e fica nele até o próximo boot)
       log(`codificador do chip falhou (${err.message}) — voltando pro processador`);
       clipEncoder = "sw";
       encoderInfo = { ...encoderInfo, chosen: "sw", fallback: String(err.message) };
-      await run("sw");
+      await runSafe("sw");
     }
   } finally {
     await rm(listPath, { force: true });
+  }
+}
+
+/* ---------------------------------------------------------- patrocinadores */
+
+/**
+ * Imagens dos patrocinadores da arena, já no tamanho e posição do quadro 540x960 (calculados uma vez,
+ * quando mudam). O heartbeat traz `sponsors_version`; mudou → baixa /edge/sponsors e as imagens.
+ * Sem internet, segue com as últimas que baixou (ficam em STATE_DIR/sponsors).
+ */
+/** STATE_DIR é declarado mais abaixo no arquivo: calcular só na hora de usar. */
+const sponsorsDir = () => path.join(STATE_DIR, "sponsors");
+let sponsorOverlay = { version: "none", items: [] };
+let sponsorSync = null;
+
+async function loadSponsorOverlay() {
+  try {
+    const saved = JSON.parse(await readFile(path.join(sponsorsDir(), "sponsors.json"), "utf8"));
+    const items = (saved.items || []).filter((s) => existsSync(s.file));
+    sponsorOverlay = { version: String(saved.version || "none"), items };
+    if (items.length) log(`patrocinadores: ${items.length} (versão ${sponsorOverlay.version})`);
+  } catch {
+    /* ainda não baixou nenhum */
+  }
+}
+
+function maybeSyncSponsors(version) {
+  if (typeof version !== "string" || version === sponsorOverlay.version || sponsorSync) return;
+  sponsorSync = syncSponsors()
+    .catch((err) => log("patrocinadores: falhou baixar —", err.message ?? err))
+    .finally(() => {
+      sponsorSync = null;
+    });
+}
+
+async function syncSponsors() {
+  const res = await edgeFetch("/edge/sponsors", { method: "GET", headers: {} }, 30_000);
+  if (!res.ok) throw new Error(`/edge/sponsors ${res.status}`);
+  const cfg = await res.json();
+  const W = cfg.frame?.width || 540;
+  const H = cfg.frame?.height || 960;
+  const dir = path.join(sponsorsDir(), String(cfg.version));
+  await mkdir(dir, { recursive: true });
+  const items = [];
+  for (const s of cfg.items || []) {
+    const img = await edgeFetch(`/edge/sponsors/${encodeURIComponent(s.id)}/image`, { method: "GET", headers: {} }, 30_000);
+    if (!img.ok) throw new Error(`imagem ${s.id}: ${img.status}`);
+    const raw = path.join(dir, `${s.id}.${s.ext === "png" ? "png" : "jpg"}`);
+    await writeFile(raw, Buffer.from(await img.arrayBuffer()));
+    // tamanho final em pixels (par, pro yuv420), sem sair do quadro
+    const w = Math.max(16, Math.min(W, Math.round((s.w * W) / 2) * 2));
+    const h = Math.max(2, Math.min(H, Math.round((w * s.image_h) / s.image_w / 2) * 2));
+    const x = Math.max(0, Math.min(W - w, Math.round(s.x * W)));
+    const y = Math.max(0, Math.min(H - h, Math.round(s.y * H)));
+    const file = path.join(dir, `${s.id}.scaled.png`);
+    await runFfmpeg(["-hide_banner", "-loglevel", "error", "-y", "-i", raw, "-vf", `scale=${w}:${h}:flags=lanczos,format=rgba`, file], "sponsor/scale", {
+      low: true,
+      timeoutMs: 30_000,
+    });
+    items.push({ id: s.id, file, x, y, w, h });
+  }
+  await writeFile(path.join(sponsorsDir(), "sponsors.json"), JSON.stringify({ version: cfg.version, items }));
+  sponsorOverlay = { version: String(cfg.version), items };
+  log(`patrocinadores: ${items.length} (versão ${cfg.version})`);
+  // versões antigas saem do disco
+  for (const name of await readdir(sponsorsDir()).catch(() => [])) {
+    if (name !== String(cfg.version) && name !== "sponsors.json") await rm(path.join(sponsorsDir(), name), { recursive: true, force: true });
   }
 }
 
@@ -1338,7 +1467,7 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
       try {
         const mp4 = entryPath(clipId, "mp4");
         encMode = clipEncoder;
-        await encodeClip(mp4, files, rotation);
+        await encodeClip(mp4, files, rotation, { audio: Boolean(camByCourt(courtKey)?.audio) });
         encEnd = Date.now();
         await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
           log("thumbnail falhou (clip segue sem):", err.message ?? err);
@@ -1766,6 +1895,19 @@ async function probeVideo(input, { rtsp = false, seconds = 8 } = {}) {
   };
 }
 
+/** Faixa de áudio de um arquivo do buffer: { codec, sample_rate } ou null (sem som). */
+async function probeAudio(input) {
+  const r = await runProc(FFPROBE_BIN, ["-v", "error", "-i", input, "-select_streams", "a:0", "-show_entries", "stream=codec_name,sample_rate", "-of", "json"], {
+    timeoutMs: 15_000,
+  });
+  try {
+    const st = JSON.parse(r.out.slice(r.out.indexOf("{"))).streams?.[0];
+    return st ? { codec: st.codec_name || "", sample_rate: Number(st.sample_rate) || 0 } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Stream de cada câmera a partir dos últimos segmentos do buffer (não abre sessão nova na câmera). */
 async function probeBuffers() {
   const out = {};
@@ -1773,7 +1915,10 @@ async function probeBuffers() {
     try {
       const segs = (await listSegmentsNewestFirst(cam.court_key)).slice(1, 6).reverse(); // pula o que está sendo escrito
       if (segs.length < 2) continue;
-      const info = await probeVideo(`concat:${segs.map((s) => s.full).join("|")}`);
+      const input = `concat:${segs.map((s) => s.full).join("|")}`;
+      const info = await probeVideo(input);
+      // som ligado: diz se a câmera está mandando áudio de fato (câmera sem microfone = buffer só com vídeo)
+      if (info && cam.audio) info.audio = await probeAudio(input);
       if (info) out[cam.court_key] = info;
     } catch {
       /* câmera sem buffer agora */
@@ -2346,6 +2491,8 @@ async function sendHeartbeat() {
     agent_version: AGENT_VERSION,
     court_key: defaultCourtKey(),
     courts: cameras.map((c) => c.court_key),
+    audio_courts: cameras.filter((c) => c.audio).map((c) => c.court_key),
+    sponsors: { version: sponsorOverlay.version, n: sponsorOverlay.items.length },
     uptime_s: Math.round(process.uptime()),
     buffer_alive: bufferAlive,
     segments,
@@ -2386,6 +2533,7 @@ async function sendHeartbeat() {
       fastUntil = Date.now() + FAST_WINDOW_MS;
       void runCommands(reply.commands);
     }
+    maybeSyncSponsors(reply.sponsors_version);
     if (Date.now() >= nextUploadAt) void flushOutbox();
     return true;
   } catch (err) {
@@ -2669,6 +2817,7 @@ if (!EDGE_TOKEN) {
 
 loadCamerasConfig();
 await ensureDirs();
+await loadSponsorOverlay();
 await loadEvents();
 pushEvent("boot", AGENT_VERSION);
 log(`buffers: ${BUFFER_ROOT} · outbox: ${OUTBOX_DIR} · ${cameras.length} câmera(s)`);

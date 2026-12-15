@@ -7,6 +7,7 @@ import {
   verifyPassword,
 } from "./auth";
 import { randomHex, todayBrt, type Env } from "./lib";
+import * as sponsors from "./sponsors";
 import {
   activeContractStmt,
   audit,
@@ -231,6 +232,15 @@ arena.patch("/branding", async (c) => {
 });
 
 /** Corpo cru (png/jpeg/webp). SVG fora: script embutido = XSS servido do nosso domínio. */
+/* Patrocinadores (as mesmas regras do painel; a arena só mexe nos dela). */
+const arenaWho = (venueId: string) => ({ venueId, actor: actor(venueId) });
+arena.get("/sponsors", (c) => sponsors.handleList(c, arenaWho(c.get("venueId"))));
+arena.post("/sponsors", (c) => sponsors.handleCreate(c, arenaWho(c.get("venueId"))));
+arena.put("/sponsors/layout", (c) => sponsors.handleLayout(c, arenaWho(c.get("venueId"))));
+arena.put("/sponsors/:sid/image", (c) => sponsors.handleImage(c, arenaWho(c.get("venueId")), c.req.param("sid")));
+arena.patch("/sponsors/:sid", (c) => sponsors.handlePatch(c, arenaWho(c.get("venueId")), c.req.param("sid")));
+arena.delete("/sponsors/:sid", (c) => sponsors.handleDelete(c, arenaWho(c.get("venueId")), c.req.param("sid")));
+
 arena.put("/branding/logo", async (c) => {
   const venueId = c.get("venueId");
   const type = (c.req.header("content-type") ?? "").split(";")[0].trim();

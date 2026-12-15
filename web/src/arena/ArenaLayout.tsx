@@ -7,6 +7,7 @@ import {
   Loader2,
   LogOut,
   Menu,
+  Megaphone,
   Palette,
   Receipt,
   TriangleAlert,
@@ -25,6 +26,7 @@ const NAV = [
   { to: "/arena/faturas", label: "Faturas", icon: Receipt, mobile: true },
   { to: "/arena/status", label: "Status", icon: Activity },
   { to: "/arena/personalizar", label: "Personalizar", icon: Palette },
+  { to: "/arena/patrocinadores", label: "Patrocinadores", icon: Megaphone },
 ] as const;
 
 export const useMe = () => useQuery({ queryKey: ["me"], queryFn: () => get<Me>("/me") });

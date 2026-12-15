@@ -1,4 +1,4 @@
-import { Activity, ChevronRight, LogOut, Palette } from "lucide-react";
+import { Activity, ChevronRight, LogOut, Megaphone, Palette } from "lucide-react";
 import { Link } from "react-router";
 import { PageHeader } from "../../shared/ui";
 import { useLogout } from "../ArenaLayout";
@@ -6,6 +6,7 @@ import { useLogout } from "../ArenaLayout";
 const ITEMS = [
   { to: "/arena/status", label: "Status", hint: "Câmeras e último clip", icon: Activity },
   { to: "/arena/personalizar", label: "Personalizar", hint: "Logo, nome e cor da galeria", icon: Palette },
+  { to: "/arena/patrocinadores", label: "Patrocinadores", hint: "Logos gravados nos replays", icon: Megaphone },
 ];
 
 /** Menu do celular para o que não cabe na tab bar. */

@@ -51,10 +51,11 @@ import { type VenueCamera, type VenueDetail2 } from "../types";
 import { VenueFormModal } from "../VenueForm";
 import { AssignFromStockModal, EquipmentList } from "../equipment";
 import { InvoiceList } from "../finance";
+import { SponsorsManager, type Sponsor, type SponsorApi } from "../../shared/sponsors";
 import { P } from "../paths";
 import { ActionMenu, Callout, EmptyState, FilterChips, Header, Panel, Section, Stat, useConfirm } from "../ui";
 
-type Tab = "resumo" | "dispositivos" | "quadras" | "clips" | "financeiro" | "equipamentos" | "acesso";
+type Tab = "resumo" | "dispositivos" | "quadras" | "clips" | "patrocinadores" | "financeiro" | "equipamentos" | "acesso";
 
 export function VenuePage() {
   const { id = "" } = useParams();
@@ -126,6 +127,7 @@ export function VenuePage() {
           { id: "dispositivos", label: "Dispositivos", count: activeDevices.length },
           { id: "quadras", label: "Quadras", count: d.courts.length },
           { id: "clips", label: "Clips" },
+          { id: "patrocinadores", label: "Patrocinadores" },
           { id: "financeiro", label: "Financeiro" },
           { id: "equipamentos", label: "Equipamentos", count: d.equipment.length },
           { id: "acesso", label: "Acesso ao portal", count: activeAccounts },
@@ -136,6 +138,7 @@ export function VenuePage() {
       {tab === "dispositivos" && <DevicesTab venueId={id} d={d} />}
       {tab === "quadras" && <CourtsTab venueId={id} venueKey={v.public_key} d={d} />}
       {tab === "clips" && <ClipsTab venueId={id} courts={d.courts} />}
+      {tab === "patrocinadores" && <SponsorsTab venueId={id} />}
       {tab === "financeiro" && <FinanceTab venueId={id} d={d} />}
       {tab === "equipamentos" && <EquipmentTab venueId={id} d={d} />}
       {tab === "acesso" && <AccessTab venueId={v.id} venueName={v.name} phone={v.contact_phone} accounts={d.accounts} />}
@@ -597,6 +600,33 @@ function ClipsTab({ venueId, courts }: { venueId: string; courts: CourtRow[] }) 
         </ul>
       )}
       {del.error && <ErrorNote>{errorText(del.error)}</ErrorNote>}
+    </Section>
+  );
+}
+
+/* --------------------------------------------------------- patrocinadores */
+
+function SponsorsTab({ venueId }: { venueId: string }) {
+  const { confirm } = useConfirm();
+  const base = `/venues/${venueId}/sponsors`;
+  const api: SponsorApi = {
+    key: ["sponsors", venueId],
+    list: () => get<{ sponsors: Sponsor[] }>(base),
+    create: (body) => adminFetch(base, "POST", body),
+    image: (sid, body) => adminFetch(`${base}/${sid}/image`, "PUT", body),
+    patch: (sid, body) => adminFetch(`${base}/${sid}`, "PATCH", body),
+    layout: (items) => adminFetch(`${base}/layout`, "PUT", { items }),
+    remove: (sid) => adminFetch(`${base}/${sid}`, "DELETE"),
+  };
+  return (
+    <Section
+      title="Patrocinadores"
+      description="Logos gravados no replay, na posição que você escolher. A arena também pode cuidar disso pelo portal."
+    >
+      <SponsorsManager
+        api={api}
+        confirm={(title, body) => confirm({ title, body, confirmLabel: "Apagar", danger: true })}
+      />
     </Section>
   );
 }

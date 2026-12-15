@@ -50,6 +50,8 @@ type StreamInfo = {
   gop_s: number | null;
   kbps: number | null;
   window_s?: number;
+  /** agent ≥ 0.12 com som ligado: áudio que chega no buffer (null = câmera não manda som). */
+  audio?: { codec: string; sample_rate: number } | null;
 };
 type TestResult = { ok: boolean; ip: string; path?: string; rtsp?: string; reason?: string; tried?: string[]; stream?: StreamInfo | null };
 type LearnResult = { ok: boolean; rf?: string; court_key?: string | null; reason?: string };
@@ -286,6 +288,22 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
     setDirty(true);
   }
   const [moving, setMoving] = useState<string | null>(null);
+
+  /** Som no replay: desligado por padrão; ligar avisa da privacidade (LGPD). Vale depois de "Gravar na Pi". */
+  async function setAudio(key: string, on: boolean) {
+    if (!cfg) return;
+    if (on) {
+      const ok = await confirm({
+        title: `Ligar o som da “${courtName(key)}”?`,
+        body:
+          "Os replays desta quadra passam a ter o som da câmera, inclusive conversas, e ficam num link público. Avise os jogadores (placa na quadra).\n\nSó funciona se a câmera tiver microfone com áudio ligado; depois de gravar, a leitura da câmera mostra se o som está chegando.",
+        confirmLabel: "Ligar o som",
+      });
+      if (!ok) return;
+    }
+    setCfg({ ...cfg, cameras: cfg.cameras.map((c) => (c.court_key === key ? { ...c, audio: on } : c)) });
+    setDirty(true);
+  }
 
   function setRot(key: string, r: number) {
     if (!cfg) return;
@@ -594,6 +612,13 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                   </div>
 
                   <StreamLine s={streams[c.court_key]} />
+                  {c.audio === true && streams[c.court_key] && "audio" in streams[c.court_key] && (
+                    <p className={`-mt-1 text-xs ${streams[c.court_key].audio ? "text-ready" : "text-amber-300"}`}>
+                      {streams[c.court_key].audio
+                        ? `som chegando: ${streams[c.court_key].audio!.codec.toUpperCase()} ${Math.round(streams[c.court_key].audio!.sample_rate / 1000)} kHz`
+                        : "som ligado, mas a câmera não está mandando áudio (sem microfone ou áudio desligado nela)"}
+                    </p>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
                     <span className="text-xs font-semibold text-zinc-500">Botões</span>
@@ -619,7 +644,14 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                     >
                       <Plus className="size-3.5" /> Cadastrar botão
                     </Button>
-                    <label className="ml-auto flex items-center gap-1.5 text-xs text-zinc-500">
+                    <label
+                      className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300"
+                      title="Som no replay (desligado por padrão)"
+                    >
+                      <input type="checkbox" checked={c.audio === true} onChange={(e) => void setAudio(c.court_key, e.target.checked)} />
+                      Som
+                    </label>
+                    <label className="flex items-center gap-1.5 text-xs text-zinc-500">
                       Girar
                       <select className={`${inputCls} w-20 py-1`} value={Number(c.rotation ?? 0)} onChange={(e) => setRot(c.court_key, Number(e.target.value))}>
                         {[0, 90, 180, 270].map((r) => (

@@ -306,6 +306,12 @@ export async function deleteVenue(
     if (cl.thumb_key) r2Keys.push(cl.thumb_key);
   }
   if (venue.logo_key) r2Keys.push(venue.logo_key);
+  const sponsorKeys = (
+    await env.DB.prepare("SELECT image_key FROM venue_sponsors WHERE venue_id = ? AND image_key IS NOT NULL")
+      .bind(venueId)
+      .all<{ image_key: string }>()
+  ).results.map((r) => r.image_key);
+  r2Keys.push(...sponsorKeys);
   // R2 delete aceita batch; fatia pra não estourar limite.
   for (let i = 0; i < r2Keys.length; i += 100) {
     await env.CLIPS.delete(r2Keys.slice(i, i + 100));
@@ -352,6 +358,7 @@ export async function deleteVenue(
   stmts.push(env.DB.prepare("DELETE FROM devices WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM courts WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM venue_key_history WHERE venue_id = ?").bind(venueId));
+  stmts.push(env.DB.prepare("DELETE FROM venue_sponsors WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM audit_log WHERE venue_id = ?").bind(venueId));
   stmts.push(env.DB.prepare("DELETE FROM venues WHERE id = ?").bind(venueId));
 

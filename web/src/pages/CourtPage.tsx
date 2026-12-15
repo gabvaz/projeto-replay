@@ -1,3 +1,4 @@
+import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
 import { SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -141,6 +142,8 @@ export function CourtPage() {
         {groups.map((g) => (
           <HourGroup key={g.hour} hour={g.hour} clips={g.clips} isToday={isToday} />
         ))}
+
+        <SponsorStrip sponsors={court.data?.sponsors} />
 
         <footer className="mt-6 flex flex-col items-center gap-2 text-center text-xs text-zinc-600">
           <Logo iconOnly className="opacity-50" />

@@ -110,6 +110,7 @@ Sem RTSP → `testsrc`. Transport padrão: **tcp**.
 
 Agent atual: **0.11.4** (na branch do painel novo; produção roda 0.11.3) · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
 
+- 0.12.0: **som por câmera** (`audio: true` no `cameras.json`, desligado por padrão: buffer converte pra AAC 16 kHz, replay sai com som) e **patrocinadores gravados no replay** (heartbeat traz `sponsors_version`; mudou → baixa `/edge/sponsors`, guarda em `STATE_DIR/sponsors` e sobrepõe na posição do layout). Patrocinador/som com problema nunca derruba o replay. Migration 0019.
 - 0.11.4: comandos `wifi_list` (redes Wi‑Fi salvas na Pi) e `wifi_edit` (trocar senha / esquecer, via `loop-ctl wifi-edit` — precisa de “Atualizar scripts”). Migration 0018.
 - 0.11.3: **RAM no painel** (livre agora/mínimo 1 h, durante replay, buffer, swap; aviso < 100 MB) e o agent sai na hora (antes travava 10 s na porta do botão até o SIGKILL).
 - 0.11.2: autoteste do codificador com **vídeo real** da câmera → na Pi 3 escolhe o **chip de vídeo** (replay ~30% mais rápido: geração 10,4 → 6,8–7,8 s, total 14,7 → 10,6–11,6 s). **Testar desempenho** no painel (`bench_clip`).

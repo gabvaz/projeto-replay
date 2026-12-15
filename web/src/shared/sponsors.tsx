@@ -1,0 +1,381 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ImagePlus, Plus, RotateCcw, Trash2 } from "lucide-react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Badge, Button, ErrorNote, Field, inputCls, Modal } from "./ui";
+
+/*
+ * Patrocinadores da arena + editor de layout (onde cada logo aparece no replay 9:16).
+ * Mesmo componente no painel (/painel-novo › arena › Patrocinadores) e no portal da arena
+ * (/arena/patrocinadores): quem usa passa as chamadas da API dele.
+ */
+
+export type Sponsor = {
+  id: string;
+  name: string;
+  image_url: string | null;
+  image_w: number | null;
+  image_h: number | null;
+  x: number;
+  y: number;
+  w: number;
+  active: boolean;
+  sort: number;
+};
+
+export type SponsorApi = {
+  key: unknown[];
+  list: () => Promise<{ sponsors: Sponsor[] }>;
+  create: (body: { name: string; image?: { type: string; data_base64: string } }) => Promise<{ id: string }>;
+  image: (id: string, body: { type: string; data_base64: string }) => Promise<unknown>;
+  patch: (id: string, body: Partial<Pick<Sponsor, "name" | "active" | "x" | "y" | "w" | "sort">>) => Promise<unknown>;
+  layout: (items: { id: string; x: number; y: number; w: number; sort: number }[]) => Promise<unknown>;
+  remove: (id: string) => Promise<unknown>;
+};
+
+const MAX_BYTES = 500_000;
+const FRAME_W = 540;
+const FRAME_H = 960;
+const ERR: Record<string, string> = {
+  image_too_large: "Imagem grande demais (máx. 500 KB).",
+  invalid_image: "Use PNG ou JPEG (PNG com fundo transparente fica melhor).",
+  too_many_sponsors: "Limite de 12 patrocinadores por arena.",
+  name_required: "Dê um nome ao patrocinador.",
+};
+const errMsg = (e: unknown) => {
+  const code = (e as { code?: string })?.code ?? (e instanceof Error ? e.message : "");
+  return ERR[code] ?? "Não deu certo. Tente de novo.";
+};
+
+async function fileToImage(file: File): Promise<{ type: string; data_base64: string }> {
+  if (!["image/png", "image/jpeg"].includes(file.type)) throw Object.assign(new Error("invalid_image"), { code: "invalid_image" });
+  if (file.size > MAX_BYTES) throw Object.assign(new Error("image_too_large"), { code: "image_too_large" });
+  const data = await new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(",")[1] ?? "");
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(file);
+  });
+  return { type: file.type, data_base64: data };
+}
+
+/** Altura (fração do quadro) a partir da largura e da proporção da imagem. */
+const hFrac = (s: Pick<Sponsor, "w" | "image_w" | "image_h">) =>
+  s.image_w && s.image_h ? (s.w * FRAME_W * (s.image_h / s.image_w)) / FRAME_H : 0.06;
+
+type Box = { id: string; x: number; y: number; w: number };
+
+/** Posições prontas: o resto é ajuste fino arrastando. */
+const PRESETS: { id: string; label: string; place: (list: Sponsor[]) => Box[] }[] = [
+  {
+    id: "bottom",
+    label: "Faixa embaixo",
+    place: (list) => {
+      const n = list.length;
+      const w = Math.min(0.3, 0.9 / n - 0.02);
+      return list.map((s, i) => {
+        const x = 0.05 + i * ((0.9 - w) / Math.max(1, n - 1));
+        return { id: s.id, x: n === 1 ? (1 - w) / 2 : x, y: Math.min(0.97 - hFrac({ ...s, w }), 0.9), w };
+      });
+    },
+  },
+  {
+    id: "top",
+    label: "Faixa em cima",
+    place: (list) => {
+      const n = list.length;
+      const w = Math.min(0.3, 0.9 / n - 0.02);
+      return list.map((s, i) => ({ id: s.id, x: n === 1 ? (1 - w) / 2 : 0.05 + i * ((0.9 - w) / Math.max(1, n - 1)), y: 0.03, w }));
+    },
+  },
+  {
+    id: "corners",
+    label: "Cantos",
+    place: (list) =>
+      list.map((s, i) => {
+        const w = 0.26;
+        const h = hFrac({ ...s, w });
+        const c = i % 4;
+        return { id: s.id, x: c % 2 === 0 ? 0.03 : 0.97 - w, y: c < 2 ? 0.97 - h : 0.03, w };
+      }),
+  },
+  {
+    id: "stack",
+    label: "Coluna à direita",
+    place: (list) => {
+      let y = 0.03;
+      return list.map((s) => {
+        const w = 0.22;
+        const box = { id: s.id, x: 0.97 - w, y, w };
+        y = Math.min(0.95, y + hFrac({ ...s, w }) + 0.015);
+        return box;
+      });
+    },
+  },
+];
+
+export function SponsorsManager({
+  api,
+  confirm = async (title) => window.confirm(title),
+  background,
+}: {
+  api: SponsorApi;
+  confirm?: (title: string, body?: string) => Promise<boolean>;
+  /** Quadro de um replay da arena, pra posicionar por cima do vídeo real. */
+  background?: string | null;
+}) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: api.key, queryFn: api.list });
+  const refresh = () => qc.invalidateQueries({ queryKey: api.key });
+  const [creating, setCreating] = useState(false);
+  const patch = useMutation({ mutationFn: ({ id, body }: { id: string; body: Parameters<SponsorApi["patch"]>[1] }) => api.patch(id, body), onSuccess: refresh });
+  const remove = useMutation({ mutationFn: (id: string) => api.remove(id), onSuccess: refresh });
+  const swap = useMutation({
+    mutationFn: async ({ id, file }: { id: string; file: File }) => api.image(id, await fileToImage(file)),
+    onSuccess: refresh,
+  });
+
+  const sponsors = q.data?.sponsors ?? [];
+  const shown = sponsors.filter((s) => s.active && s.image_url);
+
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-sm text-zinc-400">
+              {sponsors.length ? `${shown.length} aparecendo no replay · ${sponsors.length} cadastrado(s)` : "Nenhum patrocinador ainda."}
+            </p>
+            <Button size="sm" variant="primary" onClick={() => setCreating(true)}>
+              <Plus className="size-3.5" /> Novo patrocinador
+            </Button>
+          </div>
+          <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-surface">
+            {sponsors.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center gap-3 px-3 py-2.5">
+                <span className="flex h-10 w-16 shrink-0 items-center justify-center rounded-md bg-[repeating-conic-gradient(#2a2c30_0%_25%,#1c1d20_0%_50%)] bg-[length:12px_12px]">
+                  {s.image_url ? <img src={s.image_url} alt="" className="max-h-9 max-w-14 object-contain" /> : <ImagePlus className="size-4 text-zinc-600" />}
+                </span>
+                <span className="min-w-[8rem] flex-1">
+                  <span className="block text-sm font-semibold break-words text-white">{s.name}</span>
+                  <span className="text-xs text-zinc-500">
+                    {!s.image_url ? <span className="text-amber-300">sem imagem</span> : s.active ? "aparece no replay" : "pausado"}
+                  </span>
+                </span>
+                <label className="flex items-center gap-1.5 text-xs text-zinc-300">
+                  <input type="checkbox" checked={s.active} onChange={(e) => patch.mutate({ id: s.id, body: { active: e.target.checked } })} />
+                  Ativo
+                </label>
+                <label className="cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold text-zinc-300 hover:bg-white/5">
+                  {s.image_url ? "Trocar imagem" : "Enviar imagem"}
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) swap.mutate({ id: s.id, file: f });
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  aria-label={`Apagar ${s.name}`}
+                  className="rounded-lg p-1.5 text-zinc-500 hover:bg-red-500/10 hover:text-red-300"
+                  onClick={async () => {
+                    if (await confirm(`Apagar o patrocinador “${s.name}”?`, "Some dos próximos replays. Os replays já feitos continuam com o logo.")) remove.mutate(s.id);
+                  }}
+                >
+                  <Trash2 className="size-4" />
+                </button>
+              </li>
+            ))}
+            {!sponsors.length && <li className="px-3 py-8 text-center text-sm text-zinc-500">Cadastre o primeiro: nome + logo (PNG transparente fica melhor).</li>}
+          </ul>
+          {(patch.error || remove.error || swap.error) && <ErrorNote>{errMsg(patch.error ?? remove.error ?? swap.error)}</ErrorNote>}
+          <p className="text-xs text-zinc-500">
+            Os logos ficam gravados no vídeo (aparecem também quando baixam ou compartilham) e são mostrados embaixo do replay no site. Mudanças valem pros
+            replays novos; a Pi pega em até 1 min.
+          </p>
+        </div>
+
+        <LayoutEditor api={api} sponsors={shown} background={background} onSaved={refresh} />
+      </div>
+
+      {creating && <NewSponsorModal api={api} onClose={() => setCreating(false)} onSaved={refresh} />}
+    </div>
+  );
+}
+
+function NewSponsorModal({ api, onClose, onSaved }: { api: SponsorApi; onClose: () => void; onSaved: () => void }) {
+  const [name, setName] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file) return setPreview(null);
+    const url = URL.createObjectURL(file);
+    setPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [file]);
+  const save = useMutation({
+    mutationFn: async () => api.create({ name: name.trim(), image: file ? await fileToImage(file) : undefined }),
+    onSuccess: () => {
+      onSaved();
+      onClose();
+    },
+  });
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title="Novo patrocinador"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancelar
+          </Button>
+          <Button variant="primary" loading={save.isPending} disabled={!name.trim() || !file} onClick={() => save.mutate()}>
+            Salvar
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4">
+        <Field label="Nome">
+          <input className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Açaí do Zé" autoFocus />
+        </Field>
+        <Field label="Logo" hint="PNG ou JPEG até 500 KB. PNG com fundo transparente fica melhor sobre o vídeo.">
+          <input type="file" accept="image/png,image/jpeg" className="text-sm text-zinc-300" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+        </Field>
+        {preview && (
+          <div className="flex h-24 items-center justify-center rounded-xl bg-[repeating-conic-gradient(#2a2c30_0%_25%,#1c1d20_0%_50%)] bg-[length:16px_16px]">
+            <img src={preview} alt="" className="max-h-20 max-w-[80%] object-contain" />
+          </div>
+        )}
+        <p className="text-xs text-zinc-500">Ele entra na faixa de baixo; depois ajuste a posição no layout.</p>
+        {save.error && <ErrorNote>{errMsg(save.error)}</ErrorNote>}
+      </div>
+    </Modal>
+  );
+}
+
+/** Quadro 9:16 com os logos: arrasta pra mover, puxa o canto pra mudar o tamanho. */
+function LayoutEditor({ api, sponsors, background, onSaved }: { api: SponsorApi; sponsors: Sponsor[]; background?: string | null; onSaved: () => void }) {
+  const stage = useRef<HTMLDivElement>(null);
+  const [boxes, setBoxes] = useState<Record<string, Box>>({});
+  const [dirty, setDirty] = useState(false);
+  const drag = useRef<{ id: string; mode: "move" | "size"; px: number; py: number; start: Box } | null>(null);
+  const sig = sponsors.map((s) => `${s.id}:${s.x}:${s.y}:${s.w}`).join("|");
+  useEffect(() => {
+    if (dirty) return;
+    setBoxes(Object.fromEntries(sponsors.map((s) => [s.id, { id: s.id, x: s.x, y: s.y, w: s.w }])));
+  }, [sig, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const save = useMutation({
+    mutationFn: () => api.layout(sponsors.map((s, i) => ({ ...(boxes[s.id] ?? s), id: s.id, sort: i }))),
+    onSuccess: () => {
+      setDirty(false);
+      onSaved();
+    },
+  });
+
+  const clampBox = (b: Box, s: Sponsor): Box => {
+    const w = Math.min(1, Math.max(0.05, b.w));
+    const h = hFrac({ ...s, w });
+    return { ...b, w, x: Math.min(1 - w, Math.max(0, b.x)), y: Math.min(1 - h, Math.max(0, b.y)) };
+  };
+
+  function onDown(e: ReactPointerEvent, s: Sponsor, mode: "move" | "size") {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    drag.current = { id: s.id, mode, px: e.clientX, py: e.clientY, start: boxes[s.id] ?? s };
+  }
+  function onMove(e: ReactPointerEvent) {
+    const d = drag.current;
+    const rect = stage.current?.getBoundingClientRect();
+    if (!d || !rect) return;
+    const s = sponsors.find((x) => x.id === d.id);
+    if (!s) return;
+    const dx = (e.clientX - d.px) / rect.width;
+    const dy = (e.clientY - d.py) / rect.height;
+    const next = d.mode === "move" ? { ...d.start, x: d.start.x + dx, y: d.start.y + dy } : { ...d.start, w: d.start.w + dx };
+    setBoxes((b) => ({ ...b, [d.id]: clampBox(next, s) }));
+    setDirty(true);
+  }
+  const onUp = () => {
+    drag.current = null;
+  };
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <span className="mr-1 text-xs font-semibold text-zinc-500">Posição pronta:</span>
+        {PRESETS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            disabled={!sponsors.length}
+            className="rounded-full border border-line px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:border-asfalto hover:text-white disabled:opacity-40"
+            onClick={() => {
+              setBoxes(Object.fromEntries(p.place(sponsors).map((b) => [b.id, clampBox(b, sponsors.find((s) => s.id === b.id)!)])));
+              setDirty(true);
+            }}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap items-start gap-4">
+        <div
+          ref={stage}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          className="relative aspect-[9/16] w-[min(100%,300px)] touch-none overflow-hidden rounded-2xl bg-zinc-800 ring-1 ring-line select-none"
+          style={background ? { backgroundImage: `url(${background})`, backgroundSize: "cover", backgroundPosition: "center" } : undefined}
+        >
+          {!background && <span className="absolute inset-0 flex items-center justify-center text-xs text-zinc-600">quadro do replay (9:16)</span>}
+          {/* onde o lance costuma estar: evite cobrir */}
+          <span className="pointer-events-none absolute inset-x-[12%] top-[22%] bottom-[22%] rounded-xl border border-dashed border-white/25" />
+          {sponsors.map((s) => {
+            const b = boxes[s.id] ?? s;
+            return (
+              <div
+                key={s.id}
+                onPointerDown={(e) => onDown(e, s, "move")}
+                className="absolute cursor-move outline outline-1 outline-white/40 hover:outline-white"
+                style={{ left: `${b.x * 100}%`, top: `${b.y * 100}%`, width: `${b.w * 100}%`, height: `${hFrac({ ...s, w: b.w }) * 100}%` }}
+                title={`${s.name} — arraste pra mover`}
+              >
+                {s.image_url && <img src={s.image_url} alt={s.name} draggable={false} className="pointer-events-none size-full object-contain" />}
+                <span
+                  onPointerDown={(e) => onDown(e, s, "size")}
+                  className="absolute -right-1.5 -bottom-1.5 size-3.5 cursor-nwse-resize rounded-sm border border-ink bg-white"
+                  title="Puxe pra mudar o tamanho"
+                />
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex min-w-[10rem] flex-1 flex-col gap-2 text-xs text-zinc-500">
+          <p>Arraste cada logo pra posicionar; puxe o quadradinho do canto pra mudar o tamanho.</p>
+          <p>A área tracejada é onde o lance costuma aparecer: deixe os logos nas bordas.</p>
+          {!sponsors.length && <Badge tone="amber">Nenhum patrocinador ativo com imagem</Badge>}
+          <div className="mt-1 flex flex-wrap gap-2">
+            <Button size="sm" variant="primary" disabled={!dirty} loading={save.isPending} onClick={() => save.mutate()}>
+              Salvar layout
+            </Button>
+            {dirty && (
+              <Button size="sm" variant="ghost" onClick={() => setDirty(false)}>
+                <RotateCcw className="size-3.5" /> Descartar
+              </Button>
+            )}
+          </div>
+          {save.error && <ErrorNote>{errMsg(save.error)}</ErrorNote>}
+        </div>
+      </div>
+    </div>
+  );
+}

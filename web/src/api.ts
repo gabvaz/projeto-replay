@@ -1,3 +1,4 @@
+import type { PublicSponsor } from "./components/SponsorStrip";
 import type { Brand } from "./shared/brand";
 
 export type Court = {
@@ -6,6 +7,7 @@ export type Court = {
   venue_name: string;
   venue_key?: string | null;
   brand?: Brand;
+  sponsors?: PublicSponsor[];
   retention_days: number;
   today: string;
 };
@@ -79,6 +81,7 @@ export type ClipDetail = {
   venue_name: string;
   venue_key?: string | null;
   brand?: Brand;
+  sponsors?: PublicSponsor[];
   thumb_url: string | null;
   play_url: string;
   download_url: string;

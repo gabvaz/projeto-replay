@@ -161,6 +161,9 @@ Mesma lógica e mesmos comandos de antes; muda a organização.
 
 | **E-mail e senha do admin** | Menu › **Minha conta** (rodapé do menu; ícone no topo no celular) | Trocar o e-mail de acesso e a senha, sempre pedindo a senha atual. E-mail já usado por outra conta (admin ou arena) é recusado. **Trocar a senha encerra as outras sessões abertas** (outros navegadores) e mantém a atual. Efeito do deploy: como a assinatura do cookie mudou, quem estiver logado entra de novo uma vez. |
 
+| **Som do replay** | Pi › Câmeras e botões › “Som” em cada câmera | Desligado por padrão. Ligar pede confirmação (o replay fica num link público e pega conversas: avisar os jogadores). Vale depois de “Gravar na Pi”; a leitura da câmera mostra se o som está chegando ou se a câmera não manda áudio. Precisa do agent 0.12.0. |
+| **Patrocinadores** | Arena › **Patrocinadores** (painel) e **/arena/patrocinadores** (portal da arena) | Cadastro com nome + logo (PNG/JPEG até 500 KB, até 12), ativo/pausado, trocar imagem, apagar. **Editor de layout**: quadro 9:16 com os logos — arrastar pra mover, puxar o canto pra redimensionar, posições prontas (faixa embaixo, faixa em cima, cantos, coluna à direita) e a área do lance marcada pra evitar. Os logos ficam **gravados no vídeo** (aparecem no download e no compartilhamento) e numa faixa “Patrocínio” embaixo do replay e da quadra no site. Vale pros replays novos; a Pi baixa em até 1 min. |
+
 ### Não mudou
 
 API, regras de negócio, dados, permissões, textos de confirmação de risco, o que cada comando da Pi faz, login (mesma tela e mesma sessão) e o painel atual em `/painel`.
