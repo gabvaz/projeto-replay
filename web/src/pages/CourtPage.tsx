@@ -10,6 +10,7 @@ import { CourtHero } from "../components/CourtHero";
 import { EmptyState } from "../components/EmptyState";
 import { HourGroup } from "../components/HourGroup";
 import { LatestClip } from "../components/LatestClip";
+import { LiveEmbed, youtubeId } from "../components/LiveEmbed";
 import { RecDot } from "../components/Logo";
 import { GallerySkeleton, LatestSkeleton } from "../components/Skeletons";
 import { TimeBar } from "../components/TimeBar";
@@ -59,7 +60,8 @@ export function CourtPage() {
   const [params, setParams] = useSearchParams();
   const { search } = useLocation();
 
-  const court = useQuery({ queryKey: ["court", key], queryFn: () => fetchCourt(key) });
+  // a cada 30 s: câmera ligada e live no YouTube aparecem/somem sem recarregar
+  const court = useQuery({ queryKey: ["court", key], queryFn: () => fetchCourt(key), refetchInterval: 30_000 });
   const today = court.data?.today;
   const date = params.get("d") ?? today;
   const isToday = date === today;
@@ -167,7 +169,8 @@ export function CourtPage() {
           countLabel={isToday ? "hoje" : "neste dia"}
         />
 
-        {c?.live_stream && (
+        {c?.live_stream && youtubeId(c.live_stream.watch_url) && <LiveEmbed url={c.live_stream.watch_url} title={c.name} />}
+        {c?.live_stream && !youtubeId(c.live_stream.watch_url) && (
           <a
             href={c.live_stream.watch_url}
             target="_blank"

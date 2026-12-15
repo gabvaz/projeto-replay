@@ -7,6 +7,7 @@ import { ClipCard } from "../components/ClipCard";
 import { CourtHero } from "../components/CourtHero";
 import { NotFound } from "../components/Directory";
 import { HowItWorks } from "../components/HowItWorks";
+import { LiveEmbed } from "../components/LiveEmbed";
 import { SponsorStrip } from "../components/SponsorStrip";
 import { paths } from "../routes";
 import { BrandLogo, BrandScope } from "../shared/brand";
@@ -111,6 +112,13 @@ export function ArenaPage() {
           liveLabel={live === 1 ? "1 câmera ligada" : `${live} câmeras ligadas`}
           count={v ? total : undefined}
         />
+
+        {/* live no YouTube rolando numa quadra: o player aqui mesmo */}
+        {courts
+          .filter((co) => co.live_stream)
+          .map((co) => (
+            <LiveEmbed key={co.key} url={co.live_stream!.watch_url} title={co.name} />
+          ))}
 
         <section className="flex flex-col gap-3">
           <SectionTitle title="Escolha a quadra" />
