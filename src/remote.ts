@@ -243,7 +243,8 @@ adminRemote.post("/devices/:id/commands", async (c) => {
       const watch = typeof a.watch_url === "string" ? a.watch_url.trim() : "";
       if (watch && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\/\S+$/.test(watch)) return c.json({ error: "invalid_watch_url" }, 400);
       const minutes = Math.min(480, Math.max(15, Number(a.max_minutes) || 180));
-      args = { action, court_key: court, url: "rtmps://a.rtmps.youtube.com:443/live2", key, watch_url: watch, max_minutes: minutes };
+      // requested_at: a Pi recusa um "iniciar" que ficou na fila (Pi offline) e chegou muito depois
+      args = { action, court_key: court, url: "rtmps://a.rtmps.youtube.com:443/live2", key, watch_url: watch, max_minutes: minutes, requested_at: new Date().toISOString() };
     }
   }
   if (type === "wifi_edit") {

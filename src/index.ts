@@ -125,18 +125,21 @@ const COURT_LIVE_SQL = `EXISTS (
   WHERE d.venue_id = co.venue_id AND d.revoked_at IS NULL AND d.last_seen_at > datetime('now', '-3 minutes')
     AND COALESCE(json_extract(d.last_payload, '$.buffer_alive'), 1) = 1 AND j.value = co.public_key)`;
 
+/** Link da live no YouTube rodando nesta quadra (heartbeat da Pi há < 3 min, transmitindo, com link pra assistir). */
+const LIVE_STREAM_SQL = `(SELECT json_extract(d.last_payload, '$.live.watch_url') FROM devices d
+  WHERE d.venue_id = co.venue_id AND d.revoked_at IS NULL AND d.last_seen_at > datetime('now', '-3 minutes')
+    AND json_extract(d.last_payload, '$.live.court_key') = co.public_key
+    AND json_extract(d.last_payload, '$.live.on') = 1
+  LIMIT 1)`;
+const youtubeUrl = (u: string | null | undefined) => Boolean(u && /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(u));
+
 app.get("/api/courts/:key", async (c) => {
   const court = await c.env.DB.prepare(
     `SELECT co.public_key AS key, co.name, v.id AS venue_id, v.name AS venue_name,
             v.public_key AS venue_key, v.public_name, v.brand_color, v.logo_key,
             ${COURT_LIVE_SQL} AS live,
             (SELECT COUNT(*) FROM courts c2 WHERE c2.venue_id = co.venue_id) AS courts_count,
-            -- live no YouTube rodando nesta quadra (heartbeat da Pi há < 3 min, transmitindo, com link pra assistir)
-            (SELECT json_extract(d.last_payload, '$.live.watch_url') FROM devices d
-              WHERE d.venue_id = co.venue_id AND d.revoked_at IS NULL AND d.last_seen_at > datetime('now', '-3 minutes')
-                AND json_extract(d.last_payload, '$.live.court_key') = co.public_key
-                AND json_extract(d.last_payload, '$.live.on') = 1
-              LIMIT 1) AS live_url
+            ${LIVE_STREAM_SQL} AS live_url
      FROM courts co JOIN venues v ON v.id = co.venue_id
      WHERE co.public_key = ?`,
   )
@@ -171,7 +174,7 @@ app.get("/api/courts/:key", async (c) => {
     brand,
     live: Boolean(court.live),
     courts_count: court.courts_count,
-    live_stream: court.live_url && /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(court.live_url) ? { watch_url: court.live_url } : null,
+    live_stream: youtubeUrl(court.live_url) ? { watch_url: court.live_url! } : null,
     sponsors: await publicSponsors(c.env.DB, court.venue_id),
     retention_days: retentionDays(c.env),
     today: todayBrt(),
@@ -295,11 +298,12 @@ app.get("/api/venues/:key", async (c) => {
          (SELECT cl.id || '|' || cl.aspect || '|' || (cl.thumb_key IS NOT NULL) FROM clips cl
             WHERE cl.court_id = co.id AND cl.status = 'ready' AND cl.expires_at > datetime('now')
             ORDER BY cl.created_at DESC LIMIT 1) AS last_clip,
-         ${COURT_LIVE_SQL} AS live
+         ${COURT_LIVE_SQL} AS live,
+         ${LIVE_STREAM_SQL} AS live_url
        FROM courts co WHERE co.venue_id = ? ORDER BY co.name`,
     )
       .bind(dayStart, venue.id)
-      .all<{ key: string; name: string; clips_today: number; last_clip_at: string | null; last_clip: string | null; live: number }>(),
+      .all<{ key: string; name: string; clips_today: number; last_clip_at: string | null; last_clip: string | null; live: number; live_url: string | null }>(),
     c.env.DB.prepare(
       `SELECT cl.id, cl.bytes, cl.expires_at, cl.thumb_key, cl.aspect,
               strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date_local,
@@ -321,9 +325,15 @@ app.get("/api/venues/:key", async (c) => {
     name: brand.name,
     brand,
     // foto do último replay de cada quadra (cartão da quadra na página da arena) e câmera ligada
-    courts: courts.map(({ last_clip, live, ...co }) => {
+    courts: courts.map(({ last_clip, live, live_url, ...co }) => {
       const [id, aspect, hasThumb] = (last_clip ?? "").split("|");
-      return { ...co, live: Boolean(live), last_thumb_url: id && hasThumb === "1" ? `/clips/${id}/thumb.jpg` : null, last_aspect: aspect || null };
+      return {
+        ...co,
+        live: Boolean(live),
+        live_stream: youtubeUrl(live_url) ? { watch_url: live_url } : null,
+        last_thumb_url: id && hasThumb === "1" ? `/clips/${id}/thumb.jpg` : null,
+        last_aspect: aspect || null,
+      };
     }),
     sponsors: await publicSponsors(c.env.DB, venue.id),
     latest: latest.map(({ thumb_key, ...clip }) => ({ ...clip, ...clipUrls(clip.id, thumb_key) })),

@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.15.0";
+const AGENT_VERSION = "0.15.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -2253,6 +2253,8 @@ async function runCommand(cmd) {
       }
       case "live": {
         const r = args.action === "stop" ? (await liveStop("pelo painel"), { ok: true, stopped: true }) : await liveStart(args);
+        // painel vê o novo estado em segundos: ligada conta como "no ar" depois de 5 s transmitindo
+        setTimeout(() => hbSoon?.(1), args.action === "stop" ? 500 : 6_500);
         return commandResult(id, r.ok, JSON.stringify(r));
       }
       case "tailscale_subnet": {
@@ -2423,6 +2425,8 @@ const RESTARTS_AGENT = new Set(["set_cameras", "restart_agent", "update_agent"])
 const FAST_HEARTBEAT_SEC = 5;
 const FAST_WINDOW_MS = 5 * 60_000;
 let fastUntil = 0;
+/** Antecipa o próximo heartbeat (preenchido por startHeartbeat). */
+let hbSoon = null;
 
 /* --------------------------------------------------------------- heartbeat */
 
@@ -2518,6 +2522,11 @@ function liveSpawn() {
 }
 
 async function liveStart(a) {
+  // pedido que ficou na fila (Pi offline) e chegou bem depois: não começa a transmitir de surpresa
+  const asked = Date.parse(String(a.requested_at ?? ""));
+  if (Number.isFinite(asked) && Date.now() - asked > 15 * 60_000) {
+    return { ok: false, reason: "o pedido chegou mais de 15 min depois (a Pi estava sem internet): inicie de novo" };
+  }
   const cam = camByCourt(String(a.court_key ?? ""));
   if (!cam) return { ok: false, reason: "essa quadra não tem câmera nesta Pi" };
   if (!a.url || !a.key) return { ok: false, reason: "faltou o endereço ou a chave da transmissão" };
@@ -2881,6 +2890,8 @@ async function sendHeartbeat() {
     const reply = await res.json().catch(() => ({}));
     if (Array.isArray(reply.commands) && reply.commands.length) {
       fastUntil = Date.now() + FAST_WINDOW_MS;
+      // o próximo já estava marcado pro ciclo normal (60 s): o modo rápido vale a partir de agora
+      hbSoon?.(FAST_HEARTBEAT_SEC);
       void runCommands(reply.commands);
     }
     maybeSyncSponsors(reply.sponsors_version);
@@ -2911,6 +2922,9 @@ function startHeartbeat() {
     clearTimeout(timer);
     nextAt = Date.now() + sec * 1000;
     timer = setTimeout(() => void tick(), sec * 1000);
+  };
+  hbSoon = (sec) => {
+    if (nextAt - Date.now() > sec * 1000) schedule(sec);
   };
   const tick = async () => {
     const base = Date.now() < fastUntil || runningCommands ? Math.min(FAST_HEARTBEAT_SEC, HEARTBEAT_SEC) : HEARTBEAT_SEC;

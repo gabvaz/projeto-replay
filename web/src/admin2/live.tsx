@@ -25,8 +25,20 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
   const piCourts: string[] = Array.isArray(p?.courts) ? p.courts : [];
   const courts = (venue.data?.courts ?? []).filter((c) => piCourts.includes(c.public_key));
   const courtName = (k: string) => venue.data?.courts.find((c) => c.public_key === k)?.name ?? k;
-  const live = p?.live ?? null;
   const oldAgent = p != null && !("live" in p);
+  // a Pi já confirmou o último comando, mas o status dela (heartbeat) ainda é de antes: mostra o que foi pedido
+  const lastLive = commands.find((c) => c.type === "live");
+  const lastOut = (() => {
+    try {
+      return lastLive?.status === "done" ? (JSON.parse(lastLive.output ?? "") as { ok?: boolean; stopped?: boolean }) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const newer = Boolean(lastLive?.done_at && device.last_seen_at && lastLive.done_at >= device.last_seen_at);
+  const stoppedNow = newer && Boolean(lastOut?.stopped);
+  const startingNow = newer && Boolean(lastOut?.ok && !lastOut.stopped) && !p?.live;
+  const live = stoppedNow ? null : (p?.live ?? null);
 
   const [court, setCourt] = useState("");
   const [key, setKey] = useState("");
@@ -57,7 +69,11 @@ export function LiveControl({ device, commands, onSent }: { device: DeviceRow; c
       <div className="flex flex-col gap-4">
         {oldAgent && <Callout tone="info">Precisa do agent 0.15.0 (Manutenção › Atualizar agent).</Callout>}
 
-        {live ? (
+        {startingNow ? (
+          <p className="flex items-center gap-2 text-sm text-sky-300">
+            <Spinner className="size-3.5" /> A Pi começou a transmitir; o status aparece em alguns segundos.
+          </p>
+        ) : live ? (
           <div className="flex flex-col gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <span

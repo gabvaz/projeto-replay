@@ -28,6 +28,8 @@ export type VenueCourt = {
   last_thumb_url?: string | null;
   last_aspect?: ClipAspect | null;
   live?: boolean;
+  /** Live no YouTube no ar agora nesta quadra. */
+  live_stream?: { watch_url: string } | null;
 };
 
 export type Venue = {

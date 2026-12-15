@@ -40,6 +40,11 @@ function CourtCard({ arena, court, delay }: { arena: string; court: VenueCourt; 
             <Camera className="size-7 text-zinc-700" />
           </span>
         )}
+        {court.live_stream && (
+          <span className="font-mono absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-rec px-2 py-0.5 text-[10px] font-medium tracking-wider text-white">
+            ▶ LIVE
+          </span>
+        )}
         {court.live && (
           <span className="font-mono absolute top-2 left-2 inline-flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-0.5 text-[10px] font-medium tracking-wider text-white backdrop-blur">
             <span className="animate-pulse-dot size-1.5 rounded-full bg-ready" />
