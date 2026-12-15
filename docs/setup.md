@@ -108,7 +108,7 @@ Hikvision/HiLook podem vir com ONVIF desligado (ou exigir usuário ONVIF própri
 
 ### Configuração das câmeras (vídeo)
 
-A Pi **copia** o vídeo pro buffer (barato em qualquer resolução) e **recodifica** só na hora do clipe (recorte 9:16 → 540×960, `libx264 ultrafast`). O custo do clipe depende do que entra: resolução, fps e codec. Na página web de cada câmera, no stream que a Pi usa:
+A Pi **copia** o vídeo pro buffer (barato em qualquer resolução) e **recodifica** só na hora do clipe (recorte 9:16 → 540×960, no **chip de vídeo** da Pi quando o autoteste mostra que compensa — na Pi 3 com 720p ele é ~30% mais rápido que o processador). O custo do clipe depende do que entra: resolução, fps e codec. Na página web de cada câmera, no stream que a Pi usa:
 
 | Item | Usar | Por quê |
 |---|---|---|
@@ -129,7 +129,7 @@ A Pi **copia** o vídeo pro buffer (barato em qualquer resolução) e **recodifi
 1. ESP no USB que funciona + RXB6 (DATA GPIO 27).
 2. Agent ≥ 0.5.1; `BUTTON_SERIAL=/dev/replay-button`.
 3. Apertar **controle 433**, não botão de fio do ESP.
-4. Wizard passo 9 (poll 3s) → Usar → COURT_KEY → Salvar. Um aperto gera várias linhas do mesmo código (rajada) — normal.
+4. **Pelo painel:** Remoto → Câmeras → **+ botão** na quadra → aperte o controle em até 60 s (associa e grava sozinho; × remove). **Pelo wizard:** passo 9 (poll 3s) → Usar → COURT_KEY → Salvar. Um aperto gera várias linhas do mesmo código (rajada) — normal.
 5. Sem mapa salvo, **todo** aperto dispara replay na 1ª quadra.
 
 Códigos errados no mapa = `rf_ignore` / clip na quadra errada. Confira `cameras.json` → `buttons[].rf`.
@@ -207,7 +207,8 @@ sudo systemctl restart replay-agent
 | `tar: Cannot open: Bad message` (Node) | **Disco/USB/SD com I/O error** — troca mídia de boot. Ver `dmesg \| grep -iE 'I/O\|ext4\|usb'`. |
 | RTSP ok no wizard, botão não grava | Mapa RF typo; agent velho sem `/local/rf/recent`; ESP sem código. |
 | `BTN sem código` no log | Firmware antigo / GPIO4; ignore se `RF <code>` dispara. Regrava firmware. |
-| Painel sem eventos novos | `npm run db:migrate:remote` + deploy + agent 0.5.1 na Pi. |
+| Painel sem eventos novos | `npm run db:migrate:remote` + deploy + agent em dia na Pi (painel → Remoto → **Atualizar agent**). |
+| Replay demorando (aviso “replay lento”) | Painel → linha de tempos: **fila** alta = muitos apertos juntos; **geração** alta = câmera fora da tabela de vídeo (veja Remoto → Câmeras) ou Pi quente/throttled. **Testar desempenho** mostra processador × chip. |
 | Reinstalou e a Pi continua com agent velho (`fonte: testsrc (sem RTSP_URL)`) | Bug antigo: `scp -r` numa `~/edge` existente copiava pra `~/edge/edge`. Corrigido (copia pra `~/edge.new` e troca). Na hora: passo 5 → **Só atualizar agent**. |
 | RF: lista vazia (“0 evento(s)”) com LED azul fixo | ESP↔Pi ok; agent velho sem `/local/rf/recent` (atualize) ou controle não decodificado (antena, DATA no GPIO 27, rolling code). |
 | LED azul do ESP apagado | ESP sem conversa com a Pi (USB no notebook, cabo só de carga, `/dev/replay-button` ausente pro chip USB). |
@@ -215,7 +216,7 @@ sudo systemctl restart replay-agent
 | Modo B por cabo sem IP | eth0 preso no `192.168.10.1` do Modo A → **Cabo → IP automático**. Voltar pro Modo A: “Configurar eth0 192.168.10.1”. |
 | Câmera em “outra faixa” | **Alcançar com IP extra** (não mexe na câmera). |
 | Nenhuma câmera no Wi‑Fi do local | Ver [Diagnóstico no local](#diagnóstico-no-local-pelo-notebook): provavelmente atrás de DVR/roteador separado ou de outro sistema. |
-| Imagem de lado | `rotation` (0/90/270) por câmera no `cameras.json` (o wizard ainda não expõe — ver backlog). |
+| Imagem de lado | `rotation` (0/90/270) por câmera no `cameras.json` (painel → Remoto → Câmeras → Avançado, ou wizard passo 8). |
 | Device duplicado/antigo no painel | Passo 6 oferece revogar o antigo ao criar o novo. Instalações antigas (sem `DEVICE_ID` no `edge.env`): escolha na lista o que era desta Pi, ou revogue no painel. |
 
 ## Checklist pós-install
@@ -233,8 +234,9 @@ sudo systemctl restart replay-agent
 A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém pra mexer). Três camadas, da mais simples à mais forte:
 
 1. **Painel → Dispositivos → Remoto** (sem rede local, sem SSH). O comando sai na resposta do próximo heartbeat (≤ 1 min):
-   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Atualizar scripts** (vigia de rede, helper e trava `loop-guard`, um lado por vez — se a resposta disser "fica pra depois", rode de novo em ~30 min) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Câmeras** (lista com quadra/IP/rotação e **Remover**; **Procurar câmeras** varre a porta das câmeras; **Testar** abre o vídeo com usuário/senha e devolve uma foto — para no 1º erro de senha; escolhe a quadra ou cria uma nova; **Gravar na Pi** reinicia o agent. Câmera Hikvision/HiLook ou Intelbras/Dahua "fora da faixa" (IP de fábrica) ou "nunca usada": **configurar** — cria a senha (ativação Hikvision), ajusta o vídeo pra Pi e muda o IP pra 192.168.10.x; os campos de teste já vêm preenchidos. Duas no mesmo IP de fábrica: o painel avisa "IP repetido" — deixe só uma ligada por vez. **Ajustar vídeo** em cada câmera cadastrada aplica a tabela de vídeo com a senha que a Pi já tem (se o caminho mudar, grave na Pi). Outras marcas: wizard. **+ botão** em cada quadra: a Pi escuta o próximo aperto (60 s) e associa o código — × remove; **Disparar replay** grava os últimos segundos daquela câmera e envia (teste de ponta a ponta sem ir à quadra). JSON cru em "Avançado"). Depois do 1º comando a Pi fala com a nuvem a cada 5 s por 5 min, então o resto responde rápido · **Salvar rede Wi‑Fi** (sem trocar — ex.: a arena vai mudar a senha; a senha some do servidor quando a Pi recebe).
-   O painel mostra **por onde a internet sai** (cabo, Wi‑Fi com sinal em dBm, ou **rede reserva**) e alerta Wi‑Fi fraco (≤ −80 dBm).
+   **Diagnóstico** (IPs, Wi‑Fi, cabo, Tailscale, energia, log do agent) · **Foto das câmeras** (confere enquadramento) · **Atualizar agent** (instala o da nuvem; se não subir, a Pi volta sozinha pro anterior) · **Atualizar scripts** (vigia de rede, helper e trava `loop-guard`, um lado por vez — se a resposta disser "fica pra depois", rode de novo em ~30 min) · **Reiniciar agent** · **Cabo → 192.168.10.1** · **Reiniciar rede** · **Reiniciar Pi** · **Câmeras** (lista com quadra/IP/rotação e **Remover**; **Procurar câmeras** varre a porta das câmeras; **Testar** abre o vídeo com usuário/senha e devolve uma foto — para no 1º erro de senha; escolhe a quadra ou cria uma nova; **Gravar na Pi** reinicia o agent. Câmera Hikvision/HiLook ou Intelbras/Dahua "fora da faixa" (IP de fábrica) ou "nunca usada": **configurar** — cria a senha (ativação Hikvision), ajusta o vídeo pra Pi e muda o IP pra 192.168.10.x; os campos de teste já vêm preenchidos. Duas no mesmo IP de fábrica: o painel avisa "IP repetido" — deixe só uma ligada por vez. **Ajustar vídeo** em cada câmera cadastrada aplica a tabela de vídeo com a senha que a Pi já tem (se o caminho mudar, grave na Pi). Outras marcas: wizard. **+ botão** em cada quadra: a Pi escuta o próximo aperto (60 s) e associa o código — × remove; **Disparar replay** grava os últimos segundos daquela câmera e envia (teste de ponta a ponta sem ir à quadra). JSON cru em "Avançado"). Depois do 1º comando a Pi fala com a nuvem a cada 5 s por 5 min, então o resto responde rápido · **Testar desempenho** (~4 min: gera um replay real de uma câmera no processador e no chip de vídeo, 2–3 vezes cada, e mostra tempo, qualidade, tamanho, um quadro de cada e 6 s de vídeo pra comparar; replay apertado no meio espera só a etapa atual) · **Salvar rede Wi‑Fi** (sem trocar — ex.: a arena vai mudar a senha; a senha some do servidor quando a Pi recebe).
+   O painel mostra **por onde a internet sai** (cabo, Wi‑Fi com sinal em dBm, ou **rede reserva**) e alerta Wi‑Fi fraco (≤ −80 dBm). Também: **tempos de replay** da última hora (média, geração, fila, pior, processador ou chip; passe o mouse pra ver o autoteste) e **RAM** (livre agora e mínimo da última hora, buffer; amarelo com < 150 MB).
+   **Avisos por e-mail** chegam pra `gabrieltenoriovaz@gmail.com` quando a Pi fica offline > 10 min ou aparece alerta (temperatura, buffer, botão, câmera, Wi‑Fi, replay lento, RAM…). Botão **Testar e-mail de aviso** no topo de Dispositivos.
    Pi offline? O comando espera até 24 h.
 2. **Autocura** (`loop-netwatch`, a cada 2 min):
    - duas saídas (cabo + Wi‑Fi): a principal sem internet e a outra com → troca (failover) e volta quando a principal se recupera;

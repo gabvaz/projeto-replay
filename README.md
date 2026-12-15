@@ -33,13 +33,13 @@ Duas topologias de rede (wizard, passo 7):
 | Edge agent | `edge/agent.mjs` | Buffer ffmpeg, botão/RF, upload, heartbeat |
 | Firmware botão | `firmware/button/` | ESP32 + RXB6 → serial `RF` / `BTN` |
 | Loop Setup | `setup/` | Wizard local de instalação na Pi |
-| Pi tools | `setup/pi-tools/` | Scripts Python que o wizard roda na Pi: descoberta (`loop_discover.py`), ONVIF (`loop_onvif.py`), Wi‑Fi/cabo (`loop_wifi.py`) |
+| Pi tools | `setup/pi-tools/` | Scripts Python que rodam na Pi: descoberta (`loop_discover.py`, também pelo painel), ONVIF (`loop_onvif.py`), Wi‑Fi/cabo (`loop_wifi.py`), configurar câmera Hikvision/Intelbras (`loop_camcfg.py`, pelo painel) |
 | Install Pi | `edge/pi/install.sh` | Pacotes, node, systemd, udev, Tailscale |
 
 **Produção:** `https://loopreplay.com.br` · painel `/painel` · portal da arena `/arena`.
 Worker `projeto-replay` · D1 `replay-db` · R2 `replay-clips` (conta Cloudflare do Gabriel).
 
-> **Estado (14/12/2026):** produção = `main` (versão `bbbe93b1`, rede resiliente / agent 0.8.0). Migrations em produção até a **0013**. Bookmark do Time Travel antes da 0013: `00003da1-000000c6-00005141-47a077d55a32ce59b70a11450563e25d`.
+> **Estado (15/12/2026):** produção = `main` (versão `a587eeb4`, agent **0.11.3**). Migrations em produção até a **0016**. Bookmark do Time Travel antes da 0016: `00003dbf-000001d2-00005142-e415db26542b6cc089e1f6363203c08e`. Pi de teste (`66af7081`, arena “Arcoplay 2”) com 4 câmeras 720p, gerando replay no chip de vídeo.
 
 URLs públicas:
 
@@ -107,7 +107,13 @@ Config:
 Multi-cam: cada entrada tem `court_key` + `rtsp` (+ `mac` opcional); `buttons[]` mapeia código RF → `court_key`.  
 Sem RTSP → `testsrc`. Transport padrão: **tcp**.
 
-Agent atual: **0.8.1** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
+Agent atual: **0.11.3** · Pi em lugar sem acesso: painel → Dispositivos → **Remoto** (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota))
+
+- 0.11.3: **RAM no painel** (livre agora/mínimo 1 h, durante replay, buffer, swap; aviso < 100 MB) e o agent sai na hora (antes travava 10 s na porta do botão até o SIGKILL).
+- 0.11.2: autoteste do codificador com **vídeo real** da câmera → na Pi 3 escolhe o **chip de vídeo** (replay ~30% mais rápido: geração 10,4 → 6,8–7,8 s, total 14,7 → 10,6–11,6 s). **Testar desempenho** no painel (`bench_clip`).
+- 0.11.0: sinal de vida com relógio próprio (não atrasa durante replay), tempos de replay no painel (`clips_slow` > 45 s vira aviso), geração com `nice 10`.
+- 0.10.0: **fila de replays** — dois botões quase juntos geram os dois (cópia do lance na hora, geração um por vez, cooldown por quadra).
+- 0.9.x: câmeras pelo painel (procurar, testar, adicionar/remover, configurar Hikvision/Intelbras, ajustar vídeo, leitura do stream), **+ botão** (aprender RF) e **Disparar replay**.
 
 - 0.5.1: eventos `serial_*` / `rf_*` no heartbeat → painel.
 - 0.8.0: rede no painel (saída de internet, Wi‑Fi/sinal, reserva), failover cabo↔Wi‑Fi e hotspot de reserva, fila offline 1000 MB, `wifi_save` e `update_tools`.
@@ -133,7 +139,9 @@ ssh pi@IP 'sudo install -o root -g root -m 644 /tmp/agent.mjs /opt/replay/agent.
 
 ## Painel admin
 
-Dispositivos → **Eventos**: `boot`, `press`, `clip_ok` / `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up` / `serial_down`, `rf_learn` / `rf_ignore`, `camera_relocated` / `camera_mac_learned`.
+Dispositivos: status, temperatura, internet, **tempos de replay** (média, geração, fila, pior, processador/chip) e **RAM** por Pi · **Eventos**: `boot`, `press`, `clip_ok` / `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up` / `serial_down`, `rf_learn` / `rf_ignore`, `camera_relocated` / `camera_mac_learned` · **Remoto**: comandos e câmeras (ver [setup.md](docs/setup.md#pi-em-lugar-sem-acesso-manutenção-remota)).
+
+**Avisos por e-mail** (cron a cada 5 min): Pi offline > 10 min, quente, throttled, buffer parado, fila, botão sem sinal, Wi‑Fi fraco, rede reserva, cabo na faixa do Wi‑Fi, câmera reiniciando, replay lento, pouca RAM. Envio pelo Email Routing da Cloudflare (`avisos@loopreplay.com.br` → `gabrieltenoriovaz@gmail.com`, binding `EMAIL` com destino verificado). Botão **Testar e-mail de aviso** no topo de Dispositivos.
 
 Tipo novo de evento exige migration (CHECK de `device_events`) + `DEVICE_EVENT_TYPES` (`src/index.ts`) + rótulo no painel (`web/src/admin/`). Ver [docs/sistema.md](docs/sistema.md#6-dados-d1).
 
