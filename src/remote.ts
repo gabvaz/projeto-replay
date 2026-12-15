@@ -31,6 +31,7 @@ export const COMMAND_TYPES = [
   "wifi_list",
   "wifi_edit",
   "tailscale_subnet",
+  "live",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -69,13 +70,14 @@ function parseJson<T>(raw: string | null, fallback: T): T {
 const redactRtsp = (s: string) => s.replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/gi, "$1:***@");
 
 /** Tipos cujo args leva senha: mascarados na listagem e apagados do banco quando a Pi recebe. */
-const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras", "camera_config", "wifi_edit"]);
+const SECRET_TYPES = new Set(["wifi_save", "test_camera", "set_cameras", "camera_config", "wifi_edit", "live"]);
 
 function maskArgs(type: string, args: Row | null): Row | null {
   if (!args) return args;
   if (type === "wifi_save" || type === "test_camera" || type === "camera_config" || type === "wifi_edit")
     return { ...args, password: args.password ? "***" : "" };
   if (type === "set_cameras") return JSON.parse(redactRtsp(JSON.stringify(args))) as Row;
+  if (type === "live") return { ...args, key: args.key ? "***" : "" };
   return args;
 }
 
@@ -223,6 +225,26 @@ adminRemote.post("/devices/:id/commands", async (c) => {
       /* payload antigo: fica o padrão */
     }
     args = { action, site: site ?? 0, cidr };
+  }
+  if (type === "live") {
+    // Live no YouTube: a Pi repassa o vídeo da câmera (sem recodificar) pro endereço de transmissão.
+    // A chave é segredo: sai do banco quando a Pi recebe (SECRET_TYPES).
+    const a = body.args ?? {};
+    const action = a.action === "stop" ? "stop" : a.action === "start" ? "start" : null;
+    if (!action) return c.json({ error: "invalid_args" }, 400);
+    if (action === "stop") args = { action };
+    else {
+      const court = typeof a.court_key === "string" ? a.court_key.trim() : "";
+      const key = typeof a.key === "string" ? a.key.trim() : "";
+      if (!court) return c.json({ error: "court_required" }, 400);
+      if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) return c.json({ error: "invalid_stream_key" }, 400);
+      const owned = await c.env.DB.prepare("SELECT 1 FROM courts WHERE public_key = ? AND venue_id = ?").bind(court, device.venue_id).first();
+      if (!owned) return c.json({ error: "court_not_found" }, 404);
+      const watch = typeof a.watch_url === "string" ? a.watch_url.trim() : "";
+      if (watch && !/^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\/\S+$/.test(watch)) return c.json({ error: "invalid_watch_url" }, 400);
+      const minutes = Math.min(480, Math.max(15, Number(a.max_minutes) || 180));
+      args = { action, court_key: court, url: "rtmps://a.rtmps.youtube.com:443/live2", key, watch_url: watch, max_minutes: minutes };
+    }
   }
   if (type === "wifi_edit") {
     // Rede já salva na Pi (uuid do NetworkManager, vindo de "wifi_list"): trocar a senha ou esquecer.

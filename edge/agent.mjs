@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.14.0";
+const AGENT_VERSION = "0.15.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -2251,6 +2251,10 @@ async function runCommand(cmd) {
         const old = /uso: loop-ctl/.test(r.out);
         return commandResult(id, false, old ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo" : r.out.trim() || `exit ${r.code}`);
       }
+      case "live": {
+        const r = args.action === "stop" ? (await liveStop("pelo painel"), { ok: true, stopped: true }) : await liveStart(args);
+        return commandResult(id, r.ok, JSON.stringify(r));
+      }
       case "tailscale_subnet": {
         // Pi vira ponte do Tailscale pra rede das câmeras (4via6). Quem escolhe o número da Pi é a nuvem.
         const a = { action: args.action === "off" ? "off" : "on", site: Number(args.site) || 0, cidr: String(args.cidr ?? "") };
@@ -2451,6 +2455,134 @@ const run = (cmd, args) => {
  * Acesso às câmeras pelo Tailscale (0.12.1): o que a Pi anuncia (estado salvo pelo comando) e se a rota
  * já foi aprovada no painel do Tailscale (`tailscale status --json` → Self.PrimaryRoutes). Cache de 2 min.
  */
+/* -------------------------------------------------------------------- live */
+
+/**
+ * Live no YouTube (0.15.0): repassa o vídeo de uma câmera SEM recodificar (-c:v copy: quase não pesa na Pi,
+ * os replays seguem normais) + áudio mudo (o YouTube exige uma faixa de áudio). Uma live por vez.
+ * Caiu → reconecta (5 s, 10 s, 20 s… até 60 s). Desliga sozinha no tempo máximo. O estado (com a chave)
+ * fica em STATE_DIR/live.json (0600): agent reiniciado volta a transmitir. A chave nunca vai pro log.
+ */
+const LIVE_FILE = () => path.join(STATE_DIR, "live.json");
+let live = null;
+let liveTimer = null;
+
+const liveRedact = (s) => (live?.key ? String(s).split(live.key).join("***") : String(s));
+
+function liveArgs(cam, url) {
+  const input = cam.rtsp
+    ? ["-rtsp_transport", cam.transport || "tcp", "-timeout", "8000000", "-i", cam.rtsp]
+    : ["-re", "-f", "lavfi", "-i", "testsrc=size=1280x720:rate=20"];
+  const video = cam.rtsp ? ["-c:v", "copy"] : ["-c:v", "libx264", "-preset", "ultrafast", "-g", "40", "-pix_fmt", "yuv420p"];
+  return [
+    "-hide_banner", "-loglevel", "error", ...input,
+    "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100",
+    "-map", "0:v:0", "-map", "1:a:0", ...video, "-c:a", "aac", "-b:a", "128k",
+    "-f", "flv", url,
+  ];
+}
+
+async function liveSave() {
+  if (!live) return rm(LIVE_FILE(), { force: true });
+  const { court_key, url, key, watch_url, since, until } = live;
+  await writeFile(LIVE_FILE(), JSON.stringify({ court_key, url, key, watch_url, since, until }), { mode: 0o600 });
+}
+
+function liveSpawn() {
+  liveTimer = null;
+  if (!live || stopping) return;
+  if (Date.now() >= live.until) return void liveStop("tempo máximo");
+  const cam = camByCourt(live.court_key);
+  if (!cam) return void liveStop("a câmera saiu do cameras.json");
+  const proc = spawn(FFMPEG_BIN, liveArgs(cam, `${live.url}/${live.key}`), { stdio: ["ignore", "ignore", "pipe"] });
+  live.proc = proc;
+  live.upSince = Date.now();
+  let err = "";
+  proc.stderr.on("data", (d) => {
+    err = (err + d.toString("utf8")).slice(-600);
+  });
+  proc.on("error", (e) => (err = String(e.message ?? e)));
+  proc.on("exit", (code) => {
+    if (!live || live.proc !== proc) return;
+    live.proc = null;
+    live.lastErr = redactRtsp(liveRedact(err.trim().split("\n").pop() || `ffmpeg saiu (${code})`)).slice(0, 200);
+    if (live.stopping) return;
+    const ranFor = Date.now() - live.upSince;
+    live.restarts += 1;
+    live.streak = ranFor > 60_000 ? 0 : (live.streak ?? 0) + 1;
+    const wait = Math.min(60_000, 5_000 * 2 ** Math.min(4, live.streak));
+    log(`live: caiu (${live.lastErr}) — reconectando em ${wait / 1000} s`);
+    liveTimer = setTimeout(liveSpawn, wait);
+  });
+  log(`live: transmitindo ${live.court_key} pro YouTube até ${new Date(live.until).toISOString()}`);
+}
+
+async function liveStart(a) {
+  const cam = camByCourt(String(a.court_key ?? ""));
+  if (!cam) return { ok: false, reason: "essa quadra não tem câmera nesta Pi" };
+  if (!a.url || !a.key) return { ok: false, reason: "faltou o endereço ou a chave da transmissão" };
+  await liveStop("trocando de live");
+  const minutes = Math.min(480, Math.max(15, Number(a.max_minutes) || 180));
+  live = {
+    court_key: cam.court_key,
+    url: String(a.url).replace(/\/+$/, ""),
+    key: String(a.key),
+    watch_url: String(a.watch_url ?? ""),
+    since: Date.now(),
+    until: Date.now() + minutes * 60_000,
+    restarts: 0,
+    streak: 0,
+    lastErr: "",
+    proc: null,
+  };
+  await liveSave();
+  liveSpawn();
+  return { ok: true, court_key: cam.court_key, until: new Date(live.until).toISOString() };
+}
+
+async function liveStop(why) {
+  if (liveTimer) clearTimeout(liveTimer);
+  liveTimer = null;
+  if (!live) return;
+  const cur = live;
+  cur.stopping = true;
+  if (cur.proc && !cur.proc.killed) cur.proc.kill("SIGTERM");
+  live = null;
+  await rm(LIVE_FILE(), { force: true });
+  log(`live: parada (${why})`);
+}
+
+/** Vai no heartbeat (sem a chave): o painel mostra e o site acende o "Ao vivo" na quadra. */
+function liveState() {
+  if (!live) return null;
+  const up = Boolean(live.proc) && Date.now() - live.upSince > 5_000;
+  return {
+    court_key: live.court_key,
+    since: new Date(live.since).toISOString(),
+    until: new Date(live.until).toISOString(),
+    watch_url: live.watch_url || null,
+    on: up,
+    restarts: live.restarts,
+    error: up ? null : live.lastErr || null,
+  };
+}
+
+/** Agent reiniciou no meio de uma live: volta a transmitir (se ainda está dentro do tempo). */
+async function liveResume() {
+  try {
+    const s = JSON.parse(await readFile(LIVE_FILE(), "utf8"));
+    if (!(s.until > Date.now()) || !s.key) return void (await rm(LIVE_FILE(), { force: true }));
+    live = { ...s, restarts: 0, streak: 0, lastErr: "", proc: null };
+    log("live: retomando depois do reinício");
+    liveSpawn();
+  } catch {
+    /* sem live */
+  }
+}
+setInterval(() => {
+  if (live && Date.now() >= live.until) void liveStop("tempo máximo");
+}, 30_000).unref();
+
 const TS_STATE_FILE = () => path.join(STATE_DIR, "ts-subnet.json");
 let tsCache = { at: 0, value: null };
 async function tailscaleState() {
@@ -2708,6 +2840,7 @@ async function sendHeartbeat() {
     audio_courts: cameras.filter((c) => c.audio).map((c) => c.court_key),
     sponsors: { version: sponsorOverlay.version, n: sponsorOverlay.items.length },
     ts: await tailscaleState(),
+    live: liveState(),
     uptime_s: Math.round(process.uptime()),
     buffer_alive: bufferAlive,
     segments,
@@ -3012,6 +3145,7 @@ function shutdown() {
   for (const state of buffers.values()) {
     if (state.proc && !state.proc.killed) state.proc.kill("SIGTERM");
   }
+  if (live?.proc && !live.proc.killed) live.proc.kill("SIGTERM"); // live.json fica: volta no próximo boot
   hardExit();
 }
 
@@ -3056,6 +3190,7 @@ sampleMemory();
 setInterval(sampleMemory, MEM_SAMPLE_MS).unref();
 startHeartbeat();
 startUploadLoop();
+void liveResume();
 // autoteste do codificador (chip de vídeo × processador): depois do buffer esquentar, na fila de geração
 // (nunca ao mesmo tempo que um replay); resultado salvo por versão — só roda de novo quando o agent muda.
 setTimeout(() => void enqueueEncode(encoderSelfTest).catch((err) => log("autoteste do codificador:", err.message ?? err)), 45_000);

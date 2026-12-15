@@ -130,7 +130,13 @@ app.get("/api/courts/:key", async (c) => {
     `SELECT co.public_key AS key, co.name, v.id AS venue_id, v.name AS venue_name,
             v.public_key AS venue_key, v.public_name, v.brand_color, v.logo_key,
             ${COURT_LIVE_SQL} AS live,
-            (SELECT COUNT(*) FROM courts c2 WHERE c2.venue_id = co.venue_id) AS courts_count
+            (SELECT COUNT(*) FROM courts c2 WHERE c2.venue_id = co.venue_id) AS courts_count,
+            -- live no YouTube rodando nesta quadra (heartbeat da Pi há < 3 min, transmitindo, com link pra assistir)
+            (SELECT json_extract(d.last_payload, '$.live.watch_url') FROM devices d
+              WHERE d.venue_id = co.venue_id AND d.revoked_at IS NULL AND d.last_seen_at > datetime('now', '-3 minutes')
+                AND json_extract(d.last_payload, '$.live.court_key') = co.public_key
+                AND json_extract(d.last_payload, '$.live.on') = 1
+              LIMIT 1) AS live_url
      FROM courts co JOIN venues v ON v.id = co.venue_id
      WHERE co.public_key = ?`,
   )
@@ -146,6 +152,7 @@ app.get("/api/courts/:key", async (c) => {
       logo_key: string | null;
       live: number;
       courts_count: number;
+      live_url: string | null;
     }>();
 
   if (!court) return c.json({ error: "court_not_found" }, 404);
@@ -164,6 +171,7 @@ app.get("/api/courts/:key", async (c) => {
     brand,
     live: Boolean(court.live),
     courts_count: court.courts_count,
+    live_stream: court.live_url && /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(court.live_url) ? { watch_url: court.live_url } : null,
     sponsors: await publicSponsors(c.env.DB, court.venue_id),
     retention_days: retentionDays(c.env),
     today: todayBrt(),

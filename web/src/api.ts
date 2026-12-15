@@ -11,6 +11,8 @@ export type Court = {
   live?: boolean;
   /** Quantas quadras a arena tem (1 = a página da arena pula direto pra quadra). */
   courts_count?: number;
+  /** Live no YouTube no ar agora nesta quadra (painel › Pi › Live). */
+  live_stream?: { watch_url: string } | null;
   sponsors?: PublicSponsor[];
   retention_days: number;
   today: string;

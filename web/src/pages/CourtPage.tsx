@@ -1,6 +1,6 @@
 import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
-import { CheckSquare, SearchX, X } from "lucide-react";
+import { CheckSquare, ExternalLink, SearchX, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
 import { fetchClips, fetchCourt, NotFoundError, type ClipSummary } from "../api";
@@ -166,6 +166,24 @@ export function CourtPage() {
           count={clips.data ? list.length : undefined}
           countLabel={isToday ? "hoje" : "neste dia"}
         />
+
+        {c?.live_stream && (
+          <a
+            href={c.live_stream.watch_url}
+            target="_blank"
+            rel="noreferrer"
+            className="animate-rise-in flex items-center justify-between gap-3 rounded-2xl bg-rec px-4 py-3 text-white transition active:scale-[0.99]"
+          >
+            <span className="flex items-center gap-2.5">
+              <span className="animate-pulse-dot size-2.5 rounded-full bg-white" />
+              <span>
+                <span className="font-mono block text-[11px] font-medium tracking-wider opacity-80">AO VIVO AGORA</span>
+                <span className="block text-base font-bold">Assistir no YouTube</span>
+              </span>
+            </span>
+            <ExternalLink className="size-5" />
+          </a>
+        )}
 
         {featured && <LatestClip key={featured.id} clip={featured} title={`loop · ${c?.venue_name ?? ""} · ${c?.name ?? ""}`} />}
         {!params.get("d") && (clips.isPending || !date) && <LatestSkeleton />}

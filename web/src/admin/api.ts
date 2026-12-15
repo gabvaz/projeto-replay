@@ -133,6 +133,18 @@ export type DevicePayload = {
   hb?: { last_ms: number | null; slow: number; skipped: number };
   /** agent ≥ 0.12.1: Pi como ponte do Tailscale pra rede das câmeras (4via6) e se a rota já foi aprovada. */
   ts?: { on: boolean; site: number | null; cidr: string | null; prefix: string | null; approved: boolean } | null;
+  /** Quadras (court_key) com câmera no cameras.json da Pi. */
+  courts?: string[];
+  /** Live no YouTube (agent ≥ 0.15.0): null = sem live. */
+  live?: {
+    court_key: string;
+    since: string;
+    until: string;
+    watch_url: string | null;
+    on: boolean;
+    restarts: number;
+    error: string | null;
+  } | null;
 };
 
 export type CommandType =
@@ -155,7 +167,8 @@ export type CommandType =
   | "bench_clip"
   | "wifi_list"
   | "wifi_edit"
-  | "tailscale_subnet";
+  | "tailscale_subnet"
+  | "live";
 
 export type DeviceCommand = {
   id: string;

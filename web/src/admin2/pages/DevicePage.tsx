@@ -20,6 +20,7 @@ import { Badge, Button, ErrorNote, Loading, Tabs } from "../../shared/ui";
 import { CamerasManager } from "../cameras";
 import { WifiNetworks } from "../wifi";
 import { TailscaleAccess } from "../tailscale";
+import { LiveControl } from "../live";
 import { DeviceStatus, Issues, MemoryInfo, ReplayTimes } from "../devices";
 import { P } from "../paths";
 import { Callout, EmptyState, FilterChips, Header, Panel, Section, Spinner, Stat, useConfirm } from "../ui";
@@ -455,6 +456,9 @@ export function DevicePage() {
         ) : (
           <div className="flex flex-col gap-6">
             {pickupNote}
+            <Section title="Live no YouTube" description="Transmite a imagem de uma câmera ao vivo, sem ir à arena.">
+              <LiveControl device={device} commands={commands} onSent={cmds.refresh} />
+            </Section>
             <CamerasManager device={device} commands={commands} onSent={cmds.refresh} />
             <div>
               <Button size="sm" variant="ghost" onClick={() => setShowJson((v) => !v)}>
