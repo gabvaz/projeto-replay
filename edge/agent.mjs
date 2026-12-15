@@ -82,7 +82,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.11.2";
+const AGENT_VERSION = "0.11.3";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -2219,7 +2219,7 @@ async function sendHeartbeat() {
     ...readPiHealth(),
     ...netSummary(),
     clips: clipStats(),
-    encoder_test: encoderInfo.results ? { chosen: encoderInfo.chosen, results: encoderInfo.results, at: encoderInfo.at } : undefined,
+    encoder_test: encoderInfo.results ? { chosen: encoderInfo.chosen, results: encoderInfo.results, source: encoderInfo.source, at: encoderInfo.at } : undefined,
     hb: { last_ms: lastHbMs, slow: hbSlow, skipped: hbSkipped },
     events,
   };
