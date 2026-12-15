@@ -57,6 +57,9 @@ export type Issue = { code: string; text: string };
  * Anomalias do heartbeat: viram alerta no painel, forçam histórico no D1 e abrem alerta por
  * e-mail (o `code` é estável pro dedupe; o `text` muda com o valor).
  */
+/** Acima disso o LED do botão já pode ter desistido (60 s) e o jogador acha que não gravou. */
+const CLIP_SLOW_S = 45;
+
 export function payloadIssueList(p: Row | null): Issue[] {
   if (!p) return [];
   const issues: Issue[] = [];
@@ -85,6 +88,11 @@ export function payloadIssueList(p: Row | null): Issue[] {
   }
   if (typeof p.ffmpeg_restarts_1h === "number" && p.ffmpeg_restarts_1h >= FFMPEG_RESTARTS_ALERT) {
     issues.push({ code: "camera", text: `câmera reiniciou ${p.ffmpeg_restarts_1h}x/h` });
+  }
+  // agent ≥ 0.11.0: o jogador espera mais que isso entre apertar e o vídeo ficar pronto
+  const clips = p.clips as Row | undefined;
+  if (clips && typeof clips.max_total_s === "number" && clips.max_total_s > CLIP_SLOW_S) {
+    issues.push({ code: "clips_slow", text: `replay demorou até ${Math.round(clips.max_total_s)} s (1 h)` });
   }
   return issues;
 }

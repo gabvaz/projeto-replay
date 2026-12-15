@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, Copy, TriangleAlert } from "lucide-react";
 import { useState } from "react";
 import { Link } from "react-router";
-import { adminFetch, ago, errorText, type DeviceEvents, type DeviceEventType, type DeviceRow } from "./api";
+import { adminFetch, ago, errorText, type DeviceEvents, type DeviceEventType, type DevicePayload, type DeviceRow } from "./api";
 import { Badge, Button, Empty, ErrorNote, Field, inputCls, Modal, StatusDot, Table } from "../shared/ui";
 import { RemoteModal, uplinkText } from "./remote";
 
@@ -152,6 +152,32 @@ function DeviceEventsModal({ device, onClose }: { device: DeviceRow | null; onCl
   );
 }
 
+const ENCODER_LABEL: Record<string, string> = { sw: "processador", hw: "chip de vídeo", hw2: "chip de vídeo (dec+enc)" };
+
+/** Tempos de replay (agent ≥ 0.11.0): o que o jogador espera entre apertar e o vídeo ficar pronto. */
+function ClipTimes({ p }: { p: DevicePayload | null | undefined }) {
+  const c = p?.clips;
+  if (!c) return null;
+  const enc = ENCODER_LABEL[c.encoder] ?? c.encoder;
+  const t = p?.encoder_test?.results;
+  const ms = (m: string) => (t?.[m]?.ok && t[m].ms ? `${(t[m].ms! / 1000).toFixed(1)} s` : "falhou");
+  const title = t ? `Autoteste (clipe de 4 s): processador ${ms("sw")} · chip ${ms("hw")} · chip dec+enc ${ms("hw2")}` : undefined;
+  if (!c.n_1h) {
+    return (
+      <p className="text-[11px] text-zinc-500" title={title}>
+        replays: gerando no {enc}
+        {c.last ? ` · último ${c.last.total_s} s` : ""}
+      </p>
+    );
+  }
+  const slow = (c.max_total_s ?? 0) > 40;
+  return (
+    <p className={`text-[11px] ${slow ? "text-amber-300" : "text-zinc-400"}`} title={title}>
+      replays (1 h): {c.n_1h} · média {c.avg_total_s} s (geração {c.avg_encode_s} s, fila {c.avg_wait_s} s) · pior {c.max_total_s} s · {enc}
+    </p>
+  );
+}
+
 export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow[]; showVenue?: boolean }) {
   const qc = useQueryClient();
   const [eventsOf, setEventsOf] = useState<DeviceRow | null>(null);
@@ -218,6 +244,7 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                   <p className="font-semibold">{d.name}</p>
                   <p className="font-mono text-[11px] text-zinc-600">{d.id.slice(0, 8)}</p>
                   {uplinkText(p) && <p className="text-[11px] text-zinc-400">internet: {uplinkText(p)}</p>}
+                  <ClipTimes p={p} />
                   {p?.net && (
                     <p className="font-mono text-[11px] text-zinc-500">
                       {Object.entries(p.net)

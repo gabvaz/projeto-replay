@@ -65,6 +65,7 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 | `COURT_KEY` / `RTSP_URL` / `RTSP_TRANSPORT` / `CAMERA_MAC` | — | Legado 1 câmera |
 | `PRE_ROLL_SEC` / `POST_ROLL_SEC` / `SEGMENT_SEC` | 20 / 3 / 2 (código: 15 / 3 / 2) | Janela do clip |
 | `COOLDOWN_SEC` | 5 | **Por quadra**: ignora a mesma quadra de novo nesse tempo (rajada/repetição do controle); outras quadras não esperam |
+| `CLIP_ENCODER` | `auto` | `auto`: autoteste no boot mede clipe de 4 s no processador (libx264) e no chip de vídeo (`h264_v4l2m2m`, só codifica / decodifica+codifica), confere 540×960 e quadros; usa o chip só se funcionar e for ≥ 20% mais rápido. `hw` força o chip (se passar no teste), `sw` força o processador. Resultado em `STATE_DIR/encoder.json` (refaz quando o agent/ffmpeg muda); falha do chip num clipe real → volta pro processador até o próximo boot |
 | `REPLAY_QUEUE_MAX` | 6 | Replays esperando a vez de gerar; passou disso → `BUSY` + evento `queue_drop` |
 | `OUTPUT_FORMAT` | `story` (código: vazio) | `story` = 9:16 540×960 re-encode (~14–18 s na Pi 3 com câmera 720p e cooler; LED do ESP desiste em 60 s); vazio = copy |
 | `CAMERA_ROTATION` | 0 | 0/90/270 (também por câmera no JSON: `rotation`) |
@@ -90,6 +91,7 @@ Serviço `replay-agent` (user `replay`, `Restart=always`, `MemoryMax=500M`), con
 - **Rede (0.8.0):** `uplink` (interface da rota padrão = por onde a internet sai), `wifi` (`ssid`, `dbm`, `signal`, `con`, `reserve`). `net_clash` só conta cabo **sem rota padrão própria** (adaptador USB no roteador da arena é legítimo). Porta das câmeras = `eth0`/`end0` (helper e wizard).
 - **Rede (0.6.1):** heartbeat e `/health` levam `net` (`{eth0: ["192.168.10.1/24"], wlan0: [...], tailscale0: [...]}`) e `net_clash` quando o cabo está na mesma /24 do Wi‑Fi (a Pi passa a responder pelo cabo e o SSH pelo Wi‑Fi cai).
 - **HTTP local (`127.0.0.1:8788`):** `/health` (versão, botão, câmeras com `ip`/`mac`/`relocations`/`buffer_alive`, fila, `net`), `/ui`, `POST /local/replay?court=`, `/local/rf/recent`, `/local/serial-t`.
+- **Heartbeat (0.11.0):** relógio próprio — o próximo é agendado antes de mandar o atual; cada envio desiste em 20 s; falhou → tenta de novo em 15 s; anterior ainda no ar → pula (`hb.skipped`). Antes, um envio lento (até 120 s) empurrava os seguintes (ensaio 14/12: 2 min sem sinal durante 2 replays). Payload leva `clips` (tempos da última hora: total aperto→pronto, fila, geração, codificador; painel mostra e `clips_slow` > 45 s vira aviso) e `encoder_test`. Geração de clipe roda com `nice 10` (buffer, agent e heartbeat primeiro).
 - **Heartbeat:** `POST /edge/heartbeat` a cada 60 s com estado + eventos (`boot`, `press`, `clip_ok`, `clip_fail`, `ffmpeg_restart`, `queue_drop`, `serial_up`/`serial_down`, `rf_learn`/`rf_ignore`, `camera_relocated`/`camera_mac_learned`). Tipo fora de `DEVICE_EVENT_TYPES` é descartado pelo Worker.
 
 Instalação: `edge/pi/install.sh` (fases `pkgs|node|app|udev|journal|service|watchdog|tailscale`, idempotente, não sobrescreve `edge.env`/`cameras.json`). Watchdog de hardware + journald 50 MB.

@@ -82,7 +82,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.10.0";
+const AGENT_VERSION = "0.11.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -532,30 +532,29 @@ function rotationArgs(rotation = CAMERA_ROTATION) {
 }
 
 /** Args depois do -i no concat. story = re-encode 9:16 (Instagram / UI do app). */
-function clipOutputArgs(rotation = CAMERA_ROTATION) {
+/** transpose se a câmera está fisicamente deitada; senão crop 9:16 no centro do landscape. */
+function storyFilter(rotation) {
+  if (rotation === 90) return "transpose=1,scale=540:960";
+  if (rotation === 270) return "transpose=2,scale=540:960";
+  return "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960";
+}
+
+/**
+ * Codificação do clipe 9:16. "sw" = libx264 no processador (sempre funciona; ~14–18 s na Pi 3 com 720p).
+ * "hw" = h264_v4l2m2m, o codificador H.264 do chip de vídeo da Pi (bcm2835-codec). `hwDecode` também
+ * decodifica no chip. Quem escolhe é o autoteste (encoderSelfTest) — nunca vai pro chip sem provar.
+ */
+const ENCODERS = {
+  sw: { dec: [], enc: ["-c:v", "libx264", "-preset", "ultrafast", "-threads", "3", "-crf", "26"] },
+  hw: { dec: [], enc: ["-c:v", "h264_v4l2m2m", "-b:v", "2500k"] },
+  hw2: { dec: ["-c:v", "h264_v4l2m2m"], enc: ["-c:v", "h264_v4l2m2m", "-b:v", "2500k"] },
+};
+let clipEncoder = "sw";
+
+function clipOutputArgs(rotation = CAMERA_ROTATION, mode = clipEncoder) {
   if (OUTPUT_FORMAT === "story") {
-    // transpose se a câmera está fisicamente deitada; senão crop 9:16 no centro do landscape.
-    // 540x960 no Pi 3: ~10s de encode vs ~30s em 720x1280 (timeout do LED do ESP = 30s).
-    let vf = "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960";
-    if (rotation === 90) vf = "transpose=1,scale=540:960";
-    else if (rotation === 270) vf = "transpose=2,scale=540:960";
-    return [
-      "-vf",
-      vf,
-      "-c:v",
-      "libx264",
-      "-preset",
-      "ultrafast",
-      "-threads",
-      "3",
-      "-crf",
-      "26",
-      "-pix_fmt",
-      "yuv420p",
-      "-an",
-      "-movflags",
-      "+faststart",
-    ];
+    // 540x960 no Pi 3: re-encode bem mais leve que 720x1280 (o LED do ESP desiste em 60 s).
+    return ["-vf", storyFilter(rotation), ...ENCODERS[mode].enc, "-pix_fmt", "yuv420p", "-an", "-movflags", "+faststart"];
   }
   const rot = rotationArgs(rotation);
   return ["-c", "copy", ...rot.output, "-movflags", "+faststart"];
@@ -764,12 +763,27 @@ async function listSegmentsNewestFirst(courtKey) {
   return segs.filter((s) => s.size > 0);
 }
 
-function runFfmpeg(args, label) {
+/**
+ * `low`: gerar clipe roda com prioridade baixa (nice 10) — o buffer das câmeras (cópia leve), o agent e o
+ * sinal de vida não podem esperar por ele. `timeoutMs`: mata se travar (codificador do chip pode travar).
+ */
+function runFfmpeg(args, label, { low = false, timeoutMs = 0 } = {}) {
   return new Promise((resolve, reject) => {
-    const proc = spawnFfmpeg(args);
-    proc.on("exit", (code) => {
+    const nice = low && IS_LINUX;
+    const proc = nice
+      ? spawn("nice", ["-n", "10", FFMPEG_BIN, ...args], { stdio: ["ignore", "inherit", "pipe"] })
+      : spawnFfmpeg(args);
+    if (nice) {
+      proc.stderr?.on("data", (chunk) => {
+        process.stderr.write(chunk.toString("utf8").replace(/(rtsps?:\/\/[^:/@\s]+):[^@\s]+@/g, "$1:***@"));
+      });
+      proc.on("error", (err) => log("ffmpeg spawn error:", err.message ?? err));
+    }
+    const timer = timeoutMs ? setTimeout(() => proc.kill("SIGKILL"), timeoutMs) : null;
+    proc.on("exit", (code, signal) => {
+      if (timer) clearTimeout(timer);
       if (code === 0) resolve();
-      else reject(new Error(`ffmpeg ${label} exit ${code}`));
+      else reject(new Error(`ffmpeg ${label} exit ${code ?? signal}`));
     });
   });
 }
@@ -813,13 +827,14 @@ async function encodeClip(outPath, files, rotation) {
   await writeFile(listPath, listBody, "utf8");
 
   const rotationIn = OUTPUT_FORMAT === "story" ? [] : rotationArgs(rotation).input;
-  try {
-    await runFfmpeg(
+  const run = (mode) =>
+    runFfmpeg(
       [
         "-hide_banner",
         "-loglevel",
         "error",
         "-y",
+        ...(OUTPUT_FORMAT === "story" ? ENCODERS[mode].dec : []),
         "-f",
         "concat",
         "-safe",
@@ -827,14 +842,102 @@ async function encodeClip(outPath, files, rotation) {
         ...rotationIn,
         "-i",
         listPath,
-        ...clipOutputArgs(rotation),
+        ...clipOutputArgs(rotation, mode),
         outPath,
       ],
-      "concat",
+      `concat/${mode}`,
+      { low: true, timeoutMs: 90_000 },
     );
+  try {
+    const mode = OUTPUT_FORMAT === "story" ? clipEncoder : "sw";
+    try {
+      await run(mode);
+    } catch (err) {
+      if (mode === "sw") throw err;
+      // chip de vídeo falhou de verdade num clipe: volta pro processador (e fica nele até o próximo boot)
+      log(`codificador do chip falhou (${err.message}) — voltando pro processador`);
+      clipEncoder = "sw";
+      encoderInfo = { ...encoderInfo, chosen: "sw", fallback: String(err.message) };
+      await run("sw");
+    }
   } finally {
     await rm(listPath, { force: true });
   }
+}
+
+/* ---------------------------------------------------- autoteste do codificador */
+
+const ENCODER_PREF = (process.env.CLIP_ENCODER ?? "auto").toLowerCase(); // auto | hw | sw
+let encoderInfo = { chosen: "sw", note: "autoteste ainda não rodou" };
+
+/**
+ * Mede a geração de um clipe de 4 s (720p H.264, igual às câmeras) no processador e no chip de vídeo e
+ * confere o resultado (540×960, ~todos os quadros). auto: chip só se funcionar e for ≥ 20% mais rápido.
+ * Resultado guardado por versão do agent + ffmpeg (não refaz a cada boot).
+ */
+async function encoderSelfTest() {
+  if (OUTPUT_FORMAT !== "story") return;
+  const file = path.join(STATE_DIR, "encoder.json");
+  const key = `${AGENT_VERSION}|${FFMPEG_MAJOR}|${ENCODER_PREF}`;
+  try {
+    const saved = JSON.parse(await readFile(file, "utf8"));
+    if (saved.key === key) {
+      encoderInfo = saved;
+      clipEncoder = saved.chosen;
+      log(`codificador do clipe: ${clipEncoder} (autoteste salvo)`);
+      return;
+    }
+  } catch {
+    /* sem resultado salvo */
+  }
+  if (ENCODER_PREF === "sw") {
+    encoderInfo = { key, chosen: "sw", note: "CLIP_ENCODER=sw" };
+    return;
+  }
+  const dir = path.join(BUFFER_ROOT, "_enctest");
+  await mkdir(dir, { recursive: true });
+  const sample = path.join(dir, "amostra.ts");
+  const results = {};
+  try {
+    await runFfmpeg(
+      ["-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=20", "-t", "4",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "40", "-pix_fmt", "yuv420p", "-f", "mpegts", sample],
+      "amostra",
+      { low: true, timeoutMs: 60_000 },
+    );
+    for (const mode of ["sw", "hw", "hw2"]) {
+      const out = path.join(dir, `${mode}.mp4`);
+      const t = Date.now();
+      try {
+        await runFfmpeg(
+          ["-hide_banner", "-loglevel", "error", "-y", ...ENCODERS[mode].dec, "-i", sample, ...clipOutputArgs(0, mode), out],
+          `teste/${mode}`,
+          { low: true, timeoutMs: 60_000 },
+        );
+        const ms = Date.now() - t;
+        const pr = spawnSync(FFPROBE_BIN, ["-v", "error", "-count_packets", "-select_streams", "v:0",
+          "-show_entries", "stream=width,height,codec_name,nb_read_packets", "-of", "json", out], { encoding: "utf8" });
+        const st = JSON.parse(pr.stdout || "{}").streams?.[0] ?? {};
+        const frames = Number(st.nb_read_packets) || 0;
+        const ok = st.codec_name === "h264" && st.width === 540 && st.height === 960 && frames >= 70;
+        results[mode] = ok ? { ok, ms } : { ok, ms, why: `${st.width}x${st.height} ${st.codec_name} ${frames} quadros` };
+      } catch (err) {
+        results[mode] = { ok: false, why: String(err.message ?? err) };
+      }
+    }
+  } catch (err) {
+    results.sample = { ok: false, why: String(err.message ?? err) };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+  const sw = results.sw?.ok ? results.sw.ms : Infinity;
+  const hwBest = ["hw2", "hw"].filter((m) => results[m]?.ok).sort((a, b) => results[a].ms - results[b].ms)[0];
+  let chosen = "sw";
+  if (hwBest && (ENCODER_PREF === "hw" || results[hwBest].ms <= sw * 0.8)) chosen = hwBest;
+  encoderInfo = { key, chosen, results, at: new Date().toISOString() };
+  clipEncoder = chosen;
+  await writeFile(file, JSON.stringify(encoderInfo)).catch(() => {});
+  log(`autoteste do codificador: ${JSON.stringify(results)} → ${chosen}`);
 }
 
 /** 1 frame perto do fim (o lance) → JPG pequeno. Só decodifica esse frame; o vídeo não é re-encodado. */
@@ -913,11 +1016,11 @@ async function enforceOutboxLimit() {
 /** Erro que não melhora tentando de novo (quadra apagada, payload inválido). */
 class PermanentError extends Error {}
 
-async function edgeFetch(pathname, init) {
+async function edgeFetch(pathname, init, timeoutMs = 120_000) {
   const res = await fetch(`${API_BASE}${pathname}`, {
     ...init,
     headers: { authorization: `Bearer ${EDGE_TOKEN}`, ...init.headers },
-    signal: AbortSignal.timeout(120_000),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   return res;
 }
@@ -1029,6 +1132,25 @@ function replayRejection(courtHint) {
   return null;
 }
 
+/** Últimos replays: tempo total (aperto → pronto), espera na fila e geração — vai no heartbeat (painel). */
+const clipTimes = [];
+function clipStats() {
+  const hourAgo = Date.now() - 3600_000;
+  const last = clipTimes.filter((c) => c.at > hourAgo);
+  if (!clipTimes.length) return { encoder: clipEncoder };
+  const avg = (k) => (last.length ? Math.round(last.reduce((a, c) => a + c[k], 0) / last.length / 100) / 10 : null);
+  const l = clipTimes[clipTimes.length - 1];
+  return {
+    encoder: clipEncoder,
+    n_1h: last.length,
+    avg_total_s: avg("total"),
+    avg_encode_s: avg("encode"),
+    avg_wait_s: avg("wait"),
+    max_total_s: last.length ? Math.round(Math.max(...last.map((c) => c.total)) / 100) / 10 : null,
+    last: { court: l.court, total_s: Math.round(l.total / 100) / 10, encode_s: Math.round(l.encode / 100) / 10, wait_s: Math.round(l.wait / 100) / 10, encoder: l.encoder, at: new Date(l.at).toISOString() },
+  };
+}
+
 function enqueueEncode(fn) {
   const run = encodeChain.then(fn);
   encodeChain = run.catch(() => {});
@@ -1057,11 +1179,17 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
     const recordedAt = new Date().toISOString();
     const files = await snapshotWindow(courtKey, snapDir);
     const waited = Date.now();
+    let encStart = 0;
+    let encEnd = 0;
+    let encMode = clipEncoder;
     await enqueueEncode(async () => {
       busy = true;
+      encStart = Date.now();
       try {
         const mp4 = entryPath(clipId, "mp4");
+        encMode = clipEncoder;
         await encodeClip(mp4, files, rotation);
+        encEnd = Date.now();
         await buildThumbnail(mp4, entryPath(clipId, "jpg")).catch((err) => {
           log("thumbnail falhou (clip segue sem):", err.message ?? err);
         });
@@ -1073,7 +1201,9 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
         busy = false;
       }
     });
-    log(`clip gerado em ${Date.now() - t0}ms (${courtKey}; ${Math.round((Date.now() - waited) / 1000)}s na fila+geração)`);
+    clipTimes.push({ at: Date.now(), court: courtKey, total: Date.now() - t0, wait: encStart - waited, encode: encEnd - encStart, encoder: encMode });
+    if (clipTimes.length > 50) clipTimes.shift();
+    log(`clip pronto em ${((Date.now() - t0) / 1000).toFixed(1)}s (${courtKey}; fila ${((encStart - waited) / 1000).toFixed(1)}s, geração ${((encEnd - encStart) / 1000).toFixed(1)}s, ${encMode})`);
   } catch (err) {
     log("replay failed:", err.message ?? err);
     await removeEntry(clipId);
@@ -1943,17 +2073,20 @@ async function sendHeartbeat() {
     rss_mb: Math.round(process.memoryUsage().rss / 1048576),
     ...readPiHealth(),
     ...netSummary(),
+    clips: clipStats(),
+    encoder_test: encoderInfo.results ? { chosen: encoderInfo.chosen, results: encoderInfo.results, at: encoderInfo.at } : undefined,
+    hb: { last_ms: lastHbMs, slow: hbSlow, skipped: hbSkipped },
     events,
   };
   try {
-    const res = await edgeFetch("/edge/heartbeat", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const res = await edgeFetch(
+      "/edge/heartbeat",
+      { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) },
+      HEARTBEAT_TIMEOUT_MS,
+    );
     if (!res.ok) {
       log(`heartbeat ${res.status}: ${await res.text()}`);
-      return;
+      return false;
     }
     // Só tira da fila o que foi enviado; o que chegou durante o fetch fica pro próximo.
     pendingEvents = pendingEvents.slice(events.length);
@@ -1964,16 +2097,55 @@ async function sendHeartbeat() {
       void runCommands(reply.commands);
     }
     if (Date.now() >= nextUploadAt) void flushOutbox();
+    return true;
   } catch (err) {
     log("heartbeat falhou:", err.message ?? err);
+    return false;
   }
 }
 
+/*
+ * Sinal de vida no próprio relógio: o próximo é agendado ANTES de mandar o atual, então gerar/enviar
+ * replay (CPU e Wi‑Fi ocupados) não empurra a fila. Cada envio desiste em 20 s; falhou → tenta de novo em
+ * 15 s. Se o anterior ainda estiver no ar, pula (não acumula). (Antes: um envio lento — até 120 s —
+ * atrasava todos os seguintes; ensaio 14/12 viu 2 min sem sinal durante 2 replays.)
+ */
+const HEARTBEAT_TIMEOUT_MS = 20_000;
+const HEARTBEAT_RETRY_SEC = 15;
+let hbInFlight = false;
+let lastHbMs = null;
+let hbSlow = 0;
+let hbSkipped = 0;
 function startHeartbeat() {
+  let timer = null;
+  let nextAt = 0;
+  const schedule = (sec) => {
+    clearTimeout(timer);
+    nextAt = Date.now() + sec * 1000;
+    timer = setTimeout(() => void tick(), sec * 1000);
+  };
   const tick = async () => {
-    await sendHeartbeat();
-    const sec = Date.now() < fastUntil || runningCommands ? Math.min(FAST_HEARTBEAT_SEC, HEARTBEAT_SEC) : HEARTBEAT_SEC;
-    setTimeout(() => void tick(), sec * 1000);
+    const base = Date.now() < fastUntil || runningCommands ? Math.min(FAST_HEARTBEAT_SEC, HEARTBEAT_SEC) : HEARTBEAT_SEC;
+    schedule(base); // o próximo já está marcado antes de mandar este
+    if (hbInFlight) {
+      hbSkipped++;
+      return;
+    }
+    hbInFlight = true;
+    const t = Date.now();
+    let ok = false;
+    try {
+      ok = Boolean(await sendHeartbeat());
+    } finally {
+      hbInFlight = false;
+      lastHbMs = Date.now() - t;
+      if (lastHbMs > 10_000) {
+        hbSlow++;
+        log(`heartbeat lento: ${(lastHbMs / 1000).toFixed(1)}s`);
+      }
+    }
+    // falhou (rede, servidor lento): tenta de novo logo, sem esperar o ciclo inteiro
+    if (!ok && nextAt - Date.now() > HEARTBEAT_RETRY_SEC * 1000) schedule(HEARTBEAT_RETRY_SEC);
   };
   void tick();
 }
@@ -2215,6 +2387,9 @@ startKeyboard();
 startSerial();
 startHeartbeat();
 startUploadLoop();
+// autoteste do codificador (chip de vídeo × processador): depois do buffer esquentar, na fila de geração
+// (nunca ao mesmo tempo que um replay); resultado salvo por versão — só roda de novo quando o agent muda.
+setTimeout(() => void enqueueEncode(encoderSelfTest).catch((err) => log("autoteste do codificador:", err.message ?? err)), 45_000);
 
 log(`warming buffer ~${PRE_ROLL_SEC + 5}s...`);
 log("trigger: botão serial / UI local / POST /local/replay / Enter|Espaço|R");

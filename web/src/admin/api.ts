@@ -99,6 +99,20 @@ export type DevicePayload = {
   /** agent ≥ 0.8.0: interface por onde a internet sai e o Wi‑Fi conectado */
   uplink?: string;
   wifi?: { con: string; reserve: boolean; ssid: string | null; signal: number | null; freq: string | null; dbm: number | null };
+  /** agent ≥ 0.10.0: replays aceitos ainda sem clipe (fila) */
+  replays_pending?: number;
+  /** agent ≥ 0.11.0: tempos dos replays (última hora) e codificador escolhido pelo autoteste */
+  clips?: {
+    encoder: "sw" | "hw" | "hw2";
+    n_1h?: number;
+    avg_total_s?: number | null;
+    avg_encode_s?: number | null;
+    avg_wait_s?: number | null;
+    max_total_s?: number | null;
+    last?: { court: string; total_s: number; encode_s: number; wait_s: number; encoder: string; at: string };
+  };
+  encoder_test?: { chosen: string; at?: string; results: Record<string, { ok: boolean; ms?: number; why?: string }> };
+  hb?: { last_ms: number | null; slow: number; skipped: number };
 };
 
 export type CommandType =
