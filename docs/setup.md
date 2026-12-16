@@ -136,6 +136,8 @@ Códigos errados no mapa = `rf_ignore` / clip na quadra errada. Confira `cameras
 
 Firmware: `ENABLE_WIRE_BUTTON=0` (GPIO4 touch gerava `BTN` falso). Regravar após mudanças no `.ino`.
 
+**Não abra a porta do ESP na Pi** (`stty -F /dev/replay-button`, `screen`, `minicom`, `cat`): abrir a tty liga DTR/RTS e, nessa placa (CH9102 `1a86:55d4`), isso segura o ESP em reset — ele fica mudo até a vigia do agent dar o pulso (~35 s). Pelo mesmo motivo, **cada reinício do agent reinicia o ESP uma vez** (< 1 s sem botão); desde a 0.16.0 o “Gravar na Pi” não reinicia mais o agent. Pra ver o que o ESP manda, use o log do agent (`journalctl -u replay-agent | grep botão`) ou o painel (Pi › Resumo › Botão).
+
 **Regravar o ESP pelo notebook** (firmware atual: **1.1.0**, manda versão/tempo ligado/motivo de reset pro painel):
 1. Tire o ESP do USB da Pi (o painel pode avisar "botão sem sinal" enquanto isso).
 2. No notebook: `powershell -ExecutionPolicy Bypass -File firmware\button\gravar.ps1` — compila, pede pra ligar o ESP no USB, acha a porta nova, grava e confere a linha `INFO FW=1.1.0 …` (até 75 s). Porta já conhecida: `-Port COM5`. Travou em "Connecting...": segure o **BOOT** do ESP.

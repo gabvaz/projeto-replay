@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.17.0";
+const AGENT_VERSION = "0.17.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1759,6 +1759,8 @@ async function replayAndUpload(source, courtHint = null) {
 
 /**
  * CH9102/CP210x: ao abrir a tty o kernel ergue DTR e o ESP32 fica em reset.
+ * Por isso cada abertura da porta = 1 reinício do ESP (medido 16/12 com o firmware 1.1.0: reset POWERON, um só).
+ * Qualquer OUTRO programa que abra a porta (stty -a, screen, minicom) deixa o ESP mudo até a vigia soltar (~35 s).
  * Herda o fd no python (stdio[3]) e zera DTR/RTS no mesmo file description.
  */
 function releaseEspReset(fd) {
