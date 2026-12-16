@@ -97,3 +97,20 @@ test("ESP: firmware 1.2.0 manda RF (sinais ouvidos)", () => {
   A.noteEspInfo("INFO FW=1.1.0 UP=20 RESET=POWERON"); // 1.1.0 não manda RF
   assert.equal(A.espState().rf_heard, null);
 });
+
+test("runProc: processo sai mas um neto segura a saída → resolve em segundos (não trava o heartbeat)", async () => {
+  // o filho sai na hora; o neto herda o stdout e fica 20 s vivo: antes da 0.18.2 o "close" só vinha em 20 s
+  const code = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:['ignore','inherit','inherit'],detached:true}).unref();console.log('filho ok')";
+  const t0 = Date.now();
+  const r = await A.runProc(process.execPath, ["-e", code], { timeoutMs: 60_000 });
+  assert.ok(Date.now() - t0 < 8000, `demorou ${Date.now() - t0} ms`);
+  assert.equal(r.code, 0);
+  assert.match(r.out, /filho ok/);
+});
+
+test("runProc: estourou o tempo → mata e resolve", async () => {
+  const t0 = Date.now();
+  const r = await A.runProc(process.execPath, ["-e", "setTimeout(()=>{},60000)"], { timeoutMs: 500 });
+  assert.ok(Date.now() - t0 < 5000);
+  assert.notEqual(r.code, 0);
+});

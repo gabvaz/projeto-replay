@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.18.1";
+const AGENT_VERSION = "0.18.2";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -1846,7 +1846,11 @@ function startSerial() {
   // a vigia fica quieta; resume() reabre (o que reinicia o ESP já com o firmware novo).
   let paused = false;
   serialControl = {
-    pause: () => {
+    // Fecha o fd só DEPOIS do leitor parar (evento "close"): uma leitura ainda na fila do libuv, com o fd já
+    // fechado e o número reaproveitado por um processo novo, lê o pipe de outro (16/12: a saída do
+    // `tailscale status` foi parar no resultado do esptool e o heartbeat travou). O ESP manda HB a cada 10 s,
+    // então a leitura em andamento termina em até ~10 s; 15 s no máximo.
+    pause: async () => {
       paused = true;
       if (retryTimer) {
         clearTimeout(retryTimer);
@@ -1854,7 +1858,11 @@ function startSerial() {
       }
       const r = reader;
       reader = null; // antes do destroy: o "close" do leitor antigo não chama retry()
-      r?.destroy();
+      if (r && !r.closed) {
+        const stopped = new Promise((res) => r.once("close", res));
+        r.destroy();
+        await Promise.race([stopped, new Promise((res) => setTimeout(res, 15_000))]);
+      }
       if (portFd >= 0) {
         try {
           closeSync(portFd);
@@ -1927,15 +1935,31 @@ function startSerial() {
       wasConnected = false;
       if (!recover.step) pushSerial("serial_down", why || BUTTON_SERIAL);
     }
-    reader?.destroy();
+    // fd fechado só depois do leitor parar (ou 15 s): ver serialControl.pause (leitura na fila + fd reaproveitado)
+    const r = reader;
+    const fd = portFd;
     reader = null;
-    if (portFd >= 0) {
+    portFd = -1;
+    const closeFd = () => {
       try {
-        closeSync(portFd);
+        closeSync(fd);
       } catch {
         /* já fechado */
       }
-      portFd = -1;
+    };
+    if (fd >= 0 && r && !r.closed) {
+      let closed = false;
+      const once = () => {
+        if (closed) return;
+        closed = true;
+        closeFd();
+      };
+      r.once("close", once);
+      setTimeout(once, 15_000).unref?.();
+      r.destroy();
+    } else {
+      r?.destroy();
+      if (fd >= 0) closeFd();
     }
     if (paused) return; // gravando o firmware: quem reabre é o resume()
     retryTimer = setTimeout(() => {
@@ -2148,15 +2172,33 @@ function runProc(cmd, args, { timeoutMs = 60_000, input } = {}) {
       resolve({ code: -1, out: String(err.message ?? err) });
       return;
     }
-    const timer = setTimeout(() => proc.kill("SIGKILL"), timeoutMs);
+    // Sempre resolve (0.18.2): "close" espera os pipes fecharem e, se um pipe ficar preso (16/12: travou o
+    // heartbeat inteiro esperando o `tailscale status`), não viria nunca. Saiu ou estourou o tempo → resolve.
+    let done = false;
+    let grace = null;
+    const finish = (code) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      resolve({ code: code ?? -1, out });
+    };
+    const timer = setTimeout(() => {
+      proc.kill("SIGKILL");
+      grace = setTimeout(() => finish(-1), 2000);
+    }, timeoutMs);
     proc.stdout.on("data", (d) => (out += d));
     proc.stderr.on("data", (d) => (out += d));
-    proc.on("error", (err) => (out += String(err.message ?? err)));
-    if (input) proc.stdin.end(input);
-    proc.on("close", (code) => {
-      clearTimeout(timer);
-      resolve({ code: code ?? -1, out });
+    proc.on("error", (err) => {
+      out += String(err.message ?? err);
+      grace ??= setTimeout(() => finish(-1), 2000);
     });
+    if (input) proc.stdin.end(input);
+    proc.on("exit", (code) => {
+      clearTimeout(grace);
+      grace = setTimeout(() => finish(code), 3000);
+    });
+    proc.on("close", (code) => finish(code));
   });
 }
 
@@ -2498,7 +2540,7 @@ async function runCommand(cmd) {
         await waitReplays(40_000);
         await writeFile(path.join(STATE_DIR, "esp.bin"), bin, { mode: 0o600 });
         buttonRecovering = true; // sem aviso de "botão sem sinal" enquanto grava
-        serialControl.pause();
+        await serialControl.pause();
         await new Promise((r) => setTimeout(r, 500));
         let r;
         try {
@@ -3223,6 +3265,10 @@ let hbInFlight = false;
 let lastHbMs = null;
 let hbSlow = 0;
 let hbSkipped = 0;
+/** Heartbeat em andamento há mais que isso = travado → o agent se reinicia (systemd sobe de novo). */
+const HB_STUCK_MS = 3 * 60_000;
+let hbStartedAt = 0;
+
 function startHeartbeat() {
   let timer = null;
   let nextAt = 0;
@@ -3239,9 +3285,17 @@ function startHeartbeat() {
     schedule(base); // o próximo já está marcado antes de mandar este
     if (hbInFlight) {
       hbSkipped++;
+      // Preso (0.18.2): o fetch tem timeout, então só fica aqui se algo dentro travou de vez (16/12: Pi
+      // "offline" com o agent vivo). Reiniciar o agent é o que resolve: o systemd sobe de novo em 3 s.
+      if (Date.now() - hbStartedAt > HB_STUCK_MS) {
+        log(`heartbeat preso há ${Math.round((Date.now() - hbStartedAt) / 1000)} s — reiniciando o agent`);
+        pushEvent("boot", "reinício: heartbeat preso");
+        void saveEvents().finally(() => hardExit());
+      }
       return;
     }
     hbInFlight = true;
+    hbStartedAt = Date.now();
     const t = Date.now();
     let ok = false;
     try {
@@ -3487,7 +3541,7 @@ process.on("unhandledRejection", (err) => {
 });
 
 /** Testes (`npm test`) importam o agent pra testar as funções puras: nada liga. */
-export { noteEspInfo, espState, parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
+export { runProc, noteEspInfo, espState, parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
 const TEST_MODE = process.env.LOOP_AGENT_TEST === "1";
 
 if (!EDGE_TOKEN && !TEST_MODE) {
