@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.18.0";
+const AGENT_VERSION = "0.18.1";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -2513,6 +2513,13 @@ async function runCommand(cmd) {
         const now = espInfo?.fw ?? null;
         const ok = r.code === 0 && now === fw.version;
         const old = /uso: loop-ctl/.test(r.out);
+        // o que o esptool disse: do log que o loop-ctl grava (16/12 a saída do sudo veio misturada com outro processo)
+        const flog = await readFile("/var/lib/loop-ctl/esp-flash.log", "utf8").catch(() => "");
+        const said = flog
+          .split("\n")
+          .filter((l) => /Chip is|MAC:|Wrote|verified|Hard resetting|rror|Failed|fatal|tentativa/.test(l))
+          .slice(-12)
+          .join("\n");
         const head = old
           ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo"
           : ok
@@ -2520,7 +2527,7 @@ async function runCommand(cmd) {
             : r.code === 0
               ? `gravou, mas o ESP voltou dizendo ${now ?? "nada"} (esperado ${fw.version})`
               : `falhou ao gravar (${before} continua)`;
-        return commandResult(id, ok, `${head}\n${r.out.trim().slice(-1500)}`);
+        return commandResult(id, ok, `${head}${old ? "" : ` (loop-ctl saiu com ${r.code})`}\n${said || r.out.trim().slice(-600)}`);
       }
       case "live": {
         if (args.action === "link") {

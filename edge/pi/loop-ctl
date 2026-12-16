@@ -63,6 +63,8 @@ case "${1:-}" in
   esp-flash)
     # Firmware do botão (ESP32) vindo do deploy (comando esp_flash). O agent solta a porta antes e reabre depois.
     # esptool do Debian (apt, só na 1ª vez). Grava só o app (0x10000): bootloader/partições ficam (mesmo core).
+    # --no-stub: o pacote do Debian vem sem o "stub flasher" (blob fechado, tirado pelo dfsg); grava pelo
+    # carregador da ROM do ESP32 (suporta compressão, troca de baud e conferência MD5). Medido 16/12.
     BIN=/var/lib/replay/esp.bin
     [[ -f "$BIN" ]] || { echo "sem $BIN" >&2; exit 2; }
     PORT=$(readlink -f /dev/replay-button 2>/dev/null || true)
@@ -82,11 +84,11 @@ case "${1:-}" in
     log "esp-flash $(sha256sum "$BIN" | cut -c1-12)"
     FLOG=/var/lib/loop-ctl/esp-flash.log
     rc=0
-    timeout 240 "$ET" --chip esp32 --port "$PORT" --baud 460800 --before default_reset --after hard_reset write_flash 0x10000 "$BIN" >"$FLOG" 2>&1 || rc=$?
+    timeout 240 "$ET" --chip esp32 --port "$PORT" --baud 460800 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >"$FLOG" 2>&1 || rc=$?
     if (( rc != 0 )); then
       echo "1ª tentativa falhou (rc=$rc); tentando mais devagar (115200)…"
       rc=0
-      timeout 300 "$ET" --chip esp32 --port "$PORT" --baud 115200 --before default_reset --after hard_reset write_flash 0x10000 "$BIN" >>"$FLOG" 2>&1 || rc=$?
+      timeout 300 "$ET" --chip esp32 --port "$PORT" --baud 115200 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >>"$FLOG" 2>&1 || rc=$?
     fi
     grep -aE "Chip is|MAC:|Wrote|verified|Hard resetting|rror|Failed|fatal" "$FLOG" | tail -12
     rm -f "$BIN"
