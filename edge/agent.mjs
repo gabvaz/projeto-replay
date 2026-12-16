@@ -40,6 +40,7 @@ import {
   writeSync,
   readdirSync,
   readFileSync,
+  writeFileSync,
   statfsSync,
   constants as fsConstants,
   realpathSync,
@@ -85,7 +86,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.18.2";
+const AGENT_VERSION = "0.18.3";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -326,6 +327,11 @@ function noteRf(code, { learn = false } = {}) {
   const rf = String(code).trim();
   if (!rf) return;
   buttonsLast.set(rf, Date.now());
+  if (buttonsLast.size > 300) {
+    // ruído de 433 MHz / controles dos vizinhos: guarda os 200 mais recentes (+ os cadastrados)
+    const keep = [...buttonsLast.entries()].sort((a, b) => b[1] - a[1]).slice(0, 200);
+    for (const k of [...buttonsLast.keys()]) if (!buttonMap.has(k) && !keep.some(([x]) => x === k)) buttonsLast.delete(k);
+  }
   buttonsLastDirty = true;
   recentRf.unshift({ rf, at: new Date().toISOString(), court_key: buttonMap.get(rf) ?? null });
   if (recentRf.length > MAX_RECENT_RF) recentRf.length = MAX_RECENT_RF;
@@ -924,7 +930,8 @@ async function reloadCameras() {
   for (const [rf, court_key] of buttons) buttonMap.set(rf, court_key);
   applyCamState();
 
-  for (const dir of removedDirs) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  // câmera legada (sem cameras.json) grava direto em BUFFER_ROOT: nunca apagar a raiz (tem a _fila)
+  for (const dir of removedDirs) if (path.resolve(dir) !== path.resolve(BUFFER_ROOT)) await rm(dir, { recursive: true, force: true }).catch(() => {});
   for (const k of [...restart, ...added]) {
     buffers.set(k, newBufferState());
     await clearBuffer(k);
@@ -1712,7 +1719,8 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
       try {
         const mp4 = entryPath(clipId, "mp4");
         encMode = clipEncoder;
-        const camNow = camByCourt(courtKey);
+        // câmera removida a quente com este replay na fila: usa a do aperto, nunca a 1ª da lista
+        const camNow = camExact(courtKey) ?? cam;
         aspect = OUTPUT_FORMAT === "story" ? normFormat(camNow?.format) : "16:9";
         await encodeClip(mp4, files, rotation, { audio: Boolean(camNow?.audio), crop: camNow?.crop, format: aspect });
         encEnd = Date.now();
@@ -1846,10 +1854,10 @@ function startSerial() {
   // a vigia fica quieta; resume() reabre (o que reinicia o ESP já com o firmware novo).
   let paused = false;
   serialControl = {
-    // Fecha o fd só DEPOIS do leitor parar (evento "close"): uma leitura ainda na fila do libuv, com o fd já
-    // fechado e o número reaproveitado por um processo novo, lê o pipe de outro (16/12: a saída do
-    // `tailscale status` foi parar no resultado do esptool e o heartbeat travou). O ESP manda HB a cada 10 s,
-    // então a leitura em andamento termina em até ~10 s; 15 s no máximo.
+    // Quem fecha o fd é o destroy() do leitor (mesmo com autoClose:false), depois da leitura em andamento
+    // terminar. NUNCA closeSync com leitor vivo: era um 2º close no mesmo número — já reaproveitado por outro
+    // pipe — que fechava o pipe de outro processo (16/12: saída do `tailscale status` no resultado do esptool
+    // e heartbeat travado). O ESP manda HB a cada 10 s: a leitura termina em até ~10 s; espera 15 s no máximo.
     pause: async () => {
       paused = true;
       if (retryTimer) {
@@ -1858,18 +1866,21 @@ function startSerial() {
       }
       const r = reader;
       reader = null; // antes do destroy: o "close" do leitor antigo não chama retry()
-      if (r && !r.closed) {
-        const stopped = new Promise((res) => r.once("close", res));
-        r.destroy();
-        await Promise.race([stopped, new Promise((res) => setTimeout(res, 15_000))]);
-      }
-      if (portFd >= 0) {
+      const fd = portFd;
+      portFd = -1;
+      if (r) {
+        if (!r.closed) {
+          const stopped = new Promise((res) => r.once("close", () => res(true)));
+          r.destroy();
+          const ok = await Promise.race([stopped, new Promise((res) => setTimeout(() => res(false), 15_000))]);
+          if (!ok) log("botão: a leitura da porta não terminou em 15 s (ESP mudo?) — gravando mesmo assim");
+        }
+      } else if (fd >= 0) {
         try {
-          closeSync(portFd);
+          closeSync(fd); // sem leitor: ninguém mais fecha
         } catch {
           /* já fechado */
         }
-        portFd = -1;
       }
       wasConnected = false;
       log("botão: porta solta pra gravar o firmware do ESP");
@@ -1935,31 +1946,19 @@ function startSerial() {
       wasConnected = false;
       if (!recover.step) pushSerial("serial_down", why || BUTTON_SERIAL);
     }
-    // fd fechado só depois do leitor parar (ou 15 s): ver serialControl.pause (leitura na fila + fd reaproveitado)
+    // Com leitor, quem fecha o fd é o destroy() (quando a leitura em andamento terminar): nunca closeSync
+    // junto — 2º close no mesmo número, já reaproveitado por outro processo (ver serialControl.pause).
     const r = reader;
     const fd = portFd;
     reader = null;
     portFd = -1;
-    const closeFd = () => {
+    if (r) r.destroy();
+    else if (fd >= 0) {
       try {
         closeSync(fd);
       } catch {
         /* já fechado */
       }
-    };
-    if (fd >= 0 && r && !r.closed) {
-      let closed = false;
-      const once = () => {
-        if (closed) return;
-        closed = true;
-        closeFd();
-      };
-      r.once("close", once);
-      setTimeout(once, 15_000).unref?.();
-      r.destroy();
-    } else {
-      r?.destroy();
-      if (fd >= 0) closeFd();
     }
     if (paused) return; // gravando o firmware: quem reabre é o resume()
     retryTimer = setTimeout(() => {
@@ -2195,8 +2194,9 @@ function runProc(cmd, args, { timeoutMs = 60_000, input } = {}) {
     });
     if (input) proc.stdin.end(input);
     proc.on("exit", (code) => {
+      // o "close" normal vem em milissegundos; 10 s cobre o loop de eventos ocupado (spawnSync do heartbeat)
       clearTimeout(grace);
-      grace = setTimeout(() => finish(code), 3000);
+      grace = setTimeout(() => finish(code), 10_000);
     });
     proc.on("close", (code) => finish(code));
   });
@@ -3287,15 +3287,16 @@ function startHeartbeat() {
       hbSkipped++;
       // Preso (0.18.2): o fetch tem timeout, então só fica aqui se algo dentro travou de vez (16/12: Pi
       // "offline" com o agent vivo). Reiniciar o agent é o que resolve: o systemd sobe de novo em 3 s.
-      if (Date.now() - hbStartedAt > HB_STUCK_MS) {
-        log(`heartbeat preso há ${Math.round((Date.now() - hbStartedAt) / 1000)} s — reiniciando o agent`);
+      // performance.now(): não pula quando o NTP acerta a hora (Pi sem relógio próprio)
+      if (performance.now() - hbStartedAt > HB_STUCK_MS) {
+        log(`heartbeat preso há ${Math.round((performance.now() - hbStartedAt) / 1000)} s — reiniciando o agent`);
         pushEvent("boot", "reinício: heartbeat preso");
         void saveEvents().finally(() => hardExit());
       }
       return;
     }
     hbInFlight = true;
-    hbStartedAt = Date.now();
+    hbStartedAt = performance.now();
     const t = Date.now();
     let ok = false;
     try {
@@ -3518,7 +3519,13 @@ function hardExit() {
 function shutdown() {
   log("shutdown");
   stopping = true;
-  saveButtonsLast();
+  if (buttonsLastDirty) {
+    try {
+      writeFileSync(BUTTONS_LAST_FILE(), JSON.stringify(Object.fromEntries([...buttonsLast.entries()].sort((a, b) => b[1] - a[1]).slice(0, 50))));
+    } catch {
+      /* sem disco: perde só o último aperto */
+    }
+  }
   for (const state of buffers.values()) {
     if (state.proc && !state.proc.killed) state.proc.kill("SIGTERM");
   }

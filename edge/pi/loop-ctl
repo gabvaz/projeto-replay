@@ -64,7 +64,9 @@ case "${1:-}" in
     # Firmware do botão (ESP32) vindo do deploy (comando esp_flash). O agent solta a porta antes e reabre depois.
     # esptool do Debian (apt, só na 1ª vez). Grava só o app (0x10000): bootloader/partições ficam (mesmo core).
     # --no-stub: o pacote do Debian vem sem o "stub flasher" (blob fechado, tirado pelo dfsg); grava pelo
-    # carregador da ROM do ESP32 (suporta compressão, troca de baud e conferência MD5). Medido 16/12.
+    # carregador da ROM do ESP32 (suporta compressão, troca de baud e conferência MD5). Medido 16/12: 9 s.
+    # Tempo total ≤ 150 (apt) + 90 + 120 = 360 s < 420 s que o agent espera: o agent só reabre a porta
+    # depois que o esptool saiu (senão o pulso de reset e o leitor do agent estragariam a gravação).
     BIN=/var/lib/replay/esp.bin
     [[ -f "$BIN" ]] || { echo "sem $BIN" >&2; exit 2; }
     PORT=$(readlink -f /dev/replay-button 2>/dev/null || true)
@@ -74,9 +76,12 @@ case "${1:-}" in
       echo "instalando o esptool (apt, só na 1ª vez)…"
       APTLOG=/var/lib/loop-ctl/esptool-apt.log
       export DEBIAN_FRONTEND=noninteractive
-      if ! apt-get install -y --no-install-recommends esptool >"$APTLOG" 2>&1; then
-        apt-get update >>"$APTLOG" 2>&1 || true
-        apt-get install -y --no-install-recommends esptool >>"$APTLOG" 2>&1 || { tail -5 "$APTLOG"; rm -f "$BIN"; exit 4; }
+      apt_deadline=$(( $(date +%s) + 150 ))
+      if ! timeout 120 apt-get install -y --no-install-recommends esptool >"$APTLOG" 2>&1; then
+        left=$(( apt_deadline - $(date +%s) )); (( left < 10 )) && left=10
+        timeout "$left" apt-get update >>"$APTLOG" 2>&1 || true
+        left=$(( apt_deadline - $(date +%s) )); (( left < 10 )) && left=10
+        timeout "$left" apt-get install -y --no-install-recommends esptool >>"$APTLOG" 2>&1 || { tail -5 "$APTLOG"; echo "não deu pra instalar o esptool agora; tente de novo"; rm -f "$BIN"; exit 4; }
       fi
       ET=$(command -v esptool || command -v esptool.py || true)
       [[ -n "$ET" ]] || { echo "o esptool não ficou disponível"; rm -f "$BIN"; exit 4; }
@@ -84,13 +89,13 @@ case "${1:-}" in
     log "esp-flash $(sha256sum "$BIN" | cut -c1-12)"
     FLOG=/var/lib/loop-ctl/esp-flash.log
     rc=0
-    timeout 240 "$ET" --chip esp32 --port "$PORT" --baud 460800 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >"$FLOG" 2>&1 || rc=$?
+    timeout 90 "$ET" --chip esp32 --port "$PORT" --baud 460800 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >"$FLOG" 2>&1 || rc=$?
     if (( rc != 0 )); then
       echo "1ª tentativa falhou (rc=$rc); tentando mais devagar (115200)…"
       rc=0
-      timeout 300 "$ET" --chip esp32 --port "$PORT" --baud 115200 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >>"$FLOG" 2>&1 || rc=$?
+      timeout 120 "$ET" --chip esp32 --port "$PORT" --baud 115200 --before default_reset --after hard_reset --no-stub write_flash 0x10000 "$BIN" >>"$FLOG" 2>&1 || rc=$?
     fi
-    grep -aE "Chip is|MAC:|Wrote|verified|Hard resetting|rror|Failed|fatal" "$FLOG" | tail -12
+    grep -aE "Chip is|MAC:|Wrote|verified|Hard resetting|rror|Failed|fatal" "$FLOG" | tail -12 || true  # sem nada no log: não derruba (pipefail)
     rm -f "$BIN"
     log "esp-flash rc=$rc"
     exit $rc
@@ -320,16 +325,18 @@ elif action == "switch":
     prev_name = nm("-g", "connection.id", "con", "show", prev_uuid).stdout.strip() if prev_uuid else ""
     dev = (prev[0][2] if prev and prev[0][2] else "wlan0")
     def internet():
-        r = subprocess.run(["curl", "-fsS", "-m", "6", "--interface", dev, "-o", "/dev/null", "https://loopreplay.com.br/api/health"], capture_output=True)
+        r = subprocess.run(["curl", "-fsS", "-m", "5", "--interface", dev, "-o", "/dev/null", "https://loopreplay.com.br/api/health"], capture_output=True)
         return r.returncode == 0
+    # pior caso: 45 (entrar) + 60 (testar) + 45 (voltar) = 150 s < 200 s que o agent espera
     up = nm("--wait", "45", "con", "up", "uuid", uuid)
     ok = False
     if up.returncode == 0:
-        for _ in range(12):
+        until = time.monotonic() + 60
+        while time.monotonic() < until:
             if internet():
                 ok = True
                 break
-            time.sleep(5)
+            time.sleep(min(5, max(0, until - time.monotonic())))
     if ok:
         print(f"Pi conectada em “{name}” com internet" + (f" (antes: “{prev_name}”)" if prev_name else ""))
         sys.exit(0)

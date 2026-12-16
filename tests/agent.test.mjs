@@ -103,7 +103,7 @@ test("runProc: processo sai mas um neto segura a saída → resolve em segundos 
   const code = "require('child_process').spawn(process.execPath,['-e','setTimeout(()=>{},20000)'],{stdio:['ignore','inherit','inherit'],detached:true}).unref();console.log('filho ok')";
   const t0 = Date.now();
   const r = await A.runProc(process.execPath, ["-e", code], { timeoutMs: 60_000 });
-  assert.ok(Date.now() - t0 < 8000, `demorou ${Date.now() - t0} ms`);
+  assert.ok(Date.now() - t0 < 14_000, `demorou ${Date.now() - t0} ms`); // folga de 10 s depois do exit (o neto vive 20 s)
   assert.equal(r.code, 0);
   assert.match(r.out, /filho ok/);
 });
