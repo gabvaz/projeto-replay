@@ -267,7 +267,8 @@ function noteEspInfo(line) {
       .filter((p) => p.length === 2),
   );
   const up = Number(kv.UP);
-  if (!Number.isFinite(up)) return;
+  // linha cortada por um reset do ESP no meio (vem colada no texto de boot da ROM): descarta
+  if (!Number.isFinite(up) || !/^[0-9.]{1,20}$/.test(kv.FW ?? "") || !/^[A-Z_]{1,20}$/.test(kv.RESET ?? "")) return;
   const prev = espInfo;
   const rebooted = Boolean(prev && up < prev.up_s + (Date.now() - prev.at) / 1000 - 30);
   espInfo = {

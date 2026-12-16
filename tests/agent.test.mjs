@@ -87,5 +87,6 @@ test("ESP: INFO do firmware 1.1.0 e reinício detectado pelo tempo ligado", () =
   e = A.espState();
   assert.deepEqual({ reset: e.reset, reboots: e.reboots }, { reset: "BROWNOUT", reboots: 1 });
   A.noteEspInfo("INFO lixo"); // sem UP: ignora
+  A.noteEspInfo("INFO FW=1.1.0 UP=0 RESET=POWERON\uFFFDETS JUL 29 2019"); // cortada por reset (visto na Pi 16/12)
   assert.equal(A.espState().reset, "BROWNOUT");
 });
