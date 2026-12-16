@@ -16,7 +16,20 @@ import { CropModal, cropLabel, type Crop as CropCfg } from "./crop";
  */
 
 type CamCfg = { court_key: string; rtsp: string; rotation?: number; mac?: string | null; [k: string]: unknown };
-type Cfg = { cameras: CamCfg[]; buttons: { rf: string; court_key: string }[] };
+/** name: apelido do controle (ex.: "Controle azul") — opcional, só pro painel. */
+type Cfg = { cameras: CamCfg[]; buttons: { rf: string; court_key: string; name?: string }[] };
+
+/** Botão sem aperto há mais que isso = suspeito (pilha fraca, controle perdido). */
+const BUTTON_STALE_DAYS = 3;
+
+/** "há 5 min", "há 3 h", "há 4 dias" — último aperto ouvido pela Pi (agent ≥ 0.17.0). */
+function pressAgo(iso: string | null | undefined): { text: string; stale: boolean } | null {
+  if (iso === undefined) return null;
+  if (iso === null) return { text: "nunca apertado", stale: true };
+  const s = (Date.now() - Date.parse(iso)) / 1000;
+  const text = s < 90 ? "agora" : s < 3600 ? `há ${Math.round(s / 60)} min` : s < 86400 * 2 ? `há ${Math.round(s / 3600)} h` : `há ${Math.round(s / 86400)} dias`;
+  return { text, stale: s > BUTTON_STALE_DAYS * 86400 };
+}
 type ScanDevice = {
   ip: string;
   mac: string | null;
@@ -170,6 +183,33 @@ export function bufferInfo(p: DeviceRow["last_payload"] | undefined): { text: st
   return { text: p.buffer_alive ? `${p.segments ?? 0} seg.` : "parado", bad: !p.buffer_alive, down: [] };
 }
 
+/** Motivo do último reset do ESP (firmware ≥ 1.1.0), em português. */
+const ESP_RESET: Record<string, string> = {
+  POWERON: "ligou na energia",
+  EXT: "reset pelo pino EN (vigia da Pi)",
+  SW: "reinício por software",
+  PANIC: "travou (erro no firmware)",
+  INT_WDT: "travou (watchdog)",
+  TASK_WDT: "travou (watchdog)",
+  WDT: "travou (watchdog)",
+  BROWNOUT: "queda de tensão na energia",
+  DEEPSLEEP: "acordou do sono",
+  SDIO: "reset via SDIO",
+  UNKNOWN: "motivo desconhecido",
+};
+
+/** "firmware 1.1.0 · ligado há 3 h · último reset: ligou na energia" — ou o aviso de firmware antigo. */
+export function espText(p: DeviceRow["last_payload"] | undefined): { line: string; bad: boolean } | null {
+  if (!p || !agentAtLeast(p.agent_version, "0.17.0") || p.button_alive === undefined) return null;
+  const e = p.esp;
+  if (!e) return { line: "firmware antigo (sem versão) — regravar pelo notebook pra ver versão e motivo de reset", bad: false };
+  const h = e.up_s / 3600;
+  const up = h < 1 ? `${Math.round(e.up_s / 60)} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} dias`;
+  const reset = ESP_RESET[e.reset ?? ""] ?? e.reset ?? "?";
+  const bad = /^(PANIC|INT_WDT|TASK_WDT|WDT|BROWNOUT)$/.test(e.reset ?? "");
+  return { line: `firmware ${e.fw ?? "?"} · ligado há ${up} · último reset: ${reset}${e.reboots ? ` · reiniciou ${e.reboots}x desde o agent` : ""}`, bad };
+}
+
 export const tsSiteOf = (d: { last_payload?: DeviceRow["last_payload"] } | undefined | null) =>
   d?.last_payload?.ts?.on && d.last_payload.ts.approved ? d.last_payload.ts.site : null;
 export const camPageHint = (tsSite?: number | null) =>
@@ -212,7 +252,9 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
   const courts = venue.data?.courts ?? [];
   const courtName = (key: string) => courts.find((c) => c.public_key === key)?.name ?? key;
 
-  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string; config?: string; video?: string }>({});
+  const [ids, setIds] = useState<{ read?: string; scan?: string; test?: string; save?: string; learn?: string; clip?: string; config?: string; video?: string; btntest?: string }>({});
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const lastPress = device.last_payload?.buttons_last;
   const [learnCourt, setLearnCourt] = useState("");
   const [clipCourt, setClipCourt] = useState("");
   const [learnNote, setLearnNote] = useState("");
@@ -410,6 +452,22 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
     setLearnNote(`Botão ${rf} → “${courtName(learnCourt)}”${prev ? ` (era de “${courtName(prev)}”)` : ""}. Clique em Gravar na Pi.`);
   }, [learnCmd?.id, learnCmd?.status]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  function renameButton(rf: string, name: string) {
+    if (!cfg) return;
+    const clean = name.trim().slice(0, 40);
+    setCfg({ ...cfg, buttons: cfg.buttons.map((b) => (b.rf === rf ? { ...b, name: clean || undefined } : b)) });
+    setDirty(true);
+    setRenaming(null);
+  }
+
+  /* ---- testar botão: escuta o próximo aperto (mesmo comando do cadastro) e diz de qual quadra ele é */
+  const btnTestCmd = byId(ids.btntest);
+  const btnTest = btnTestCmd && (btnTestCmd.status === "done" || btnTestCmd.status === "failed") ? parse<LearnResult>(btnTestCmd.output) : null;
+  const btnLabel = (rf: string) => {
+    const b = cfg?.buttons.find((x) => x.rf === rf);
+    return b?.name ? `“${b.name}” (${rf})` : rf;
+  };
+
   function removeButton(rf: string) {
     if (!cfg) return;
     setCfg({ ...cfg, buttons: cfg.buttons.filter((b) => b.rf !== rf) });
@@ -574,7 +632,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
         <div className="-mt-4 flex flex-col gap-1">
           <StatusLine cmd={saveCmd} waiting="Gravando…" />
           {saveCmd?.status === "failed" && <ErrorNote>{saveCmd.output || "falhou"}</ErrorNote>}
-          {saveCmd?.status === "done" && <p className="text-xs text-ready">Gravado. A Pi reiniciou o agent com as câmeras novas.</p>}
+          {saveCmd?.status === "done" && <p className="text-xs text-ready">Gravado. {saveCmd.output}</p>}
           {send.error && <ErrorNote>{errorText(send.error)}</ErrorNote>}
         </div>
       )}
@@ -584,6 +642,16 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
         title={cfg ? `Câmeras na Pi (${cfg.cameras.length})` : "Câmeras na Pi"}
         description="Leitura do cameras.json da Pi. Alterações valem depois de “Gravar na Pi”. O link “Página” abre a configuração da câmera."
         actions={
+          <div className="flex flex-wrap gap-2">
+          <Button
+            size="sm"
+            variant="ghost"
+            title="Escuta o próximo botão apertado (60 s) e diz de qual quadra ele é. Botão cadastrado gera um replay de verdade."
+            disabled={busy(btnTestCmd)}
+            onClick={() => send.mutate({ type: "rf_learn", slot: "btntest" })}
+          >
+            <Radio className="size-3.5" /> Testar botão
+          </Button>
           <Button
             size="sm"
             variant="ghost"
@@ -595,9 +663,23 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
           >
             <RefreshCw className="size-3.5" /> Ler da Pi
           </Button>
+          </div>
         }
       >
         <StatusLine cmd={readCmd} waiting="Lendo…" />
+        {btnTestCmd && (
+          <div className="flex flex-col gap-1">
+            {btnTestCmd.status === "pending" && <p className="text-xs text-amber-300">Preparando pra escutar o botão (até 1 min)…</p>}
+            {btnTestCmd.status === "sent" && <p className="text-sm font-semibold text-sky-300">Aperte agora qualquer botão (60 s).</p>}
+            {btnTest && !btnTest.ok && <ErrorNote>{btnTest.reason ?? "falhou"}</ErrorNote>}
+            {btnTest?.ok && btnTest.rf && (
+              <p className={`text-sm ${btnTest.court_key ? "text-ready" : "text-amber-300"}`}>
+                Botão {btnLabel(btnTest.rf)}{" "}
+                {btnTest.court_key ? <>→ quadra <strong>{courtName(btnTest.court_key)}</strong> (gerou um replay)</> : "não está cadastrado nesta Pi"}
+              </p>
+            )}
+          </div>
+        )}
         {!cfg ? (
           <Panel>
             <p className="text-sm text-zinc-400">Clique em “Ler da Pi” pra ver e editar as câmeras.</p>
@@ -705,15 +787,36 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                   <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
                     <span className="text-xs font-semibold text-zinc-500">Botões</span>
                     {btns.length === 0 && <span className="text-xs text-amber-300">nenhum</span>}
-                    {btns.map((b) => (
-                      <span key={b.rf} className="inline-flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-mono text-[11px] text-zinc-300">
-                        <Radio className="size-3 text-zinc-500" />
-                        {b.rf}
-                        <button type="button" aria-label={`Remover botão ${b.rf}`} className="text-zinc-500 hover:text-red-300" onClick={() => removeButton(b.rf)}>
-                          <X className="size-3" />
-                        </button>
-                      </span>
-                    ))}
+                    {btns.map((b) => {
+                      const last = pressAgo(lastPress ? (lastPress[b.rf] ?? null) : undefined);
+                      return renaming === b.rf ? (
+                        <form
+                          key={b.rf}
+                          className="inline-flex items-center gap-1"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            renameButton(b.rf, String(new FormData(e.currentTarget).get("name") ?? ""));
+                          }}
+                        >
+                          <input name="name" autoFocus defaultValue={b.name ?? ""} placeholder={`nome do botão ${b.rf}`} maxLength={40} className={`${inputCls} w-40 py-0.5 text-xs`} onBlur={(e) => renameButton(b.rf, e.target.value)} />
+                        </form>
+                      ) : (
+                        <span
+                          key={b.rf}
+                          className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] ${last?.stale ? "border-warn/50 text-amber-200" : "border-line text-zinc-300"}`}
+                          title={`Código ${b.rf}${last ? ` · último aperto: ${last.text}` : ""}`}
+                        >
+                          <Radio className="size-3 text-zinc-500" />
+                          <button type="button" className={b.name ? "font-medium hover:underline" : "font-mono hover:underline"} title="Dar um nome a este botão" onClick={() => setRenaming(b.rf)}>
+                            {b.name || b.rf}
+                          </button>
+                          {last && <span className={last.stale ? "text-amber-300" : "text-zinc-500"}>· {last.text}</span>}
+                          <button type="button" aria-label={`Remover botão ${b.rf}`} className="text-zinc-500 hover:text-red-300" onClick={() => removeButton(b.rf)}>
+                            <X className="size-3" />
+                          </button>
+                        </span>
+                      );
+                    })}
                     <Button
                       size="sm"
                       variant="ghost"

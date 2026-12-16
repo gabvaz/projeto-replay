@@ -72,7 +72,7 @@ export function EquipmentTable({ items, showVenue = true }: { items: EquipmentRo
               {showVenue && (
                 <td>
                   {e.venue_id ? (
-                    <Link to={`/painel/arenas/${e.venue_id}`} className="hover:text-white">
+                    <Link to={`/painel-antigo/arenas/${e.venue_id}`} className="hover:text-white">
                       {e.venue_name}
                     </Link>
                   ) : (

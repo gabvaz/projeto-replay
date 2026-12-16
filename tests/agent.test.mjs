@@ -75,3 +75,17 @@ test("redactRtsp: senha nunca aparece", () => {
   assert.equal(A.redactRtsp("rtsp://admin:S3nh%40!@10.0.0.2:554/x"), "rtsp://admin:***@10.0.0.2:554/x");
   assert.equal(A.redactRtsp("erro em RTSP://u:x@h/a e rtsp://v:y@h/b"), "erro em RTSP://u:***@h/a e rtsp://v:***@h/b");
 });
+
+test("ESP: INFO do firmware 1.1.0 e reinício detectado pelo tempo ligado", () => {
+  A.noteEspInfo("INFO FW=1.1.0 UP=100 RESET=POWERON");
+  let e = A.espState();
+  assert.deepEqual({ fw: e.fw, reset: e.reset, reboots: e.reboots }, { fw: "1.1.0", reset: "POWERON", reboots: 0 });
+  assert.ok(e.up_s >= 100 && e.up_s < 105);
+  A.noteEspInfo("INFO FW=1.1.0 UP=160 RESET=POWERON"); // 60 s depois (relógio do teste não andou: tolera 30 s)
+  assert.equal(A.espState().reboots, 0);
+  A.noteEspInfo("INFO FW=1.1.0 UP=3 RESET=BROWNOUT");
+  e = A.espState();
+  assert.deepEqual({ reset: e.reset, reboots: e.reboots }, { reset: "BROWNOUT", reboots: 1 });
+  A.noteEspInfo("INFO lixo"); // sem UP: ignora
+  assert.equal(A.espState().reset, "BROWNOUT");
+});

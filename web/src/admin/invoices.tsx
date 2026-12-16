@@ -102,7 +102,7 @@ export function InvoiceTable({ invoices, showVenue = false }: { invoices: Invoic
             <tr key={inv.id}>
               {showVenue && (
                 <td>
-                  <Link to={`/painel/arenas/${inv.venue_id}`} className="font-semibold hover:text-white">
+                  <Link to={`/painel-antigo/arenas/${inv.venue_id}`} className="font-semibold hover:text-white">
                     {inv.venue_name}
                   </Link>
                 </td>

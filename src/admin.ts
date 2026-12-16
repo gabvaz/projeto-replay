@@ -722,6 +722,26 @@ admin.get("/devices/:id/events", async (c) => {
   return c.json({ events: events.results, alerts: alerts.results });
 });
 
+/**
+ * Histórico pros gráficos do painel (Pi › Resumo): sinal do Wi‑Fi, RAM livre, temperatura e tempo do replay,
+ * do histórico de heartbeats (1 a cada HEARTBEAT_HISTORY_MIN + anomalias; 7 dias). Só os números, já extraídos.
+ */
+admin.get("/devices/:id/history", async (c) => {
+  const days = Math.min(7, Math.max(1, Number(c.req.query("days")) || 1));
+  const { results } = await c.env.DB.prepare(
+    `SELECT created_at AS t,
+            json_extract(payload, '$.wifi.dbm') AS dbm,
+            COALESCE(json_extract(payload, '$.mem.avail_mb'), json_extract(payload, '$.mem_free_mb')) AS mem,
+            json_extract(payload, '$.temp_c') AS temp,
+            CASE WHEN json_extract(payload, '$.clips.n_1h') > 0 THEN json_extract(payload, '$.clips.avg_total_s') END AS clip
+     FROM heartbeats WHERE device_id = ? AND created_at > datetime('now', ?)
+     ORDER BY created_at`,
+  )
+    .bind(c.req.param("id"), `-${days} days`)
+    .all<{ t: string; dbm: number | null; mem: number | null; temp: number | null; clip: number | null }>();
+  return c.json({ days, points: results });
+});
+
 admin.post("/devices/:id/revoke", async (c) => {
   const result = await c.env.DB.prepare(
     "UPDATE devices SET revoked_at = datetime('now') WHERE id = ? AND revoked_at IS NULL",

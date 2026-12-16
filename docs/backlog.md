@@ -9,11 +9,9 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 
 ## Agora (decidido 15/12)
 
-- [ ] **Painel novo vira o `/painel`** (`/painel-novo`, ver [painel-novo.md](painel-novo.md)); o atual fica em `/painel-antigo` por um tempo e depois sai (apagar `web/src/admin/pages` e o que só ele usa). Recorte, formato, Tailscale, redes Wi‑Fi e Minha conta só existem no novo.
+- [ ] **Tirar o `/painel-antigo`** depois de um tempo sem uso (apagar `web/src/admin/pages` e o que só ele usa; manter o redirecionamento de `/painel-novo`).
 - [ ] Atualizar o firmware do ESP pela Pi (sem levar o notebook): precisa da ferramenta de gravação na Pi.
-- [ ] **ESP informar versão, tempo ligado e motivo do último reset** no HB (mostrar no painel; diz se travou ou reiniciou). Exige regravar o firmware uma vez pelo notebook.
-- [ ] Nome por botão, "testar botão" e **último aperto por botão** no painel (“Quadra 2: último aperto há 4 dias” denuncia pilha fraca ou controle perdido).
-- [ ] **Gráfico** do sinal Wi‑Fi, RAM e tempos de replay no tempo (histórico de `heartbeats`).
+- [ ] **Regravar o ESP com o firmware 1.1.0** (pelo notebook, uma vez): o painel passa a mostrar versão, tempo ligado e motivo do último reset. O código já está pronto (agent 0.17.0).
 - [ ] Painel: **trocar Wi‑Fi remoto** (arriscado: se errar, só o hotspot salva — testar volta automática à rede anterior).
 
 ## Em breve / a conversar

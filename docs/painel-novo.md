@@ -1,6 +1,8 @@
 # Painel novo — diagnóstico de UX/UI e o que mudou
 
-Versão nova do painel interno em **`/painel-novo`**, lado a lado com o atual (`/painel`, intocado). As duas usam a mesma API (`/admin/*`), a mesma sessão e os mesmos dados: o que se faz numa aparece na outra.
+**Desde 16/12/2026 este é o `/painel`.** O anterior segue em **`/painel-antigo`** por um tempo (depois sai: apagar `web/src/admin/pages` e o que só ele usa); `/painel-novo/…` redireciona pra mesma tela em `/painel/…`. Os dois usam a mesma API (`/admin/*`), a mesma sessão e os mesmos dados.
+
+Até 16/12 foi a versão nova em `/painel-novo`, lado a lado com o atual. Abaixo, o diagnóstico que motivou a troca.
 
 ## 1. Diagnóstico (painel atual, 15/12/2026)
 

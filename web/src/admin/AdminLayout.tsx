@@ -5,11 +5,11 @@ import { Logo } from "../components/Logo";
 import { adminFetch, get } from "./api";
 
 const NAV = [
-  { to: "/painel", label: "Visão geral", short: "Geral", icon: LayoutDashboard, end: true },
-  { to: "/painel/arenas", label: "Arenas", short: "Arenas", icon: Building2 },
-  { to: "/painel/equipamentos", label: "Equipamentos", short: "Equip.", icon: Package },
-  { to: "/painel/financeiro", label: "Financeiro", short: "Grana", icon: Wallet },
-  { to: "/painel/dispositivos", label: "Dispositivos", short: "Pis", icon: Cpu },
+  { to: "/painel-antigo", label: "Visão geral", short: "Geral", icon: LayoutDashboard, end: true },
+  { to: "/painel-antigo/arenas", label: "Arenas", short: "Arenas", icon: Building2 },
+  { to: "/painel-antigo/equipamentos", label: "Equipamentos", short: "Equip.", icon: Package },
+  { to: "/painel-antigo/financeiro", label: "Financeiro", short: "Grana", icon: Wallet },
+  { to: "/painel-antigo/dispositivos", label: "Dispositivos", short: "Pis", icon: Cpu },
 ] as const;
 
 export function AdminLayout() {
@@ -20,7 +20,7 @@ export function AdminLayout() {
   async function logout() {
     await adminFetch("/session", "DELETE").catch(() => {});
     qc.clear();
-    navigate("/painel/entrar", { replace: true });
+    navigate("/painel-antigo/entrar", { replace: true });
   }
 
   if (!session.data) {

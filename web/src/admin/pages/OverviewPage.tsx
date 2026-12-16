@@ -8,7 +8,7 @@ import { Card, Empty, Kpi, Loading, PageHeader, Table } from "../../shared/ui";
 function AlertItem({ alert }: { alert: Alert }) {
   const base = "flex items-start gap-3 px-4 py-3";
   const venue = (
-    <Link to={`/painel/arenas/${alert.venue_id}`} className="font-semibold text-white hover:text-white">
+    <Link to={`/painel-antigo/arenas/${alert.venue_id}`} className="font-semibold text-white hover:text-white">
       {alert.venue_name}
     </Link>
   );
@@ -132,7 +132,7 @@ export function OverviewPage() {
               {o.top_venues.map((v) => (
                 <tr key={v.venue_id}>
                   <td>
-                    <Link to={`/painel/arenas/${v.venue_id}`} className="font-semibold hover:text-white">
+                    <Link to={`/painel-antigo/arenas/${v.venue_id}`} className="font-semibold hover:text-white">
                       {v.venue_name}
                     </Link>
                   </td>

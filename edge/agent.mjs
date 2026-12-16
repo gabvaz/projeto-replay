@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.16.0";
+const AGENT_VERSION = "0.17.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -252,13 +252,78 @@ function camByCourt(courtKey) {
   return cameras.find((c) => c.court_key === courtKey) ?? cameras[0];
 }
 
+/**
+ * Info do ESP (firmware ≥ 1.1.0): versão, tempo ligado e motivo do último reset. Tempo ligado menor que o
+ * esperado (anterior + tempo passado) = o ESP reiniciou: conta em `reboots` e vai pro log com o motivo.
+ */
+let espInfo = null;
+function noteEspInfo(line) {
+  const kv = Object.fromEntries(
+    line
+      .slice(5)
+      .trim()
+      .split(/\s+/)
+      .map((p) => p.split("="))
+      .filter((p) => p.length === 2),
+  );
+  const up = Number(kv.UP);
+  if (!Number.isFinite(up)) return;
+  const prev = espInfo;
+  const rebooted = Boolean(prev && up < prev.up_s + (Date.now() - prev.at) / 1000 - 30);
+  espInfo = {
+    fw: String(kv.FW ?? "").slice(0, 20) || null,
+    up_s: up,
+    reset: String(kv.RESET ?? "").slice(0, 20) || null,
+    at: Date.now(),
+    reboots: (prev?.reboots ?? 0) + (rebooted ? 1 : 0),
+  };
+  if (!prev || rebooted) log(`ESP: firmware ${espInfo.fw ?? "?"} · ligado há ${up} s · último reset: ${espInfo.reset ?? "?"}${rebooted ? " (reiniciou)" : ""}`);
+}
+function espState() {
+  if (!espInfo) return null;
+  const { at, up_s, ...rest } = espInfo;
+  return { ...rest, up_s: Math.round(up_s + (Date.now() - at) / 1000), seen_s: Math.round((Date.now() - at) / 1000) };
+}
+
 /** Rate-limit rf_learn / rf_ignore por código (evita flood no heartbeat). */
 const rfEventCooldownUntil = new Map();
 const RF_EVENT_COOLDOWN_MS = 5 * 60_000;
 
+/**
+ * Último aperto ouvido por botão (0.17.0): “Quadra 2: último aperto há 4 dias” denuncia pilha fraca ou
+ * controle perdido. Guardado em STATE_DIR/buttons-last.json (sobrevive a reinício), gravado no máximo a cada 30 s.
+ */
+const buttonsLast = new Map();
+let buttonsLastDirty = false;
+const BUTTONS_LAST_FILE = () => path.join(path.dirname(OUTBOX_DIR), "buttons-last.json");
+function loadButtonsLast() {
+  try {
+    const saved = JSON.parse(readFileSync(BUTTONS_LAST_FILE(), "utf8"));
+    for (const [rf, at] of Object.entries(saved)) if (typeof at === "number") buttonsLast.set(rf, at);
+  } catch {
+    /* primeira vez */
+  }
+}
+function saveButtonsLast() {
+  if (!buttonsLastDirty) return;
+  buttonsLastDirty = false;
+  const keep = [...buttonsLast.entries()].sort((a, b) => b[1] - a[1]).slice(0, 50);
+  void writeFile(BUTTONS_LAST_FILE(), JSON.stringify(Object.fromEntries(keep))).catch((err) => log("buttons-last:", err.message ?? err));
+}
+/** Heartbeat: botões cadastrados (todos, mesmo sem aperto) + até 10 não cadastrados ouvidos por último. */
+function buttonsLastState() {
+  const out = {};
+  for (const rf of buttonMap.keys()) out[rf] = buttonsLast.has(rf) ? new Date(buttonsLast.get(rf)).toISOString() : null;
+  const others = [...buttonsLast.entries()].filter(([rf]) => !buttonMap.has(rf)).sort((a, b) => b[1] - a[1]).slice(0, 10);
+  for (const [rf, at] of others) out[rf] = new Date(at).toISOString();
+  return out;
+}
+
 function noteRf(code, { learn = false } = {}) {
   const rf = String(code).trim();
   if (!rf) return;
+  buttonsLast.set(rf, Date.now());
+  buttonsLastDirty = true;
   recentRf.unshift({ rf, at: new Date().toISOString(), court_key: buttonMap.get(rf) ?? null });
   if (recentRf.length > MAX_RECENT_RF) recentRf.length = MAX_RECENT_RF;
   if (learn && !buttonMap.has(rf)) {
@@ -1903,6 +1968,11 @@ function startSerial() {
           send("ACK");
           continue;
         }
+        if (line.startsWith("INFO ")) {
+          // firmware ≥ 1.1.0: INFO FW=1.1.0 UP=<s> RESET=<motivo> (no boot e a cada 60 s)
+          noteEspInfo(line);
+          continue;
+        }
         if (line.startsWith("RF ") || line === "BTN" || line.startsWith("BTN ")) {
           lastButtonHb = Date.now();
           const fromRf = line.startsWith("RF ");
@@ -3002,6 +3072,8 @@ async function sendHeartbeat() {
     uptime_s: Math.round(process.uptime()),
     buffer_alive: bufferAlive,
     buffers: perCam,
+    buttons_last: buttonsLastState(),
+    esp: espState(),
     segments,
     busy,
     replays_pending: replaysPending,
@@ -3306,6 +3378,7 @@ function hardExit() {
 function shutdown() {
   log("shutdown");
   stopping = true;
+  saveButtonsLast();
   for (const state of buffers.values()) {
     if (state.proc && !state.proc.killed) state.proc.kill("SIGTERM");
   }
@@ -3328,7 +3401,7 @@ process.on("unhandledRejection", (err) => {
 });
 
 /** Testes (`npm test`) importam o agent pra testar as funções puras: nada liga. */
-export { parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
+export { noteEspInfo, espState, parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
 const TEST_MODE = process.env.LOOP_AGENT_TEST === "1";
 
 if (!EDGE_TOKEN && !TEST_MODE) {
@@ -3339,6 +3412,8 @@ if (!EDGE_TOKEN && !TEST_MODE) {
 if (!TEST_MODE) {
   loadCamerasConfig();
   await ensureDirs();
+  loadButtonsLast();
+  setInterval(saveButtonsLast, 30_000).unref();
   await loadSponsorOverlay();
   await loadEvents();
   pushEvent("boot", AGENT_VERSION);

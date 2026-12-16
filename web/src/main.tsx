@@ -32,6 +32,12 @@ const queryClient = new QueryClient({
 });
 
 /** Compat: `/galeria/:key?court=x` e `/g/:key` → /arenas/:key[/x] (o servidor também redireciona). */
+/** /painel-novo/… (prévia, até 16/12/2026) → mesma tela em /painel/…, com a query. */
+function PainelNovoRedirect() {
+  const loc = useLocation();
+  return <Navigate to={`${loc.pathname.replace(/^\/painel-novo/, "/painel")}${loc.search}`} replace />;
+}
+
 function LegacyGallery() {
   const { key = "" } = useParams();
   const { search } = useLocation();
@@ -70,22 +76,25 @@ const router = createBrowserRouter([
   { path: "/galeria/:key", element: <LegacyGallery /> },
   { path: "/g/:key", element: <LegacyGallery /> },
   { path: "/v/:id", element: <LegacyReplay /> },
+  // Painel novo é o /painel (16/12/2026); o anterior fica em /painel-antigo por um tempo.
   {
     path: "/painel/*",
-    element: (
-      <Suspense fallback={<div className="min-h-svh bg-ink" />}>
-        <AdminApp />
-      </Suspense>
-    ),
-  },
-  {
-    path: "/painel-novo/*",
     element: (
       <Suspense fallback={<div className="min-h-svh bg-ink" />}>
         <AdminApp2 />
       </Suspense>
     ),
   },
+  {
+    path: "/painel-antigo/*",
+    element: (
+      <Suspense fallback={<div className="min-h-svh bg-ink" />}>
+        <AdminApp />
+      </Suspense>
+    ),
+  },
+  // links e favoritos do período de prévia
+  { path: "/painel-novo/*", element: <PainelNovoRedirect /> },
   {
     path: "/arena/*",
     element: (

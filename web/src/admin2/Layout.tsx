@@ -96,7 +96,7 @@ export function Layout() {
           </NavLink>
           <a href={oldHref} className="flex items-center gap-3 rounded-lg px-3 py-2 text-xs font-semibold text-zinc-500 transition hover:bg-white/5 hover:text-white">
             <ArrowUpRight className="size-4" />
-            Ver esta tela no painel atual
+            Ver esta tela no painel antigo
           </a>
           <button
             type="button"
@@ -113,7 +113,7 @@ export function Layout() {
         <Logo className="h-6" />
         <div className="flex items-center gap-1">
           <a href={oldHref} className="rounded-lg px-2 py-1.5 text-xs font-semibold text-zinc-500 hover:bg-white/5">
-            Painel atual
+            Painel antigo
           </a>
           <NavLink to={P.account} aria-label="Minha conta" className="rounded-lg p-1.5 text-zinc-400 hover:bg-white/5">
             <CircleUser className="size-5" />

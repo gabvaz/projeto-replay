@@ -1,5 +1,7 @@
-/** Rotas do painel novo (`/painel-novo`). Sempre use estes helpers, nunca string solta. */
-export const BASE = "/painel-novo";
+/** Rotas do painel (`/painel`; até 16/12/2026 era a prévia em `/painel-novo`). Sempre use estes helpers, nunca string solta. */
+export const BASE = "/painel";
+/** Painel anterior, mantido por um tempo pra comparar. */
+export const OLD_BASE = "/painel-antigo";
 
 const withQuery = (path: string, q: Record<string, string | undefined>) => {
   const s = new URLSearchParams(Object.entries(q).filter(([, v]) => v) as [string, string][]).toString();
@@ -18,7 +20,7 @@ export const P = {
   account: `${BASE}/conta`,
 };
 
-/** Mesma tela no painel atual (pra comparar as duas versões). */
+/** Mesma tela no painel antigo (pra comparar as duas versões). */
 export function oldPanelPath(pathname: string, search: string): string {
   const rest = pathname.slice(BASE.length) || "/";
   const q = new URLSearchParams(search);
@@ -26,11 +28,11 @@ export function oldPanelPath(pathname: string, search: string): string {
   if (venue) {
     const aba = q.get("aba");
     const map: Record<string, string> = { dispositivos: "dispositivos", quadras: "quadras", clips: "clips", financeiro: "financeiro", equipamentos: "equipamentos" };
-    return `/painel/arenas/${venue[1]}${aba && map[aba] ? `?aba=${map[aba]}` : ""}`;
+    return `${OLD_BASE}/arenas/${venue[1]}${aba && map[aba] ? `?aba=${map[aba]}` : ""}`;
   }
-  if (rest.startsWith("/dispositivos")) return "/painel/dispositivos";
-  if (rest.startsWith("/arenas")) return "/painel/arenas";
-  if (rest.startsWith("/financeiro")) return "/painel/financeiro";
-  if (rest.startsWith("/equipamentos")) return "/painel/equipamentos";
-  return "/painel";
+  if (rest.startsWith("/dispositivos")) return `${OLD_BASE}/dispositivos`;
+  if (rest.startsWith("/arenas")) return `${OLD_BASE}/arenas`;
+  if (rest.startsWith("/financeiro")) return `${OLD_BASE}/financeiro`;
+  if (rest.startsWith("/equipamentos")) return `${OLD_BASE}/equipamentos`;
+  return OLD_BASE;
 }

@@ -6,7 +6,8 @@
 //   - Serial "T" + Enter (debug)
 //
 // Protocolo (igual ao agent):
-//   ESP → Pi: BTN, BTN <rf>, RF <rf>, HB (10s)
+//   ESP → Pi: BTN, BTN <rf>, RF <rf>, HB (10s),
+//             INFO FW=<versão> UP=<s ligado> RESET=<motivo> (no boot e a cada 60 s; firmware ≥ 1.1.0)
 //   Pi → ESP: ACK, REC, OK, ERR, BUSY
 //
 // Ligação RXB6:
@@ -20,6 +21,10 @@
 
 #include <Arduino.h>
 #include <RCSwitch.h>
+#include <esp_system.h>
+
+// Versão deste firmware — vai pro painel (Pi › Botão). Suba a cada mudança.
+#define FW_VERSION "1.1.0"
 
 #ifndef ENABLE_WIRE_BUTTON
 #define ENABLE_WIRE_BUTTON 0
@@ -37,6 +42,7 @@ const unsigned long REPLY_TIMEOUT_MS = 2000;
 const unsigned long RECORDING_TIMEOUT_MS = 60000;
 const unsigned long FEEDBACK_MS = 1500;
 const unsigned long HOST_TIMEOUT_MS = 3 * HB_EVERY_MS + 2000;
+const unsigned long INFO_EVERY_MS = 60000;
 
 enum State { READY, WAITING_REPLY, RECORDING, SHOW_OK, SHOW_ERR, NO_HOST };
 
@@ -45,6 +51,7 @@ RCSwitch rx = RCSwitch();
 State state = NO_HOST;
 unsigned long stateSince = 0;
 unsigned long lastHb = 0;
+unsigned long lastInfo = 0;
 unsigned long lastHostMsg = 0;
 unsigned long lastRfTrigger = 0;
 
@@ -60,6 +67,32 @@ void setState(State next) {
 }
 
 void triggerPress() { triggerPressCode(0); }
+
+// Motivo do último reset (diz se travou — PANIC/WDT —, faltou energia — BROWNOUT — ou só religou).
+const char *resetReason() {
+  switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "POWERON";
+    case ESP_RST_EXT: return "EXT";
+    case ESP_RST_SW: return "SW";
+    case ESP_RST_PANIC: return "PANIC";
+    case ESP_RST_INT_WDT: return "INT_WDT";
+    case ESP_RST_TASK_WDT: return "TASK_WDT";
+    case ESP_RST_WDT: return "WDT";
+    case ESP_RST_DEEPSLEEP: return "DEEPSLEEP";
+    case ESP_RST_BROWNOUT: return "BROWNOUT";
+    case ESP_RST_SDIO: return "SDIO";
+    default: return "UNKNOWN";
+  }
+}
+
+void sendInfo() {
+  Serial.print("INFO FW=");
+  Serial.print(FW_VERSION);
+  Serial.print(" UP=");
+  Serial.print(millis() / 1000);
+  Serial.print(" RESET=");
+  Serial.println(resetReason());
+}
 
 void triggerPressCode(unsigned long rfCode) {
   // Só bloqueia se já há aperto em voo. SHOW_ERR/SHOW_OK/READY/NO_HOST podem retornar.
@@ -170,6 +203,7 @@ void setup() {
   rx.enableReceive(RF_PIN);
   setState(NO_HOST);
   lastHb = millis() - HB_EVERY_MS;
+  lastInfo = millis() - INFO_EVERY_MS;  // 1º INFO logo no boot
 }
 
 void loop() {
@@ -182,6 +216,10 @@ void loop() {
   if (millis() - lastHb > HB_EVERY_MS) {
     Serial.println("HB");
     lastHb = millis();
+  }
+  if (millis() - lastInfo > INFO_EVERY_MS) {
+    sendInfo();
+    lastInfo = millis();
   }
 
   updateTimeouts();

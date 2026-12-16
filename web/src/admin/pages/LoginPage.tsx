@@ -20,7 +20,7 @@ export function LoginPage() {
     try {
       await adminFetch("/session", "POST", { email: email.trim(), password });
       const next = params.get("next");
-      navigate(next?.startsWith("/painel") ? next : "/painel", { replace: true });
+      navigate(next?.startsWith("/painel-antigo") ? next : "/painel-antigo", { replace: true });
     } catch (err) {
       setError(err instanceof UnauthorizedError ? "Email ou senha inválidos." : "Não deu pra entrar. Tenta de novo.");
     } finally {

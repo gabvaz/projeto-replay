@@ -12,8 +12,8 @@ import { VenueDetailPage } from "./pages/VenueDetailPage";
 import { VenuesPage } from "./pages/VenuesPage";
 
 function toLogin(err: unknown) {
-  if (err instanceof UnauthorizedError && !location.pathname.startsWith("/painel/entrar")) {
-    location.assign(`/painel/entrar?next=${encodeURIComponent(location.pathname + location.search)}`);
+  if (err instanceof UnauthorizedError && !location.pathname.startsWith("/painel-antigo/entrar")) {
+    location.assign(`/painel-antigo/entrar?next=${encodeURIComponent(location.pathname + location.search)}`);
   }
 }
 
@@ -54,7 +54,7 @@ export default function AdminApp() {
     <QueryClientProvider client={client}>
       <Routes>
         <Route path="entrar" element={<LoginPage />} />
-        <Route path="login" element={<Navigate to="/painel/entrar" replace />} />
+        <Route path="login" element={<Navigate to="/painel-antigo/entrar" replace />} />
         <Route element={<AdminLayout />}>
           <Route index element={<OverviewPage />} />
           <Route path="arenas" element={<VenuesPage />} />
@@ -62,7 +62,7 @@ export default function AdminApp() {
           <Route path="equipamentos" element={<EquipmentPage />} />
           <Route path="financeiro" element={<FinancePage />} />
           <Route path="dispositivos" element={<DevicesPage />} />
-          <Route path="*" element={<Navigate to="/painel" replace />} />
+          <Route path="*" element={<Navigate to="/painel-antigo" replace />} />
         </Route>
       </Routes>
     </QueryClientProvider>

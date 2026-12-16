@@ -66,7 +66,7 @@ export function VenuesPage() {
             return (
               <Link
                 key={v.id}
-                to={`/painel/arenas/${v.id}`}
+                to={`/painel-antigo/arenas/${v.id}`}
                 className="group rounded-2xl border border-line bg-surface p-4 transition hover:border-white/30"
               >
                 <div className="flex items-start justify-between gap-3">
@@ -114,7 +114,7 @@ export function VenuesPage() {
       )}
 
       {creating && (
-        <VenueFormModal open onClose={() => setCreating(false)} onSaved={(id) => navigate(`/painel/arenas/${id}`)} />
+        <VenueFormModal open onClose={() => setCreating(false)} onSaved={(id) => navigate(`/painel-antigo/arenas/${id}`)} />
       )}
     </>
   );

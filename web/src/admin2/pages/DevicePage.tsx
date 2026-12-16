@@ -17,7 +17,8 @@ import { ButtonRate, EVENT_FILTERS, EVENT_LABEL, EVENT_TONE, uptime } from "../.
 import { ACTIONS, CamerasEditor, CommandOutput, LABEL, NetInfo, STATUS, WifiSaveForm } from "../../admin/remote";
 import { courtHref } from "../../routes";
 import { Badge, Button, ErrorNote, Loading, Tabs } from "../../shared/ui";
-import { CamerasManager, bufferInfo } from "../cameras";
+import { CamerasManager, bufferInfo, espText } from "../cameras";
+import { DeviceHistory } from "../history";
 import { WifiNetworks } from "../wifi";
 import { TailscaleAccess } from "../tailscale";
 import { LiveControl } from "../live";
@@ -422,7 +423,12 @@ export function DevicePage() {
             />
             <Stat label="Fila" value={p?.queue_len ?? "—"} tone={p?.queue_len ? "warn" : "none"} hint={p?.replays_pending ? `${p.replays_pending} replay(s) esperando` : "replays esperando envio"} />
             <Stat label="Uptime" value={uptime(p?.uptime_s)} />
-            <Stat label="Botão (ESP)" value={p?.button_alive === undefined ? "—" : p.button_alive ? "ok" : p.button_recovering ? "recuperando…" : "sem sinal"} tone={p?.button_alive === false ? "bad" : "none"} />
+            <Stat
+              label="Botão (ESP)"
+              value={p?.button_alive === undefined ? "—" : p.button_alive ? "ok" : p.button_recovering ? "recuperando…" : "sem sinal"}
+              tone={p?.button_alive === false || espText(p)?.bad ? "bad" : "none"}
+              hint={espText(p)?.line}
+            />
           </div>
 
           <div className="grid gap-4 lg:grid-cols-3">
@@ -442,6 +448,8 @@ export function DevicePage() {
               </Panel>
             </Section>
           </div>
+
+          <DeviceHistory deviceId={device.id} />
 
           <p className="font-mono text-[11px] text-zinc-600">
             id {device.id} · cadastrado {ago(device.created_at)}

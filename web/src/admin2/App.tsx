@@ -28,7 +28,7 @@ function useNoIndex() {
     meta.content = "noindex, nofollow";
     document.head.appendChild(meta);
     const prev = document.title;
-    document.title = "loop · Painel (novo)";
+    document.title = "loop · Painel";
     return () => {
       meta.remove();
       document.title = prev;
@@ -37,7 +37,7 @@ function useNoIndex() {
 }
 
 /**
- * Painel novo (prévia de UX/UI), em `/painel-novo`, ao lado do atual (`/painel`).
+ * Painel (`/painel`; foi a prévia em `/painel-novo` até 16/12/2026). O anterior segue em `/painel-antigo`.
  * Mesma API `/admin/*`, mesma sessão e mesmos dados.
  */
 export default function AdminApp2() {

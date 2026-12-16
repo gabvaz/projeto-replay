@@ -304,7 +304,7 @@ export function DeviceTable({ devices, showVenue = false }: { devices: DeviceRow
                 </td>
                 {showVenue && (
                   <td>
-                    <Link to={`/painel/arenas/${d.venue_id}`} className="hover:text-white">
+                    <Link to={`/painel-antigo/arenas/${d.venue_id}`} className="hover:text-white">
                       {d.venue_name}
                     </Link>
                   </td>

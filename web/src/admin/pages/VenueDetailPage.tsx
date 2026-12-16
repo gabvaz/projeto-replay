@@ -58,7 +58,7 @@ export function VenueDetailPage() {
 
   return (
     <>
-      <Link to="/painel/arenas" className="mb-3 inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-white">
+      <Link to="/painel-antigo/arenas" className="mb-3 inline-flex items-center gap-1 text-sm text-zinc-500 hover:text-white">
         <ArrowLeft className="size-4" /> Arenas
       </Link>
       <PageHeader
@@ -122,7 +122,7 @@ export function VenueDetailPage() {
           venueId={id}
           venueName={v.name}
           onClose={() => setDeleting(false)}
-          onDeleted={() => navigate("/painel/arenas", { replace: true })}
+          onDeleted={() => navigate("/painel-antigo/arenas", { replace: true })}
         />
       )}
     </>
@@ -556,7 +556,7 @@ function EquipmentTab({ venueId, d }: { venueId: string; d: VenueDetail }) {
     >
       <EquipmentTable items={d.equipment} showVenue={false} />
       <p className="border-t border-line px-4 py-3 text-xs text-zinc-500">
-        Pra ceder algo do estoque, abre em <Link to="/painel/equipamentos" className="text-white hover:underline">Equipamentos</Link> e
+        Pra ceder algo do estoque, abre em <Link to="/painel-antigo/equipamentos" className="text-white hover:underline">Equipamentos</Link> e
         troca a arena.
       </p>
       {creating && <EquipmentModal venueId={venueId} onClose={() => setCreating(false)} />}

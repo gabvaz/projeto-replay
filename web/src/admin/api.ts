@@ -86,6 +86,10 @@ export type DevicePayload = {
   buffer_alive?: boolean;
   /** agent ≥ 0.16.0: por quadra. ok = gravou segmento novo no último minuto; down_s = parada há (s). */
   buffers?: Record<string, { ok: boolean; down_s: number; restarts_1h?: number }>;
+  /** agent ≥ 0.17.0: último aperto ouvido por código RF (null = cadastrado e nunca apertado desde a 0.17.0). */
+  buttons_last?: Record<string, string | null>;
+  /** agent ≥ 0.17.0 + firmware ≥ 1.1.0: versão, tempo ligado e motivo do último reset do ESP. */
+  esp?: { fw: string | null; up_s: number; reset: string | null; reboots: number; seen_s: number } | null;
   segments?: number;
   load1?: number;
   mem_free_mb?: number;
