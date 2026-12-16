@@ -207,7 +207,8 @@ export function espText(p: DeviceRow["last_payload"] | undefined): { line: strin
   const up = h < 1 ? `${Math.round(e.up_s / 60)} min` : h < 48 ? `${Math.round(h)} h` : `${Math.round(h / 24)} dias`;
   const reset = ESP_RESET[e.reset ?? ""] ?? e.reset ?? "?";
   const bad = /^(PANIC|INT_WDT|TASK_WDT|WDT|BROWNOUT)$/.test(e.reset ?? "");
-  return { line: `firmware ${e.fw ?? "?"} · ligado há ${up} · último reset: ${reset}${e.reboots ? ` · reiniciou ${e.reboots}x desde o agent` : ""}`, bad };
+  const rf = typeof e.rf_heard === "number" ? ` · rádio: ${e.rf_heard} sinal(is) desde que ligou` : "";
+  return { line: `firmware ${e.fw ?? "?"} · ligado há ${up} · último reset: ${reset}${e.reboots ? ` · reiniciou ${e.reboots}x desde o agent` : ""}${rf}`, bad };
 }
 
 export const tsSiteOf = (d: { last_payload?: DeviceRow["last_payload"] } | undefined | null) =>

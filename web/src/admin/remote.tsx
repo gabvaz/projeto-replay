@@ -40,6 +40,13 @@ export const ACTIONS: { type: CommandType; label: string; hint: string; confirm?
     confirm: "Rodar o teste de desempenho? Leva ~3–4 min; um replay apertado nesse tempo espera o teste terminar.",
   },
   { type: "update_agent", label: "Atualizar agent", hint: "Instala o agent da nuvem; volta sozinho se não subir" },
+  {
+    type: "esp_flash",
+    label: "Atualizar firmware do ESP",
+    hint: "Grava no ESP o firmware que veio no deploy (sem notebook)",
+    confirm:
+      "Gravar o firmware novo no ESP do botão? Leva ~1 min (na 1ª vez a Pi instala o esptool: +1–2 min). Nesse tempo o botão não funciona; as câmeras seguem gravando. Se a gravação falhar, o ESP continua com o firmware atual.",
+  },
   { type: "restart_agent", label: "Reiniciar agent", hint: "Reinicia só o serviço de replay" },
   {
     type: "update_tools",
@@ -90,6 +97,7 @@ export const LABEL: Record<CommandType, string> = {
   wifi_edit: "Editar rede Wi‑Fi",
   tailscale_subnet: "Acesso às câmeras (Tailscale)",
   live: "Live no YouTube",
+  esp_flash: "Atualizar firmware do ESP",
 };
 
 export const STATUS: Record<DeviceCommand["status"], { text: string; tone: "zinc" | "amber" | "ready" | "red" | "blue" }> = {

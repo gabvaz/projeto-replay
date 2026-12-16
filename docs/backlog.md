@@ -10,8 +10,7 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 ## Agora (decidido 15/12)
 
 - [ ] **Tirar o `/painel-antigo`** depois de um tempo sem uso (apagar `web/src/admin/pages` e o que só ele usa; manter o redirecionamento de `/painel-novo`).
-- [ ] Atualizar o firmware do ESP pela Pi (sem levar o notebook): precisa da ferramenta de gravação na Pi.
-- [ ] Painel: **trocar Wi‑Fi remoto** (arriscado: se errar, só o hotspot salva — testar volta automática à rede anterior).
+- [ ] **Testar na Pi** o “Conectar agora” (Wi‑Fi) com uma rede ruim de propósito (senha errada) e ver a volta automática — feito só no código/testes da nuvem (0.18.0).
 
 ## Em breve / a conversar
 
@@ -20,7 +19,6 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] Ligar o **controlador de memória do cgroup** (`cgroup_enable=memory` no `/boot/firmware/cmdline.txt` + reboot) pra o `MemoryMax=500M` valer e o painel mostrar a memória do serviço. Medir antes de travar o limite (o ffmpeg conta dentro do serviço). Em avaliação.
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
-- [ ] **Testes automáticos — rotas do Worker** (heartbeat, upload, página da quadra, comandos) com o banco local. As funções puras do agent e as regras de alerta já têm `npm test` (0.16.0).
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
 - [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, segurar pra prévia, Enviar/Salvar de um e de vários, autoplay no iPhone.
 

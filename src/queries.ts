@@ -1,6 +1,6 @@
 import type { Context } from "hono";
 import { brtDayStartUtc, deviceOfflineSec, randomHex, todayBrt, type Bindings, type Env } from "./lib";
-import { AGENT_BUNDLE } from "./generated/agent-bundle";
+import { AGENT_BUNDLE, FIRMWARE_BUNDLE } from "./generated/agent-bundle";
 
 /** Helpers e queries usados pelo painel admin e pelo portal da arena. */
 
@@ -59,6 +59,7 @@ export function withDeviceStatus(d: Row): Row {
     last_payload: payload,
     issues: payloadIssues(payload),
     agent_latest: AGENT_BUNDLE.version,
+    firmware_latest: FIRMWARE_BUNDLE.version,
   };
 }
 

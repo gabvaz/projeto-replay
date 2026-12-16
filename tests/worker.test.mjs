@@ -1,0 +1,213 @@
+// Rotas principais do Worker contra um `wrangler dev --local` com banco e R2 próprios (pasta temporária).
+// Cria arena, quadra e Pi pela API (ADMIN_TOKEN de teste, só deste Worker local) e percorre o que a Pi e o
+// painel fazem: heartbeat, status por câmera, comandos (incl. segredos mascarados), envio de replay e página.
+//   npm run test:worker   (~30 s; rode antes de subir)
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const root = path.resolve(import.meta.dirname, "..");
+const PORT = 8700 + Math.floor(Math.random() * 90);
+const BASE = `http://127.0.0.1:${PORT}`;
+const ADMIN = `teste-${randomBytes(12).toString("hex")}`;
+const persist = mkdtempSync(path.join(tmpdir(), "loop-worker-test-"));
+const wrangler = path.join(root, "node_modules", "wrangler", "bin", "wrangler.js");
+let server;
+let log = "";
+
+const api = async (p, { method = "GET", body, token, raw, headers = {} } = {}) => {
+  const res = await fetch(BASE + p, {
+    method,
+    headers: {
+      ...(token ? { authorization: `Bearer ${token}` } : {}),
+      ...(body !== undefined && !raw ? { "content-type": "application/json" } : {}),
+      ...headers,
+    },
+    body: raw ?? (body !== undefined ? JSON.stringify(body) : undefined),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    /* não é JSON */
+  }
+  return { status: res.status, json, text };
+};
+const adm = (p, o = {}) => api(`/admin${p}`, { ...o, token: ADMIN });
+
+before(async () => {
+  const mig = spawnSync(process.execPath, [wrangler, "d1", "migrations", "apply", "replay-db", "--local", "--persist-to", persist], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, CI: "1" },
+  });
+  assert.equal(mig.status, 0, `migrations: ${mig.stderr || mig.stdout}`);
+  server = spawn(
+    process.execPath,
+    [wrangler, "dev", "--local", "--port", String(PORT), "--persist-to", persist, "--var", `ADMIN_TOKEN:${ADMIN}`, "--var", "SESSION_SECRET:teste-local"],
+    { cwd: root, env: { ...process.env, CI: "1" }, stdio: ["ignore", "pipe", "pipe"] },
+  );
+  server.stdout.on("data", (d) => (log += d));
+  server.stderr.on("data", (d) => (log += d));
+  const until = Date.now() + 90_000;
+  for (;;) {
+    try {
+      if ((await fetch(`${BASE}/api/health`)).ok) break;
+    } catch {
+      /* subindo */
+    }
+    if (Date.now() > until) throw new Error(`wrangler dev não subiu:\n${log.slice(-2000)}`);
+    await new Promise((r) => setTimeout(r, 500));
+  }
+});
+
+after(async () => {
+  if (server && server.exitCode === null) {
+    const gone = new Promise((r) => server.once("exit", r));
+    // wrangler sobe o workerd como filho: no Windows só o taskkill /T derruba a árvore
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(server.pid), "/T", "/F"], { stdio: "ignore" });
+    else server.kill();
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 5000))]);
+  }
+  try {
+    rmSync(persist, { recursive: true, force: true, maxRetries: 10, retryDelay: 500 });
+  } catch (err) {
+    console.log(`(pasta temporária ficou: ${persist} — ${err.code})`);
+  }
+});
+
+const ctx = {};
+
+test("sem credencial: admin e edge recusam", async () => {
+  assert.equal((await api("/admin/devices")).status, 401);
+  assert.equal((await api("/edge/heartbeat", { method: "POST", body: {} })).status, 401);
+  assert.equal((await api("/edge/heartbeat", { method: "POST", body: {}, token: "dev_errado" })).status, 401);
+});
+
+test("admin cria arena, quadras e Pi", async () => {
+  const v = await adm("/venues", { method: "POST", body: { name: "Arena Teste Automatico" } });
+  assert.equal(v.status, 201, v.text);
+  ctx.venue = v.json;
+  for (const name of ["Quadra Um", "Quadra Dois"]) {
+    const c = await adm(`/venues/${ctx.venue.id}/courts`, { method: "POST", body: { name } });
+    assert.equal(c.status, 201, c.text);
+    (ctx.courts ??= []).push(c.json.public_key);
+  }
+  const d = await adm("/devices", { method: "POST", body: { venue_id: ctx.venue.id, name: "Pi teste" } });
+  assert.equal(d.status, 201, d.text);
+  assert.match(d.json.token, /^dev_/);
+  ctx.device = d.json;
+});
+
+const hb = (extra = {}) =>
+  api("/edge/heartbeat", {
+    method: "POST",
+    token: ctx.device.token,
+    body: { agent_version: "0.18.0", courts: ctx.courts, buffer_alive: true, uptime_s: 100, ...extra },
+  });
+
+test("câmera ligada é por quadra (buffers.<quadra>.ok)", async () => {
+  const [q1, q2] = ctx.courts;
+  const r = await hb({ buffers: { [q1]: { ok: true, down_s: 0 }, [q2]: { ok: false, down_s: 300 } } });
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await api(`/api/courts/${q1}`)).json.live, true);
+  assert.equal((await api(`/api/courts/${q2}`)).json.live, false);
+  const venue = await api(`/api/venues/${ctx.venue.public_key}`);
+  assert.deepEqual(
+    venue.json.courts.map((c) => [c.key, c.live]).sort(),
+    [
+      [q1, true],
+      [q2, false],
+    ].sort(),
+  );
+});
+
+test("alerta “câmera parada” só da quadra parada; Pi antiga cai no sinal geral", async () => {
+  const dev = (await adm("/devices")).json.devices.find((d) => d.id === ctx.device.id);
+  const issues = dev.issues.join(" | ");
+  assert.match(issues, new RegExp(`câmera parada: ${ctx.courts[1]} há 5 min`));
+  assert.doesNotMatch(issues, new RegExp(ctx.courts[0]));
+  await hb({ buffer_alive: true, buffers: undefined });
+  assert.equal((await api(`/api/courts/${ctx.courts[1]}`)).json.live, true);
+});
+
+test("histórico da Pi pros gráficos (grava a cada 15 min ou quando há alerta)", async () => {
+  await hb({ wifi: { dbm: -61 }, mem: { avail_mb: 512 }, temp_c: 80.5 }); // 80 °C = alerta "hot" → grava
+  const h = await adm(`/devices/${ctx.device.id}/history?days=1`);
+  assert.equal(h.status, 200, h.text);
+  const last = h.json.points.at(-1);
+  assert.deepEqual([last.temp, last.dbm, last.mem], [80.5, -61, 512]);
+});
+
+test("comando: painel cria → heartbeat entrega → Pi responde → painel vê", async () => {
+  const c = await adm(`/devices/${ctx.device.id}/commands`, { method: "POST", body: { type: "diag" } });
+  assert.equal(c.status, 201, c.text);
+  const got = (await hb()).json.commands;
+  assert.deepEqual(got.map((x) => [x.id, x.type]), [[c.json.id, "diag"]]);
+  assert.equal((await hb()).json.commands.length, 0, "não entrega duas vezes");
+  const r = await api(`/edge/commands/${c.json.id}/result`, { method: "POST", token: ctx.device.token, body: { ok: true, output: "tudo certo" } });
+  assert.equal(r.status, 200, r.text);
+  const list = (await adm(`/devices/${ctx.device.id}/commands`)).json.commands;
+  const done = list.find((x) => x.id === c.json.id);
+  assert.equal(done.status, "done");
+  assert.equal(done.output, "tudo certo");
+});
+
+test("live: chave do YouTube some do banco depois de entregue", async () => {
+  const key = "abcd-efgh-ijkl-mnop";
+  const c = await adm(`/devices/${ctx.device.id}/commands`, {
+    method: "POST",
+    body: { type: "live", args: { action: "start", court_key: ctx.courts[0], key, max_minutes: 60 } },
+  });
+  assert.equal(c.status, 201, c.text);
+  const sent = (await hb()).json.commands.find((x) => x.id === c.json.id);
+  assert.equal(sent.args.key, key, "a Pi recebe a chave");
+  const list = (await adm(`/devices/${ctx.device.id}/commands`)).text;
+  assert.ok(!list.includes(key), "a chave não aparece mais no painel/banco");
+});
+
+test("esp_flash (migration 0023) e /edge/firmware com hash certo", async () => {
+  const c = await adm(`/devices/${ctx.device.id}/commands`, { method: "POST", body: { type: "esp_flash" } });
+  assert.equal(c.status, 201, c.text);
+  const fw = await api("/edge/firmware", { token: ctx.device.token });
+  assert.equal(fw.status, 200, fw.text);
+  const bin = Buffer.from(fw.json.b64, "base64");
+  assert.equal(createHash("sha256").update(bin).digest("hex"), fw.json.sha256);
+  assert.match(fw.json.version, /^\d+\.\d+\.\d+$/);
+  assert.equal((await api("/edge/firmware")).status, 401);
+});
+
+test("wifi_edit: conectar agora (switch) aceito; ação inválida recusada", async () => {
+  const uuid = "0f5a2c1e-1111-2222-3333-444455556666";
+  const ok = await adm(`/devices/${ctx.device.id}/commands`, { method: "POST", body: { type: "wifi_edit", args: { action: "switch", uuid, name: "loop-casa" } } });
+  assert.equal(ok.status, 201, ok.text);
+  const bad = await adm(`/devices/${ctx.device.id}/commands`, { method: "POST", body: { type: "wifi_edit", args: { action: "apagar-tudo", uuid } } });
+  assert.equal(bad.status, 400);
+  const sent = (await hb()).json.commands.filter((x) => x.type === "wifi_edit");
+  assert.deepEqual(sent.map((x) => x.args.action), ["switch"]);
+});
+
+test("replay: slot → envio → aparece na página da quadra e toca", async () => {
+  const q1 = ctx.courts[0];
+  const slot = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: q1, aspect: "16:9" } });
+  assert.equal(slot.status, 200, slot.text);
+  const fake = Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypmp42"), randomBytes(2048)]);
+  const up = await api(slot.json.upload_url, { method: "PUT", token: ctx.device.token, raw: fake, headers: { "content-type": "video/mp4" } });
+  assert.equal(up.status, 200, up.text);
+  assert.equal(up.json.bytes, fake.length);
+  const clips = await api(`/api/courts/${q1}/clips`);
+  assert.equal(clips.status, 200, clips.text);
+  const listed = JSON.stringify(clips.json);
+  assert.ok(listed.includes(slot.json.clip_id), `replay na página da quadra: ${listed.slice(0, 300)}`);
+  assert.ok(listed.includes('"16:9"'), "formato do replay vai junto");
+  const play = await fetch(`${BASE}/clips/${slot.json.clip_id}`, { headers: { range: "bytes=0-99" } });
+  assert.equal(play.status, 206);
+  assert.equal((await play.arrayBuffer()).byteLength, 100);
+  const other = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: "quadra-de-outra-arena" } });
+  assert.equal(other.status, 404, "quadra fora da arena da Pi é recusada");
+});

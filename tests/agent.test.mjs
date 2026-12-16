@@ -90,3 +90,10 @@ test("ESP: INFO do firmware 1.1.0 e reinício detectado pelo tempo ligado", () =
   A.noteEspInfo("INFO FW=1.1.0 UP=0 RESET=POWERON\uFFFDETS JUL 29 2019"); // cortada por reset (visto na Pi 16/12)
   assert.equal(A.espState().reset, "BROWNOUT");
 });
+
+test("ESP: firmware 1.2.0 manda RF (sinais ouvidos)", () => {
+  A.noteEspInfo("INFO FW=1.2.0 UP=10 RESET=POWERON RF=7");
+  assert.equal(A.espState().rf_heard, 7);
+  A.noteEspInfo("INFO FW=1.1.0 UP=20 RESET=POWERON"); // 1.1.0 não manda RF
+  assert.equal(A.espState().rf_heard, null);
+});

@@ -6,7 +6,7 @@
  * e devolve saída/arquivos. Tipos fechados — nada de shell livre.
  */
 import { Hono, type Context } from "hono";
-import { AGENT_BUNDLE, TOOLS_BUNDLE } from "./generated/agent-bundle";
+import { AGENT_BUNDLE, FIRMWARE_BUNDLE, TOOLS_BUNDLE } from "./generated/agent-bundle";
 import { audit, readBody, type Row } from "./queries";
 import { randomHex, type Env } from "./lib";
 
@@ -32,6 +32,7 @@ export const COMMAND_TYPES = [
   "wifi_edit",
   "tailscale_subnet",
   "live",
+  "esp_flash",
 ] as const;
 export type CommandType = (typeof COMMAND_TYPES)[number];
 
@@ -138,6 +139,13 @@ edgeRemote.get("/agent", (c) =>
 
 /** Scripts de sistema (loop-netwatch, loop-ctl) — comando update_tools. */
 edgeRemote.get("/tools", (c) => c.json({ version: TOOLS_BUNDLE.version, files: TOOLS_BUNDLE.files }));
+
+/** Firmware do botão (ESP32) que veio no deploy — comando esp_flash (a Pi grava o app em 0x10000). */
+edgeRemote.get("/firmware", (c) =>
+  FIRMWARE_BUNDLE.version
+    ? c.json({ version: FIRMWARE_BUNDLE.version, sha256: FIRMWARE_BUNDLE.sha256, offset: FIRMWARE_BUNDLE.offset, b64: FIRMWARE_BUNDLE.b64 })
+    : c.json({ error: "no_firmware" }, 404),
+);
 
 async function ownCommand(c: Context<Env>): Promise<CommandRow | null> {
   return c.env.DB.prepare("SELECT * FROM device_commands WHERE id = ? AND device_id = ?")
@@ -255,7 +263,8 @@ adminRemote.post("/devices/:id/commands", async (c) => {
   }
   if (type === "wifi_edit") {
     // Rede já salva na Pi (uuid do NetworkManager, vindo de "wifi_list"): trocar a senha ou esquecer.
-    const action = body.args?.action === "forget" ? "forget" : body.args?.action === "password" ? "password" : null;
+    // switch: conectar agora (a Pi volta sozinha pra rede anterior se a nova ficar sem internet)
+    const action = ["forget", "password", "switch"].includes(String(body.args?.action)) ? String(body.args?.action) : null;
     const uuid = typeof body.args?.uuid === "string" ? body.args.uuid : "";
     if (!action || !/^[0-9a-f-]{8,64}$/i.test(uuid)) return c.json({ error: "invalid_args" }, 400);
     const password = typeof body.args?.password === "string" ? body.args.password : "";

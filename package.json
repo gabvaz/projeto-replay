@@ -10,7 +10,8 @@
     "deploy": "npm run build:agent && npm run build:web && wrangler deploy",
     "types": "wrangler types",
     "typecheck": "npm run build:agent && tsc --noEmit -p . && tsc --noEmit -p web",
-    "test": "node --experimental-strip-types --no-warnings --test \"tests/*.test.mjs\"",
+    "test": "node --experimental-strip-types --no-warnings --test tests/agent.test.mjs tests/issues.test.mjs",
+    "test:worker": "npm run build:agent && node --test tests/worker.test.mjs",
     "db:migrate:local": "wrangler d1 migrations apply replay-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply replay-db --remote",
     "edge": "node edge/agent.mjs",
@@ -20,7 +21,8 @@
     "edge:loadtest-pi3": "powershell -ExecutionPolicy Bypass -File edge/run-loadtest-pi3.ps1",
     "admin:device": "node scripts/create-device.mjs",
     "setup": "node setup/server.mjs",
-    "build:agent": "node scripts/gen-agent-bundle.mjs"
+    "build:agent": "node scripts/gen-agent-bundle.mjs",
+    "build:firmware": "node scripts/build-firmware.mjs"
   },
   "repository": {
     "type": "git",

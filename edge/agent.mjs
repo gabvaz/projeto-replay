@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.17.1";
+const AGENT_VERSION = "0.18.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -275,6 +275,8 @@ function noteEspInfo(line) {
     fw: String(kv.FW ?? "").slice(0, 20) || null,
     up_s: up,
     reset: String(kv.RESET ?? "").slice(0, 20) || null,
+    // firmware ≥ 1.2.0: sinais de rádio ouvidos desde o boot do ESP
+    rf_heard: Number.isFinite(Number(kv.RF)) ? Number(kv.RF) : null,
     at: Date.now(),
     reboots: (prev?.reboots ?? 0) + (rebooted ? 1 : 0),
   };
@@ -1840,6 +1842,37 @@ function startSerial() {
   // expõe pro HTTP de debug (só 127.0.0.1)
   serialSend = send;
 
+  // Gravar o firmware do ESP (0.18.0): o esptool precisa da porta só pra ele. pause() fecha sem reabrir e
+  // a vigia fica quieta; resume() reabre (o que reinicia o ESP já com o firmware novo).
+  let paused = false;
+  serialControl = {
+    pause: () => {
+      paused = true;
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const r = reader;
+      reader = null; // antes do destroy: o "close" do leitor antigo não chama retry()
+      r?.destroy();
+      if (portFd >= 0) {
+        try {
+          closeSync(portFd);
+        } catch {
+          /* já fechado */
+        }
+        portFd = -1;
+      }
+      wasConnected = false;
+      log("botão: porta solta pra gravar o firmware do ESP");
+    },
+    resume: () => {
+      paused = false;
+      recover = { step: 0, at: 0, exhausted: false };
+      open();
+    },
+  };
+
   /*
    * O LED do ESP é um só pra todos os controles. Ele acompanha UM replay por vez (o "dono": REC → OK/ERR);
    * os que entram enquanto isso vão pra fila em silêncio e saem na sequência.
@@ -1904,6 +1937,7 @@ function startSerial() {
       }
       portFd = -1;
     }
+    if (paused) return; // gravando o firmware: quem reabre é o resume()
     retryTimer = setTimeout(() => {
       retryTimer = null;
       open();
@@ -2040,7 +2074,7 @@ function startSerial() {
     buttonRecovering = false;
   };
   const watchdog = () => {
-    if (stopping) return;
+    if (stopping || paused) return;
     const now = Date.now();
     // A porta sumiu há 60 s (ex.: USB desautorizado e não religado): o loop-ctl religa a ponte do ESP.
     if (portFd < 0 && missingSince && now - missingSince > 60_000 && now - lastUsbFixAt > LADDER_REPEAT_MS) {
@@ -2092,6 +2126,8 @@ function startSerial() {
 
 /** Preenchido por startSerial; null se sem botão. */
 let serialSend = null;
+/** pause/resume da porta do ESP (preenchido por startSerial) — usado pelo comando esp_flash. */
+let serialControl = null;
 
 /* --------------------------------------------------------------- remoto */
 /*
@@ -2436,15 +2472,55 @@ async function runCommand(cmd) {
       }
       case "wifi_edit": {
         // Trocar a senha ou esquecer uma rede salva (painel › Rede e Wi‑Fi). JSON no stdin do loop-ctl (senha fora do argv/log).
-        const action = args.action === "forget" ? "forget" : args.action === "password" ? "password" : null;
+        // "switch" (0.18.0): conecta agora e volta sozinha pra rede anterior se a nova não tiver internet em 60 s.
+        const action = ["forget", "password", "switch"].includes(args.action) ? args.action : null;
         const uuid = String(args.uuid ?? "");
         if (!action || !/^[0-9a-f-]{8,64}$/i.test(uuid)) throw new Error("pedido inválido");
         const password = String(args.password ?? "");
         if (action === "password" && (password.length < 8 || password.length > 63)) throw new Error("senha WPA tem de 8 a 63 caracteres");
-        const r = await loopCtl("wifi-edit", 30_000, JSON.stringify({ action, uuid, password }));
+        const r = await loopCtl("wifi-edit", action === "switch" ? 200_000 : 30_000, JSON.stringify({ action, uuid, password }));
+        if (action === "switch") hbSoon?.(1); // rede nova (ou a volta): o painel vê logo
         if (r.code === 0) return commandResult(id, true, r.out.trim());
         const old = /uso: loop-ctl/.test(r.out);
         return commandResult(id, false, old ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo" : r.out.trim() || `exit ${r.code}`);
+      }
+      case "esp_flash": {
+        // Firmware do botão vindo do deploy (0.18.0): baixa, confere o hash, solta a porta, o loop-ctl grava com o
+        // esptool (instala pelo apt na 1ª vez), reabre a porta e espera o ESP voltar dizendo a versão nova.
+        if (!BUTTON_SERIAL || !serialControl) throw new Error("esta Pi não tem ESP configurado (BUTTON_SERIAL)");
+        const res = await edgeFetch("/edge/firmware", { method: "GET", headers: {} }, 60_000);
+        if (!res.ok) throw new Error(`/edge/firmware ${res.status}`);
+        const fw = await res.json();
+        const bin = Buffer.from(String(fw.b64 ?? ""), "base64");
+        if (!bin.length || createHash("sha256").update(bin).digest("hex") !== fw.sha256) throw new Error("hash do firmware não confere");
+        const before = espInfo?.fw ?? "antigo (sem versão)";
+        if (espInfo?.fw === fw.version && !args.force) return commandResult(id, true, `o ESP já está no firmware ${fw.version}`);
+        await waitReplays(40_000);
+        await writeFile(path.join(STATE_DIR, "esp.bin"), bin, { mode: 0o600 });
+        buttonRecovering = true; // sem aviso de "botão sem sinal" enquanto grava
+        serialControl.pause();
+        await new Promise((r) => setTimeout(r, 500));
+        let r;
+        try {
+          r = await loopCtl("esp-flash", 420_000);
+        } finally {
+          espInfo = null;
+          serialControl.resume();
+        }
+        const t0 = Date.now();
+        while (Date.now() - t0 < 30_000 && !espInfo) await new Promise((res2) => setTimeout(res2, 500));
+        buttonRecovering = false;
+        const now = espInfo?.fw ?? null;
+        const ok = r.code === 0 && now === fw.version;
+        const old = /uso: loop-ctl/.test(r.out);
+        const head = old
+          ? "os scripts da Pi são antigos: rode “Atualizar scripts” e tente de novo"
+          : ok
+            ? `firmware do ESP: ${before} → ${fw.version} (o ESP voltou com a versão nova)`
+            : r.code === 0
+              ? `gravou, mas o ESP voltou dizendo ${now ?? "nada"} (esperado ${fw.version})`
+              : `falhou ao gravar (${before} continua)`;
+        return commandResult(id, ok, `${head}\n${r.out.trim().slice(-1500)}`);
       }
       case "live": {
         if (args.action === "link") {

@@ -60,6 +60,40 @@ case "${1:-}" in
     echo "agent instalado; reinicia em 3 s (anterior salvo em /opt/replay/agent.prev.mjs)"
     ;;
 
+  esp-flash)
+    # Firmware do botão (ESP32) vindo do deploy (comando esp_flash). O agent solta a porta antes e reabre depois.
+    # esptool do Debian (apt, só na 1ª vez). Grava só o app (0x10000): bootloader/partições ficam (mesmo core).
+    BIN=/var/lib/replay/esp.bin
+    [[ -f "$BIN" ]] || { echo "sem $BIN" >&2; exit 2; }
+    PORT=$(readlink -f /dev/replay-button 2>/dev/null || true)
+    [[ -n "$PORT" && -e "$PORT" ]] || { echo "sem /dev/replay-button (ESP desconectado?)"; rm -f "$BIN"; exit 2; }
+    ET=$(command -v esptool || command -v esptool.py || true)
+    if [[ -z "$ET" ]]; then
+      echo "instalando o esptool (apt, só na 1ª vez)…"
+      APTLOG=/var/lib/loop-ctl/esptool-apt.log
+      export DEBIAN_FRONTEND=noninteractive
+      if ! apt-get install -y --no-install-recommends esptool >"$APTLOG" 2>&1; then
+        apt-get update >>"$APTLOG" 2>&1 || true
+        apt-get install -y --no-install-recommends esptool >>"$APTLOG" 2>&1 || { tail -5 "$APTLOG"; rm -f "$BIN"; exit 4; }
+      fi
+      ET=$(command -v esptool || command -v esptool.py || true)
+      [[ -n "$ET" ]] || { echo "o esptool não ficou disponível"; rm -f "$BIN"; exit 4; }
+    fi
+    log "esp-flash $(sha256sum "$BIN" | cut -c1-12)"
+    FLOG=/var/lib/loop-ctl/esp-flash.log
+    rc=0
+    timeout 240 "$ET" --chip esp32 --port "$PORT" --baud 460800 --before default_reset --after hard_reset write_flash 0x10000 "$BIN" >"$FLOG" 2>&1 || rc=$?
+    if (( rc != 0 )); then
+      echo "1ª tentativa falhou (rc=$rc); tentando mais devagar (115200)…"
+      rc=0
+      timeout 300 "$ET" --chip esp32 --port "$PORT" --baud 115200 --before default_reset --after hard_reset write_flash 0x10000 "$BIN" >>"$FLOG" 2>&1 || rc=$?
+    fi
+    grep -aE "Chip is|MAC:|Wrote|verified|Hard resetting|rror|Failed|fatal" "$FLOG" | tail -12
+    rm -f "$BIN"
+    log "esp-flash rc=$rc"
+    exit $rc
+    ;;
+
   put-cameras)
     NEW=/var/lib/replay/cameras.new.json
     [[ -f "$NEW" ]] || { echo "sem $NEW" >&2; exit 2; }
@@ -241,11 +275,13 @@ PY
     ;;
 
   wifi-edit)
-    # Rede Wi‑Fi já salva na Pi (painel › Rede e Wi‑Fi): trocar a senha ou esquecer. JSON no stdin (senha fora do argv).
-    # Nunca troca de rede: na rede em uso a senha nova vale na próxima conexão; esquecer a rede em uso é recusado.
+    # Rede Wi‑Fi já salva na Pi (painel › Rede e Wi‑Fi): trocar a senha, esquecer ou CONECTAR AGORA. JSON no stdin
+    # (senha fora do argv). Senha nova na rede em uso vale na próxima conexão; esquecer a rede em uso é recusado.
+    # "switch": entra na rede e testa a internet PELO Wi‑Fi (curl --interface) por até 60 s; sem internet → volta
+    # sozinha pra rede anterior. Se nem a volta der certo, o loop-netwatch cuida (reserva / reconectar).
     rc=0
     WIFI_EDIT_JSON="$(head -c 4096)" python3 - <<'PY' || rc=$?
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 d = json.loads(os.environ.get("WIFI_EDIT_JSON") or "{}")
 action, uuid, pw = d.get("action"), str(d.get("uuid", "")), d.get("password", "")
 def nm(*a):
@@ -270,6 +306,36 @@ elif action == "forget":
     if r.returncode != 0:
         sys.exit((r.stderr or r.stdout).strip()[:300])
     print(f"rede “{name}” esquecida")
+elif action == "switch":
+    if active:
+        print(f"a Pi já está em “{name}”")
+        sys.exit(0)
+    def wifi_active():
+        out = nm("-t", "-f", "UUID,TYPE,DEVICE", "con", "show", "--active").stdout.splitlines()
+        return [l.split(":") for l in out if ":802-11-wireless:" in l]
+    prev = wifi_active()
+    prev_uuid = prev[0][0] if prev else ""
+    prev_name = nm("-g", "connection.id", "con", "show", prev_uuid).stdout.strip() if prev_uuid else ""
+    dev = (prev[0][2] if prev and prev[0][2] else "wlan0")
+    def internet():
+        r = subprocess.run(["curl", "-fsS", "-m", "6", "--interface", dev, "-o", "/dev/null", "https://loopreplay.com.br/api/health"], capture_output=True)
+        return r.returncode == 0
+    up = nm("--wait", "45", "con", "up", "uuid", uuid)
+    ok = False
+    if up.returncode == 0:
+        for _ in range(12):
+            if internet():
+                ok = True
+                break
+            time.sleep(5)
+    if ok:
+        print(f"Pi conectada em “{name}” com internet" + (f" (antes: “{prev_name}”)" if prev_name else ""))
+        sys.exit(0)
+    why = "não conectou (senha errada ou fora de alcance?)" if up.returncode != 0 else "conectou, mas sem internet em 60 s"
+    if prev_uuid:
+        back = nm("--wait", "45", "con", "up", "uuid", prev_uuid)
+        sys.exit(f"“{name}” {why} — a Pi voltou pra “{prev_name}”" + ("" if back.returncode == 0 else " (a volta falhou; o vigia de rede tenta de novo)"))
+    sys.exit(f"“{name}” {why}")
 else:
     sys.exit("ação inválida")
 PY
@@ -388,7 +454,7 @@ PY
     ;;
 
   *)
-    echo "uso: loop-ctl restart-agent|reboot|install-agent|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|wifi-edit|ts-subnet|button-usb-reset|install-tools|diag|selftest|eth-name" >&2
+    echo "uso: loop-ctl restart-agent|reboot|install-agent|esp-flash|put-cameras|eth-cams|net-restart|reconnect-uplinks|scan-cams|camcfg|wifi-save|wifi-edit|ts-subnet|button-usb-reset|install-tools|diag|selftest|eth-name" >&2
     exit 64
     ;;
 esac

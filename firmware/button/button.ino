@@ -7,7 +7,8 @@
 //
 // Protocolo (igual ao agent):
 //   ESP → Pi: BTN, BTN <rf>, RF <rf>, HB (10s),
-//             INFO FW=<versão> UP=<s ligado> RESET=<motivo> (no boot e a cada 60 s; firmware ≥ 1.1.0)
+//             INFO FW=<versão> UP=<s ligado> RESET=<motivo> RF=<sinais ouvidos> (no boot e a cada 60 s;
+//             firmware ≥ 1.1.0; RF ≥ 1.2.0 — contador parado com controles sendo apertados = receptor surdo)
 //   Pi → ESP: ACK, REC, OK, ERR, BUSY
 //
 // Ligação RXB6:
@@ -24,7 +25,7 @@
 #include <esp_system.h>
 
 // Versão deste firmware — vai pro painel (Pi › Botão). Suba a cada mudança.
-#define FW_VERSION "1.1.0"
+#define FW_VERSION "1.2.0"
 
 #ifndef ENABLE_WIRE_BUTTON
 #define ENABLE_WIRE_BUTTON 0
@@ -52,6 +53,7 @@ State state = NO_HOST;
 unsigned long stateSince = 0;
 unsigned long lastHb = 0;
 unsigned long lastInfo = 0;
+unsigned long rfHeard = 0;  // sinais de rádio decodificados desde o boot (vai no INFO)
 unsigned long lastHostMsg = 0;
 unsigned long lastRfTrigger = 0;
 
@@ -91,7 +93,9 @@ void sendInfo() {
   Serial.print(" UP=");
   Serial.print(millis() / 1000);
   Serial.print(" RESET=");
-  Serial.println(resetReason());
+  Serial.print(resetReason());
+  Serial.print(" RF=");
+  Serial.println(rfHeard);
 }
 
 void triggerPressCode(unsigned long rfCode) {
@@ -151,6 +155,7 @@ void pollRf() {
   unsigned int bits = rx.getReceivedBitlength();
   rx.resetAvailable();
   if (code == 0 || bits < 8) return;
+  rfHeard++;
 
   // RF <code> = learn mode no agent; BTN <code> = disparo
   Serial.print("RF ");

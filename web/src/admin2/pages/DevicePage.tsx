@@ -31,7 +31,7 @@ type Action = (typeof ACTIONS)[number];
 
 const GROUPS: { title: string; types: CommandType[] }[] = [
   { title: "Verificar", types: ["diag", "snapshot", "bench_clip"] },
-  { title: "Atualizar", types: ["update_agent", "update_tools"] },
+  { title: "Atualizar", types: ["update_agent", "update_tools", "esp_flash"] },
   { title: "Reiniciar", types: ["restart_agent", "reboot"] },
 ];
 const NET_TYPES: CommandType[] = ["net_reset_eth", "net_restart"];
@@ -276,6 +276,10 @@ export function DevicePage() {
   const commands = cmds.q.data?.commands ?? [];
   const latest = cmds.q.data?.agent_latest ?? device.agent_latest;
   const outdated = device.agent_version && latest && device.agent_version !== latest;
+  // firmware do ESP: só dá pra comparar com agent ≥ 0.17.0 (que lê a versão); sem versão = firmware antigo
+  const fwLatest = device.firmware_latest ?? null;
+  const fwNow = device.last_payload?.esp?.fw ?? null;
+  const fwOutdated = Boolean(fwLatest && device.last_payload?.button_alive !== undefined && fwNow !== fwLatest);
   const running = commands.filter((c) => c.status === "pending" || c.status === "sent").length;
   const lastOf = (t: CommandType) => commands.find((c) => c.type === t);
 
@@ -553,7 +557,13 @@ export function DevicePage() {
                         last={lastOf(t)}
                         disabled={cmds.run.isPending}
                         onRun={() => runAndShow(t)}
-                        badge={t === "update_agent" && outdated ? <Badge tone="amber">{latest}</Badge> : undefined}
+                        badge={
+                          t === "update_agent" && outdated ? (
+                            <Badge tone="amber">{latest}</Badge>
+                          ) : t === "esp_flash" && fwOutdated ? (
+                            <Badge tone="amber">{fwLatest}</Badge>
+                          ) : undefined
+                        }
                       />
                     ))}
                   </div>

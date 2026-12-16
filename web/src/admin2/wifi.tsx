@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { Eye, EyeOff, KeyRound, Lock, LockOpen, RefreshCw, Trash2, Wifi } from "lucide-react";
+import { ArrowRightLeft, Eye, EyeOff, KeyRound, Lock, LockOpen, RefreshCw, Trash2, Wifi } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { adminFetch, ago, errorText, type CommandType, type DeviceCommand, type DeviceRow } from "../admin/api";
 import { Badge, Button, ErrorNote, Field, inputCls, Modal } from "../shared/ui";
@@ -30,8 +30,8 @@ const running = (c?: DeviceCommand) => c?.status === "pending" || c?.status === 
 
 /**
  * Redes Wi‑Fi que a Pi conhece (agent ≥ 0.11.4: comando `wifi_list`), com trocar senha e esquecer
- * (`wifi_edit`, via loop-ctl). Nada aqui troca a rede em uso: a senha nova vale na próxima conexão
- * e a rede em uso não pode ser esquecida.
+ * (`wifi_edit`, via loop-ctl). Senha nova vale na próxima conexão e a rede em uso não pode ser esquecida.
+ * "Conectar agora" (agent ≥ 0.18.0) troca de rede com volta automática se a nova ficar sem internet em 60 s.
  */
 export function WifiNetworks({ device, commands, onSent }: { device: DeviceRow; commands: DeviceCommand[]; onSent: () => void }) {
   const { confirm } = useConfirm();
@@ -117,6 +117,20 @@ export function WifiNetworks({ device, commands, onSent }: { device: DeviceRow; 
                     size="sm"
                     label={`Mais ações da rede ${n.ssid || n.name}`}
                     items={[
+                      {
+                        label: "Conectar agora",
+                        icon: ArrowRightLeft,
+                        disabled: n.active || n.hotspot || running(editCmd),
+                        hint: n.active ? "Já é a rede em uso" : "Testa a internet; sem internet em 60 s, volta pra rede atual",
+                        onClick: async () => {
+                          const ok = await confirm({
+                            title: `Conectar a Pi em “${n.ssid || n.name}” agora?`,
+                            body: "A Pi sai da rede atual e testa a internet pela rede nova por até 60 s. Sem internet (senha errada, rede fora de alcance), ela volta sozinha pra rede atual. Durante a troca (até ~2 min) a Pi pode ficar sem sinal no painel; os replays seguem sendo gravados e sobem depois.",
+                            confirmLabel: "Conectar agora",
+                          });
+                          if (ok) send.mutate({ type: "wifi_edit", args: { action: "switch", uuid: n.uuid, name: n.name } });
+                        },
+                      },
                       {
                         label: "Esquecer rede",
                         icon: Trash2,

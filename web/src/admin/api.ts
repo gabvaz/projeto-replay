@@ -89,7 +89,7 @@ export type DevicePayload = {
   /** agent ≥ 0.17.0: último aperto ouvido por código RF (null = cadastrado e nunca apertado desde a 0.17.0). */
   buttons_last?: Record<string, string | null>;
   /** agent ≥ 0.17.0 + firmware ≥ 1.1.0: versão, tempo ligado e motivo do último reset do ESP. */
-  esp?: { fw: string | null; up_s: number; reset: string | null; reboots: number; seen_s: number } | null;
+  esp?: { fw: string | null; up_s: number; reset: string | null; reboots: number; seen_s: number; rf_heard?: number | null } | null;
   segments?: number;
   load1?: number;
   mem_free_mb?: number;
@@ -174,7 +174,8 @@ export type CommandType =
   | "wifi_list"
   | "wifi_edit"
   | "tailscale_subnet"
-  | "live";
+  | "live"
+  | "esp_flash";
 
 export type DeviceCommand = {
   id: string;
@@ -227,6 +228,8 @@ export type DeviceRow = {
   ts_site?: number | null;
   /** versão do agent embutida no Worker (o que o "Atualizar agent" instala) */
   agent_latest?: string;
+  /** Firmware do ESP que veio no deploy (comando esp_flash grava). */
+  firmware_latest?: string | null;
 };
 
 export type EquipmentKind = "camera" | "pi" | "switch" | "esp32" | "button" | "adapter" | "other";

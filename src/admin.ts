@@ -735,7 +735,7 @@ admin.get("/devices/:id/history", async (c) => {
             json_extract(payload, '$.temp_c') AS temp,
             CASE WHEN json_extract(payload, '$.clips.n_1h') > 0 THEN json_extract(payload, '$.clips.avg_total_s') END AS clip
      FROM heartbeats WHERE device_id = ? AND created_at > datetime('now', ?)
-     ORDER BY created_at`,
+     ORDER BY created_at, id`,
   )
     .bind(c.req.param("id"), `-${days} days`)
     .all<{ t: string; dbm: number | null; mem: number | null; temp: number | null; clip: number | null }>();

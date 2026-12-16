@@ -15,3 +15,6 @@ web/dist/
 edge/cam-state.json
 __pycache__/
 src/generated/
+
+# saída local do arduino-cli (o binário que vai no deploy fica em firmware/button/dist)
+firmware/button/build/
