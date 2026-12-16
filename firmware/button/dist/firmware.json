@@ -1,0 +1,7 @@
+{
+  "version": "1.2.0",
+  "sha256": "bbbf9188ce99f2290d80886b09039b5132e17689352d6d9c4ae8fd67999c7f19",
+  "bytes": 276832,
+  "offset": "0x10000",
+  "fqbn": "esp32:esp32:esp32"
+}
