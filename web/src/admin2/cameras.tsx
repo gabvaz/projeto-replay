@@ -161,8 +161,9 @@ export function agentAtLeast(v: string | undefined, min: string): boolean {
 }
 
 /** Câmera gravando agora? (agent ≥ 0.16.0; antes não há sinal por câmera) */
-export function CamRecording({ b }: { b?: { ok: boolean; down_s: number } }) {
+export function CamRecording({ b }: { b?: { ok: boolean; down_s: number; paused?: boolean } }) {
   if (!b) return null;
+  if (b.paused) return <span className="text-zinc-400">❚❚ pausada</span>;
   const mins = Math.max(1, Math.round(b.down_s / 60));
   return b.ok ? (
     <span className="text-ready">● gravando</span>
@@ -176,9 +177,12 @@ export function bufferInfo(p: DeviceRow["last_payload"] | undefined): { text: st
   if (!p || p.buffer_alive === undefined) return null;
   const b = p.buffers;
   if (b && Object.keys(b).length) {
-    const keys = Object.keys(b);
+    // pausada (agent ≥ 0.20.0) não conta como parada nem no total
+    const paused = Object.keys(b).filter((k) => b[k].paused);
+    const keys = Object.keys(b).filter((k) => !b[k].paused);
     const down = keys.filter((k) => !b[k].ok);
-    return { text: down.length ? `${keys.length - down.length}/${keys.length}` : `${keys.length}/${keys.length}`, bad: down.length > 0, down };
+    const tail = paused.length ? ` · ${paused.length} pausada${paused.length > 1 ? "s" : ""}` : "";
+    return { text: `${keys.length - down.length}/${keys.length}${tail}`, bad: down.length > 0, down };
   }
   return { text: p.buffer_alive ? `${p.segments ?? 0} seg.` : "parado", bad: !p.buffer_alive, down: [] };
 }
@@ -376,6 +380,29 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
     setDirty(true);
   }
   const [moving, setMoving] = useState<string | null>(null);
+
+  /** Pausar (agent ≥ 0.20.0): câmera fica no cadastro, mas não grava, não gera replay e não alerta. Vale depois de "Gravar na Pi". */
+  async function setPaused(key: string, on: boolean) {
+    if (!cfg) return;
+    if (on) {
+      const ok = await confirm({
+        title: `Pausar a câmera da “${courtName(key)}”?`,
+        body:
+          "Ela para de gravar, os botões dessa quadra não geram replay e o painel não avisa que ela está parada. O cadastro (endereço, senha, recorte, botões) fica guardado.\n\nUse quando a câmera estiver em manutenção ou desligada de propósito. Vale depois de \"Gravar na Pi\".",
+        confirmLabel: "Pausar",
+      });
+      if (!ok) return;
+    }
+    setCfg({
+      ...cfg,
+      cameras: cfg.cameras.map((c) => {
+        if (c.court_key !== key) return c;
+        const { paused: _old, ...rest } = c; // eslint-disable-line @typescript-eslint/no-unused-vars
+        return on ? { ...rest, paused: true } : rest;
+      }),
+    });
+    setDirty(true);
+  }
 
   /** Som no replay: desligado por padrão; ligar avisa da privacidade (LGPD). Vale depois de "Gravar na Pi". */
   async function setAudio(key: string, on: boolean) {
@@ -830,8 +857,17 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                     >
                       <Plus className="size-3.5" /> Cadastrar botão
                     </Button>
+                    {agentAtLeast(device.last_payload?.agent_version, "0.20.0") && (
+                      <label
+                        className={`ml-auto flex items-center gap-1.5 text-xs ${c.paused === true ? "text-amber-300" : "text-zinc-300"}`}
+                        title="Câmera em manutenção ou desligada de propósito: não grava, não gera replay e não alerta"
+                      >
+                        <input type="checkbox" checked={c.paused === true} onChange={(e) => void setPaused(c.court_key, e.target.checked)} />
+                        Pausada
+                      </label>
+                    )}
                     <label
-                      className="ml-auto flex items-center gap-1.5 text-xs text-zinc-300"
+                      className={`${agentAtLeast(device.last_payload?.agent_version, "0.20.0") ? "" : "ml-auto "}flex items-center gap-1.5 text-xs text-zinc-300`}
                       title="Som no replay (desligado por padrão)"
                     >
                       <input type="checkbox" checked={c.audio === true} onChange={(e) => void setAudio(c.court_key, e.target.checked)} />

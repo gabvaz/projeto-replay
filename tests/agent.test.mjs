@@ -124,3 +124,17 @@ test("parseNetOverlap: linhas do loop-netwatch", () => {
   assert.deepEqual(A.parseNetOverlap(""), []);
   assert.deepEqual(A.parseNetOverlap("lixo qualquer\nwifi 1.2.3.4 Mantido!"), []);
 });
+
+test("pausar câmera: parse e diff tratam como troca do buffer", () => {
+  const cur = cfg([cam("q1"), cam("q2")]).cams;
+  assert.equal(cur[0].paused, false);
+  const p = cfg([cam("q1", { paused: true }), cam("q2")]).cams;
+  assert.equal(p[0].paused, true);
+  const d = A.diffCameras(cur, p);
+  assert.deepEqual(d.restart, ["q1"]);
+  assert.deepEqual(d.removed, []);
+  const back = A.diffCameras(p, cfg([cam("q1"), cam("q2")]).cams);
+  assert.deepEqual(back.restart, ["q1"]);
+  // só "true" pausa (string ou 1 não)
+  assert.equal(cfg([cam("q1", { paused: "true" })]).cams[0].paused, false);
+});

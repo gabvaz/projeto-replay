@@ -52,3 +52,14 @@ test("rede do local na faixa das câmeras (agent ≥ 0.19.0)", () => {
   assert.match(pi[0].text, /sem internet pelo Wi‑Fi/);
   assert.deepEqual(payloadIssueList({ net_overlap: [] }), []);
 });
+
+test("câmera pausada não alerta (agent ≥ 0.20.0)", () => {
+  const r = payloadIssueList({
+    buffers: { q1: { ok: false, paused: true, down_s: 0 }, q2: { ok: true, down_s: 0 } },
+  });
+  assert.deepEqual(r, []);
+  const r2 = payloadIssueList({ buffers: { q1: { ok: false, paused: true }, q2: { ok: false, down_s: 300 } } });
+  assert.equal(r2.length, 1);
+  assert.match(r2[0].text, /q2/);
+  assert.doesNotMatch(r2[0].text, /q1/);
+});

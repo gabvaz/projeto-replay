@@ -31,7 +31,8 @@ export function payloadIssueList(p: Row | null): Issue[] {
   }
   // agent ≥ 0.16.0: por câmera (parada > 60 s). Antes: um sinal só, falso quando TODAS paravam.
   const bufs = p.buffers && typeof p.buffers === "object" ? (p.buffers as Record<string, Row>) : null;
-  const down = bufs ? Object.entries(bufs).filter(([, b]) => b && b.ok === false) : [];
+  // pausada no painel (agent ≥ 0.20.0) não é câmera parada
+  const down = bufs ? Object.entries(bufs).filter(([, b]) => b && b.ok === false && b.paused !== true) : [];
   if (down.length) {
     const mins = (s: unknown) => (typeof s === "number" ? ` há ${Math.max(1, Math.round(s / 60))} min` : "");
     issues.push({ code: "buffer", text: `câmera parada: ${down.map(([k, b]) => `${k}${mins(b.down_s)}`).join(", ")}` });

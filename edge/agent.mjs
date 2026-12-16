@@ -87,7 +87,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.19.0";
+const AGENT_VERSION = "0.20.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -184,6 +184,8 @@ function parseCamerasConfig(parsed) {
         crop: normCrop(c.crop),
         /** Formato do replay: "9:16" (padrão) ou "16:9" (painel › câmera › Formato). */
         format: normFormat(c.format),
+        /** Pausada pelo painel (câmera em manutenção/retirada): não grava, não gera replay e não alerta. */
+        paused: c.paused === true,
         bufferDir: path.join(BUFFER_ROOT, court_key.replace(/[^\w.-]+/g, "_")),
       };
     })
@@ -233,7 +235,7 @@ function loadCamerasConfig() {
   }
 
   applyCamState();
-  for (const cam of cameras) buffers.set(cam.court_key, newBufferState());
+  for (const cam of cameras) if (!cam.paused) buffers.set(cam.court_key, newBufferState());
 }
 
 /** Câmera exata da quadra (sem cair na primeira, como o camByCourt). */
@@ -908,8 +910,8 @@ async function waitReplays(ms) {
   return replaysPending === 0;
 }
 
-/** Só isso muda o ffmpeg do buffer; rotação, recorte e formato entram na hora de gerar o replay. */
-const BUFFER_FIELDS = ["rtspBase", "transport", "audio"];
+/** Só isso muda o ffmpeg do buffer; rotação, recorte e formato entram na hora de gerar o replay. Pausar = parar o buffer. */
+const BUFFER_FIELDS = ["rtspBase", "transport", "audio", "paused"];
 
 /**
  * Recarrega o cameras.json sem reiniciar o agent (0.16.0): o ESP não reseta e as outras quadras seguem
@@ -934,11 +936,13 @@ async function reloadCameras() {
   // câmera legada (sem cameras.json) grava direto em BUFFER_ROOT: nunca apagar a raiz (tem a _fila)
   for (const dir of removedDirs) if (path.resolve(dir) !== path.resolve(BUFFER_ROOT)) await rm(dir, { recursive: true, force: true }).catch(() => {});
   for (const k of [...restart, ...added]) {
+    if (camExact(k)?.paused) continue; // pausada: o buffer fica parado até retomar
     buffers.set(k, newBufferState());
     await clearBuffer(k);
     startBuffer(k);
   }
   if (live && !camExact(live.court_key)) await liveStop("a câmera saiu do cameras.json");
+  else if (live && camExact(live.court_key)?.paused) await liveStop("a câmera foi pausada");
   else if (live && restart.includes(live.court_key) && live.proc) live.proc.kill("SIGTERM"); // reconecta com o vídeo novo
 
   const summary = { added, restarted: restart, removed, adjusted: tweaked, unchanged: next.length - added.length - restart.length - tweaked.length };
@@ -1651,6 +1655,7 @@ function replayRejection(courtHint) {
   if (!cameras.length) return "no_camera";
   const cam = camByCourt(resolveCourtKey(courtHint));
   if (!cam) return "no_camera";
+  if (cam.paused) return "paused";
   if (Date.now() < (courtCooldownUntil.get(cam.court_key) ?? 0)) return "cooldown";
   if (replaysPending >= REPLAY_QUEUE_MAX) return "queue_full";
   return null;
@@ -1692,7 +1697,7 @@ async function handleReplay(source = "api", courtHint = null, { quiet = false } 
   const why = replayRejection(courtHint);
   if (why) {
     if (!quiet) log(`replay ignorado (${why})`);
-    return { ok: false, error: why === "no_camera" ? "no_camera" : "busy", reason: why };
+    return { ok: false, error: why === "no_camera" || why === "paused" ? why : "busy", reason: why };
   }
   const cam = camByCourt(resolveCourtKey(courtHint));
   const courtKey = cam.court_key;
@@ -2248,6 +2253,10 @@ async function commandResult(id, ok, output) {
 async function snapshotCameras(id) {
   const lines = [];
   for (const cam of cameras) {
+    if (cam.paused) {
+      lines.push(`${cam.court_key}: pausada`);
+      continue;
+    }
     const out = path.join(STATE_DIR, `snap-${cam.court_key.replace(/[^\w.-]+/g, "_")}.jpg`);
     let src = null;
     try {
@@ -2687,7 +2696,9 @@ async function runCommand(cmd) {
           const why =
             r.reason === "cooldown"
               ? `essa quadra acabou de gravar um replay — tente em ${COOLDOWN_SEC} s`
-              : r.reason === "queue_full"
+              : r.reason === "paused"
+                ? "essa câmera está pausada no painel"
+                : r.reason === "queue_full"
                 ? `fila cheia (${REPLAY_QUEUE_MAX} replays esperando) — tente em alguns segundos`
                 : r.error === "no_camera"
                   ? "sem câmera"
@@ -2717,7 +2728,9 @@ async function runCommand(cmd) {
         const sum = await reloadCameras();
         const parts = [
           sum.adjusted.length && `ajuste vale no próximo replay: ${sum.adjusted.join(", ")}`,
-          sum.restarted.length && `câmera religada: ${sum.restarted.join(", ")}`,
+          sum.restarted.filter((k) => !camExact(k)?.paused).length &&
+            `câmera religada: ${sum.restarted.filter((k) => !camExact(k)?.paused).join(", ")}`,
+          sum.restarted.filter((k) => camExact(k)?.paused).length && `câmera pausada: ${sum.restarted.filter((k) => camExact(k)?.paused).join(", ")}`,
           sum.added.length && `câmera nova: ${sum.added.join(", ")}`,
           sum.removed.length && `câmera removida: ${sum.removed.join(", ")}`,
         ].filter(Boolean);
@@ -2873,6 +2886,7 @@ async function liveStart(a) {
   }
   const cam = camByCourt(String(a.court_key ?? ""));
   if (!cam) return { ok: false, reason: "essa quadra não tem câmera nesta Pi" };
+  if (cam.paused) return { ok: false, reason: "essa câmera está pausada: retome no painel antes da live" };
   if (!a.url || !a.key) return { ok: false, reason: "faltou o endereço ou a chave da transmissão" };
   await liveStop("trocando de live");
   const minutes = Math.min(480, Math.max(15, Number(a.max_minutes) || 180));
@@ -3206,6 +3220,10 @@ async function sendHeartbeat() {
   /** Por quadra (0.16.0): a nuvem acende "câmera ligada" e abre alerta só da câmera que parou. */
   const perCam = {};
   for (const cam of cameras) {
+    if (cam.paused) {
+      perCam[cam.court_key] = { ok: false, paused: true, down_s: 0, restarts_1h: 0 };
+      continue;
+    }
     const state = buffers.get(cam.court_key);
     if (state) {
       state.restartTimes = state.restartTimes.filter((t) => t > hourAgo);
