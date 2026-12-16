@@ -136,6 +136,11 @@ Códigos errados no mapa = `rf_ignore` / clip na quadra errada. Confira `cameras
 
 Firmware: `ENABLE_WIRE_BUTTON=0` (GPIO4 touch gerava `BTN` falso). Regravar após mudanças no `.ino`.
 
+**Regravar o ESP pelo notebook** (firmware atual: **1.1.0**, manda versão/tempo ligado/motivo de reset pro painel):
+1. Tire o ESP do USB da Pi (o painel pode avisar "botão sem sinal" enquanto isso).
+2. No notebook: `powershell -ExecutionPolicy Bypass -File firmware\button\gravar.ps1` — compila, pede pra ligar o ESP no USB, acha a porta nova, grava e confere a linha `INFO FW=1.1.0 …` (até 75 s). Porta já conhecida: `-Port COM5`. Travou em "Connecting...": segure o **BOOT** do ESP.
+3. Ligue o ESP de volta na Pi. Em ~1 min o painel (Pi › Resumo › Botão) mostra "firmware 1.1.0 · ligado há … · último reset: ligou na energia".
+
 ## Tailscale (opcional)
 
 Passo 10 ou SSH:
