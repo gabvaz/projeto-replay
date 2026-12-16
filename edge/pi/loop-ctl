@@ -49,6 +49,13 @@ case "${1:-}" in
     rm -f "$NEW"
     date +%s > "$STATE/agent-updated-at"
     log "install-agent $(grep -o 'AGENT_VERSION = "[^"]*"' /opt/replay/agent.mjs)"
+    # o agent sai com SIGKILL de propósito (hardExit): sem isso o systemd registra "failed" a cada parada
+    DROP=/etc/systemd/system/replay-agent.service.d
+    if ! grep -qs '^SuccessExitStatus=SIGKILL' "$DROP/loop.conf"; then
+      install -d -m 755 "$DROP"
+      printf '[Service]\nSuccessExitStatus=SIGKILL\n' > "$DROP/loop.conf"
+      systemctl daemon-reload || true
+    fi
     later 3s systemctl restart replay-agent
     echo "agent instalado; reinicia em 3 s (anterior salvo em /opt/replay/agent.prev.mjs)"
     ;;
@@ -68,9 +75,14 @@ PY
     [[ -f /etc/replay/cameras.json ]] && cp -f /etc/replay/cameras.json /etc/replay/cameras.prev.json
     install -o root -g replay -m 640 "$NEW" /etc/replay/cameras.json
     rm -f "$NEW"
-    log put-cameras
-    later 3s systemctl restart replay-agent
-    echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); agent reinicia em 3 s"
+    log "put-cameras ${2:-}"
+    if [[ "${2:-}" == hot ]]; then
+      # agent ≥ 0.16.0 relê o arquivo sozinho: só a câmera que mudou é reiniciada (o ESP não reseta)
+      echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); sem reiniciar o agent"
+    else
+      later 3s systemctl restart replay-agent
+      echo "cameras.json gravado (anterior em /etc/replay/cameras.prev.json); agent reinicia em 3 s"
+    fi
     ;;
 
   camcfg)

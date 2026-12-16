@@ -8,6 +8,7 @@ import { uplinkText } from "../admin/remote";
 import { Badge, Button, ErrorNote, Field, inputCls, Modal, StatusDot } from "../shared/ui";
 import { P } from "./paths";
 import { DefList, EmptyState, useConfirm } from "./ui";
+import { bufferInfo } from "./cameras";
 
 /** Status em uma palavra + quando a Pi falou com a nuvem. */
 export function DeviceStatus({ d }: { d: DeviceRow }) {
@@ -133,8 +134,8 @@ export function DeviceList({ devices, showVenue = false }: { devices: DeviceRow[
                       {p?.temp_c !== undefined ? `${p.temp_c.toFixed(0)}°C` : "—"}
                     </span>
                   </Metric>
-                  <Metric label="Buffer">
-                    {p?.buffer_alive === undefined ? "—" : p.buffer_alive ? `${p.segments ?? 0} seg.` : <span className="text-red-300">parado</span>}
+                  <Metric label={p?.buffers ? "Câmeras" : "Buffer"}>
+                    {bufferInfo(p) ? <span className={bufferInfo(p)!.bad ? "text-red-300" : ""}>{bufferInfo(p)!.text}</span> : "—"}
                   </Metric>
                   <Metric label="Fila">
                     {p?.queue_len === undefined ? "—" : <span className={p.queue_len > 0 ? "text-amber-300" : ""}>{p.queue_len}</span>}

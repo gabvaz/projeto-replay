@@ -24,6 +24,7 @@ Português do Brasil em UI, docs, mensagens de erro, comentários e commits (`fe
 
 ```bash
 npm run typecheck          # tsc no Worker e no web — rode sempre
+npm test                   # node:test sem deps: funções puras do agent (LOOP_AGENT_TEST=1) e regras de alerta (src/issues.ts)
 npm run build:web
 npm run db:migrate:local && npx wrangler dev --local   # teste ponta a ponta local
 npm run setup              # wizard

@@ -118,12 +118,15 @@ app.get("/api/health", (c) =>
 
 /**
  * Câmera da quadra gravando agora (o "câmera ligada" do site): a Pi da arena mandou sinal nos últimos
- * 3 min, com o buffer rodando e essa quadra no cameras.json dela. Usa o alias `co` (courts).
+ * 3 min, com a câmera DESSA quadra gravando (agent ≥ 0.16.0: `buffers.<quadra>.ok`; antes, o sinal
+ * geral `buffer_alive`) e a quadra no cameras.json dela. Usa o alias `co` (courts); public_key é [a-z0-9-].
  */
 const COURT_LIVE_SQL = `EXISTS (
   SELECT 1 FROM devices d, json_each(json_extract(d.last_payload, '$.courts')) j
   WHERE d.venue_id = co.venue_id AND d.revoked_at IS NULL AND d.last_seen_at > datetime('now', '-3 minutes')
-    AND COALESCE(json_extract(d.last_payload, '$.buffer_alive'), 1) = 1 AND j.value = co.public_key)`;
+    AND j.value = co.public_key
+    AND COALESCE(json_extract(d.last_payload, '$.buffers."' || co.public_key || '".ok'),
+                 json_extract(d.last_payload, '$.buffer_alive'), 1) = 1)`;
 
 /** Link da live no YouTube rodando nesta quadra (heartbeat da Pi há < 3 min, transmitindo, com link pra assistir). */
 const LIVE_STREAM_SQL = `(SELECT json_extract(d.last_payload, '$.live.watch_url') FROM devices d

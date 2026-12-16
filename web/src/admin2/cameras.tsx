@@ -138,6 +138,38 @@ export const camPageUrl = (host: string, ports?: number[], tsSite?: number | nul
   return tsSite && /^\d+\.\d+\.\d+\.\d+$/.test(host) ? `${scheme}://${host.replace(/\./g, "-")}-via-${tsSite}/` : `${scheme}://${host}/`;
 };
 /** Número da Pi pro link via Tailscale, só se a rota estiver ligada e aprovada. */
+/** "1.2.3" ≥ "1.2.0"? (versão do agent no heartbeat) */
+export function agentAtLeast(v: string | undefined, min: string): boolean {
+  if (!v) return false;
+  const a = v.split(".").map(Number);
+  const b = min.split(".").map(Number);
+  for (let i = 0; i < 3; i++) if ((a[i] || 0) !== (b[i] || 0)) return (a[i] || 0) > (b[i] || 0);
+  return true;
+}
+
+/** Câmera gravando agora? (agent ≥ 0.16.0; antes não há sinal por câmera) */
+export function CamRecording({ b }: { b?: { ok: boolean; down_s: number } }) {
+  if (!b) return null;
+  const mins = Math.max(1, Math.round(b.down_s / 60));
+  return b.ok ? (
+    <span className="text-ready">● gravando</span>
+  ) : (
+    <span className="text-red-300">● parada{b.down_s >= 60 ? ` há ${mins >= 60 ? `${Math.round(mins / 60)} h` : `${mins} min`}` : ""}</span>
+  );
+}
+
+/** Resumo do buffer pro painel: "4/4", "parado: x" (por câmera no agent ≥ 0.16.0). */
+export function bufferInfo(p: DeviceRow["last_payload"] | undefined): { text: string; bad: boolean; down: string[] } | null {
+  if (!p || p.buffer_alive === undefined) return null;
+  const b = p.buffers;
+  if (b && Object.keys(b).length) {
+    const keys = Object.keys(b);
+    const down = keys.filter((k) => !b[k].ok);
+    return { text: down.length ? `${keys.length - down.length}/${keys.length}` : `${keys.length}/${keys.length}`, bad: down.length > 0, down };
+  }
+  return { text: p.buffer_alive ? `${p.segments ?? 0} seg.` : "parado", bad: !p.buffer_alive, down: [] };
+}
+
 export const tsSiteOf = (d: { last_payload?: DeviceRow["last_payload"] } | undefined | null) =>
   d?.last_payload?.ts?.on && d.last_payload.ts.approved ? d.last_payload.ts.site : null;
 export const camPageHint = (tsSite?: number | null) =>
@@ -467,7 +499,14 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
 
   async function saveToPi() {
     if (!cfg) return;
-    const ok = await confirm({ title: "Gravar as câmeras na Pi?", body: "O agent reinicia (~30 s sem replay).", confirmLabel: "Gravar na Pi" });
+    const hot = agentAtLeast(device.last_payload?.agent_version, "0.16.0");
+    const ok = await confirm({
+      title: "Gravar as câmeras na Pi?",
+      body: hot
+        ? "Recorte, formato e rotação valem no próximo replay, sem parar a gravação. Câmera trocada ou som ligado/desligado religa só aquela câmera (~10 s)."
+        : "O agent reinicia (~30 s sem replay).",
+      confirmLabel: "Gravar na Pi",
+    });
     if (!ok) return;
     send.mutate(
       { type: "set_cameras", args: { config: cfg }, slot: "save" },
@@ -592,6 +631,7 @@ export function CamerasManager({ device, commands, onSent }: { device: DeviceRow
                       </button>
                       <p className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px]">
                         <span className="truncate font-mono text-zinc-600">{c.court_key}</span>
+                        <CamRecording b={device.last_payload?.buffers?.[c.court_key]} />
                         {hostOf(c.rtsp) && (
                           <a
                             href={camPageUrl(hostOf(c.rtsp), undefined, tsSite)}

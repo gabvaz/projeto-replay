@@ -84,6 +84,8 @@ export type DevicePayload = {
   temp_c?: number;
   throttled?: string;
   buffer_alive?: boolean;
+  /** agent ≥ 0.16.0: por quadra. ok = gravou segmento novo no último minuto; down_s = parada há (s). */
+  buffers?: Record<string, { ok: boolean; down_s: number; restarts_1h?: number }>;
   segments?: number;
   load1?: number;
   mem_free_mb?: number;

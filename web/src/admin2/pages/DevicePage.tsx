@@ -17,7 +17,7 @@ import { ButtonRate, EVENT_FILTERS, EVENT_LABEL, EVENT_TONE, uptime } from "../.
 import { ACTIONS, CamerasEditor, CommandOutput, LABEL, NetInfo, STATUS, WifiSaveForm } from "../../admin/remote";
 import { courtHref } from "../../routes";
 import { Badge, Button, ErrorNote, Loading, Tabs } from "../../shared/ui";
-import { CamerasManager } from "../cameras";
+import { CamerasManager, bufferInfo } from "../cameras";
 import { WifiNetworks } from "../wifi";
 import { TailscaleAccess } from "../tailscale";
 import { LiveControl } from "../live";
@@ -415,10 +415,10 @@ export function DevicePage() {
               hint={p?.throttled && p.throttled !== "0x0" ? `throttled ${p.throttled}` : "sem throttling"}
             />
             <Stat
-              label="Buffer"
-              value={p?.buffer_alive === undefined ? "—" : p.buffer_alive ? `${p.segments ?? 0}` : "parado"}
-              tone={p?.buffer_alive === false ? "bad" : "none"}
-              hint={p?.buffer_alive ? "segmentos gravando" : undefined}
+              label={p?.buffers ? "Câmeras gravando" : "Buffer"}
+              value={bufferInfo(p)?.text ?? "—"}
+              tone={bufferInfo(p)?.bad ? "bad" : "none"}
+              hint={bufferInfo(p)?.down.length ? `parada: ${bufferInfo(p)!.down.join(", ")}` : p?.buffers ? "todas gravando" : p?.buffer_alive ? "segmentos gravando" : undefined}
             />
             <Stat label="Fila" value={p?.queue_len ?? "—"} tone={p?.queue_len ? "warn" : "none"} hint={p?.replays_pending ? `${p.replays_pending} replay(s) esperando` : "replays esperando envio"} />
             <Stat label="Uptime" value={uptime(p?.uptime_s)} />

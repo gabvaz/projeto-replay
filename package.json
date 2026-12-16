@@ -10,6 +10,7 @@
     "deploy": "npm run build:agent && npm run build:web && wrangler deploy",
     "types": "wrangler types",
     "typecheck": "npm run build:agent && tsc --noEmit -p . && tsc --noEmit -p web",
+    "test": "node --experimental-strip-types --no-warnings --test \"tests/*.test.mjs\"",
     "db:migrate:local": "wrangler d1 migrations apply replay-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply replay-db --remote",
     "edge": "node edge/agent.mjs",

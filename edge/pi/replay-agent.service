@@ -18,6 +18,8 @@ MemoryMax=500M
 Nice=-5
 KillMode=control-group
 TimeoutStopSec=10
+# o agent sai com SIGKILL de propósito (hardExit, 0.11.3): parada normal, não "failed"
+SuccessExitStatus=SIGKILL
 
 [Install]
 WantedBy=multi-user.target

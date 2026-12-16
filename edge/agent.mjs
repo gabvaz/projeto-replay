@@ -85,7 +85,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.15.1";
+const AGENT_VERSION = "0.16.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -111,6 +111,8 @@ const OUTBOX_MAX_MB = (() => {
 const BUTTON_SERIAL = process.env.BUTTON_SERIAL?.trim() || "";
 /** Sem segmento novo nesse tempo = câmera travada mesmo com o ffmpeg vivo. */
 const STALL_SEC = Math.max(3 * SEGMENT_SEC, 6);
+/** Câmera sem segmento novo por mais que isso = parada (painel, alerta e "câmera ligada" do site). */
+const CAM_DOWN_GRACE_S = 60;
 /** ESP32 manda HB a cada 10s. */
 const BUTTON_HB_TIMEOUT_MS = 30_000;
 
@@ -158,19 +160,10 @@ let uploadFailures = 0;
 let nextUploadAt = 0;
 let flushing = null;
 
-function loadCamerasConfig() {
-  let parsed = null;
-  try {
-    if (existsSync(CAMERAS_JSON)) {
-      parsed = JSON.parse(readFileSync(CAMERAS_JSON, "utf8"));
-      log("cameras:", CAMERAS_JSON);
-    }
-  } catch (err) {
-    log("cameras.json inválido — usando legado COURT_KEY/RTSP_URL:", err.message ?? err);
-  }
-
+/** cameras.json → câmeras e botões, sem efeito colateral (usado no boot e no recarregar a quente). */
+function parseCamerasConfig(parsed) {
   const list = Array.isArray(parsed?.cameras) ? parsed.cameras : [];
-  cameras = list
+  const cams = list
     .map((c) => {
       const court_key = String(c.court_key ?? "").trim();
       if (!court_key) return null;
@@ -193,13 +186,35 @@ function loadCamerasConfig() {
       };
     })
     .filter(Boolean);
-
-  buttonMap.clear();
+  const buttons = [];
   for (const b of Array.isArray(parsed?.buttons) ? parsed.buttons : []) {
     const rf = String(b.rf ?? "").trim();
     const court_key = String(b.court_key ?? "").trim();
-    if (rf && court_key) buttonMap.set(rf, court_key);
+    if (rf && court_key) buttons.push([rf, court_key]);
   }
+  return { cams, buttons };
+}
+
+/** downSince: desde quando a câmera não grava segmento novo (0 = gravando). Nasce “parada” até o 1º segmento. */
+function newBufferState() {
+  return { proc: null, startedAt: 0, backoff: 0, restarts: 0, restartTimes: [], fastFails: 0, relocations: 0, downSince: Date.now(), retired: false };
+}
+
+function loadCamerasConfig() {
+  let parsed = null;
+  try {
+    if (existsSync(CAMERAS_JSON)) {
+      parsed = JSON.parse(readFileSync(CAMERAS_JSON, "utf8"));
+      log("cameras:", CAMERAS_JSON);
+    }
+  } catch (err) {
+    log("cameras.json inválido — usando legado COURT_KEY/RTSP_URL:", err.message ?? err);
+  }
+
+  const { cams, buttons } = parseCamerasConfig(parsed);
+  cameras = cams;
+  buttonMap.clear();
+  for (const [rf, court_key] of buttons) buttonMap.set(rf, court_key);
 
   if (!cameras.length) {
     cameras = [
@@ -216,9 +231,12 @@ function loadCamerasConfig() {
   }
 
   applyCamState();
-  for (const cam of cameras) {
-    buffers.set(cam.court_key, { proc: null, startedAt: 0, backoff: 0, restarts: 0, restartTimes: [], fastFails: 0, relocations: 0 });
-  }
+  for (const cam of cameras) buffers.set(cam.court_key, newBufferState());
+}
+
+/** Câmera exata da quadra (sem cair na primeira, como o camByCourt). */
+function camExact(courtKey) {
+  return cameras.find((c) => c.court_key === courtKey) ?? null;
 }
 
 function defaultCourtKey() {
@@ -765,7 +783,8 @@ function startBuffer(courtKey) {
   state.proc = proc;
   proc.on("exit", (code, signal) => {
     if (state.proc === proc) state.proc = null;
-    if (stopping) return;
+    // retired: câmera trocada/removida a quente — quem a parou decide o que vem depois
+    if (stopping || state.retired) return;
     const lived = Date.now() - state.startedAt;
     if (lived > 60_000) state.backoff = 0;
     state.fastFails = lived < 30_000 ? state.fastFails + 1 : 1;
@@ -783,9 +802,101 @@ function startBuffer(courtKey) {
     pushEvent("ffmpeg_restart", `${cam.court_key} code=${code} signal=${signal}`);
     log(`ffmpeg[${cam.court_key}] saiu (code=${code} signal=${signal}) — reinicia em ${delay}s`);
     setTimeout(() => {
-      void clearBuffer(cam.court_key).then(() => startBuffer(cam.court_key));
+      if (state.retired || buffers.get(cam.court_key) !== state) return;
+      void clearBuffer(cam.court_key).then(() => {
+        if (!state.retired && buffers.get(cam.court_key) === state) startBuffer(cam.court_key);
+      });
     }, delay * 1000);
   });
+}
+
+/** Para o buffer de uma câmera sem o reinício automático (recarregar a quente). Espera o ffmpeg sair. */
+async function retireBuffer(courtKey) {
+  const state = buffers.get(courtKey);
+  if (!state) return;
+  state.retired = true;
+  buffers.delete(courtKey);
+  const proc = state.proc;
+  if (proc && proc.exitCode === null) {
+    const gone = new Promise((r) => proc.once("exit", r));
+    proc.kill("SIGTERM");
+    const t = setTimeout(() => proc.kill("SIGKILL"), 2000);
+    await Promise.race([gone, new Promise((r) => setTimeout(r, 4000))]);
+    clearTimeout(t);
+  }
+}
+
+/** Espera os replays aceitos terminarem (até `ms`) antes de mexer em câmera ou reiniciar de propósito. */
+async function waitReplays(ms) {
+  const until = Date.now() + ms;
+  while (replaysPending > 0 && Date.now() < until) await new Promise((r) => setTimeout(r, 500));
+  return replaysPending === 0;
+}
+
+/** Só isso muda o ffmpeg do buffer; rotação, recorte e formato entram na hora de gerar o replay. */
+const BUFFER_FIELDS = ["rtspBase", "transport", "audio"];
+
+/**
+ * Recarrega o cameras.json sem reiniciar o agent (0.16.0): o ESP não reseta e as outras quadras seguem
+ * gravando. Rotação/recorte/formato valem no próximo replay; câmera trocada (RTSP/som) reinicia só o
+ * ffmpeg dela; câmera nova começa a gravar; câmera removida para.
+ */
+async function reloadCameras() {
+  const { cams, buttons } = parseCamerasConfig(JSON.parse(await readFile(CAMERAS_JSON, "utf8")));
+  if (!cams.length) throw new Error("cameras.json sem câmeras");
+  const old = new Map(cameras.map((c) => [c.court_key, c]));
+  const { next, restart, added, removed, tweaked } = diffCameras(cameras, cams);
+
+  if (restart.length || removed.length) await waitReplays(40_000);
+  for (const k of [...restart, ...removed]) await retireBuffer(k);
+  const removedDirs = removed.map((k) => old.get(k).bufferDir);
+
+  cameras = next;
+  buttonMap.clear();
+  for (const [rf, court_key] of buttons) buttonMap.set(rf, court_key);
+  applyCamState();
+
+  for (const dir of removedDirs) await rm(dir, { recursive: true, force: true }).catch(() => {});
+  for (const k of [...restart, ...added]) {
+    buffers.set(k, newBufferState());
+    await clearBuffer(k);
+    startBuffer(k);
+  }
+  if (live && !camExact(live.court_key)) await liveStop("a câmera saiu do cameras.json");
+  else if (live && restart.includes(live.court_key) && live.proc) live.proc.kill("SIGTERM"); // reconecta com o vídeo novo
+
+  const summary = { added, restarted: restart, removed, adjusted: tweaked, unchanged: next.length - added.length - restart.length - tweaked.length };
+  log("câmeras recarregadas sem reiniciar:", JSON.stringify(summary));
+  return summary;
+}
+
+/**
+ * Compara a lista atual com a nova (puro, testado): câmera de vídeo igual mantém o objeto (IP reencontrado,
+ * relocação) e só recebe rotação/recorte/formato; RTSP/transporte/som diferente = reiniciar o ffmpeg dela.
+ */
+function diffCameras(current, cams) {
+  const old = new Map(current.map((c) => [c.court_key, c]));
+  const next = [];
+  const restart = [];
+  const added = [];
+  const tweaked = [];
+  for (const n of cams) {
+    const o = old.get(n.court_key);
+    if (!o) {
+      next.push(n);
+      added.push(n.court_key);
+    } else if (BUFFER_FIELDS.some((k) => o[k] !== n[k])) {
+      next.push(n);
+      restart.push(n.court_key);
+    } else {
+      // mesmo vídeo: mantém o objeto (IP reencontrado, relocação em curso) e só troca o que vale na geração
+      if (o.rotation !== n.rotation || JSON.stringify(o.crop) !== JSON.stringify(n.crop) || o.format !== n.format) tweaked.push(n.court_key);
+      Object.assign(o, { rotation: n.rotation, crop: n.crop, format: n.format, mac: n.mac || o.mac });
+      next.push(o);
+    }
+  }
+  const removed = [...old.keys()].filter((k) => !cams.some((c) => c.court_key === k));
+  return { next, restart, added, removed, tweaked };
 }
 
 function startAllBuffers() {
@@ -799,9 +910,14 @@ function startStallWatch() {
       if (state?.proc && !cam.mac && cam.rtsp && Date.now() - state.startedAt > LEARN_MAC_AFTER_MS) {
         void learnMacIfNeeded(cam).catch(() => {});
       }
-      if (!state?.proc || Date.now() - state.startedAt < (STALL_SEC + PRE_ROLL_SEC) * 1000) continue;
+      if (!state) continue;
       const newest = (await listSegmentsNewestFirst(cam.court_key).catch(() => []))[0];
-      if (newest && Date.now() - newest.mtimeMs < STALL_SEC * 1000) continue;
+      const fresh = Boolean(state.proc && newest && Date.now() - newest.mtimeMs < STALL_SEC * 1000);
+      // status por câmera (0.16.0): conta desde o último segmento novo, atravessando reinícios do ffmpeg
+      if (fresh) state.downSince = 0;
+      else if (!state.downSince) state.downSince = Date.now();
+      if (!state.proc || Date.now() - state.startedAt < (STALL_SEC + PRE_ROLL_SEC) * 1000) continue;
+      if (fresh) continue;
       log(`buffer[${cam.court_key}] parado há >${STALL_SEC}s — matando ffmpeg`);
       state.proc.kill("SIGKILL");
     }
@@ -1935,7 +2051,10 @@ function runProc(cmd, args, { timeoutMs = 60_000, input } = {}) {
   });
 }
 
-const loopCtl = (sub, timeoutMs = 90_000, input) => runProc("sudo", ["-n", LOOP_CTL, sub], { timeoutMs, input });
+/** LOOP_CTL_DEV (só teste no notebook): script node no lugar do `sudo loop-ctl`. Na Pi não existe. */
+const ctlProc = (args, opts) =>
+  process.env.LOOP_CTL_DEV ? runProc(process.execPath, [process.env.LOOP_CTL_DEV, ...args], opts) : runProc("sudo", ["-n", LOOP_CTL, ...args], opts);
+const loopCtl = (sub, timeoutMs = 90_000, input) => ctlProc([sub], { timeoutMs, input });
 
 /** Senha "" ou "***" no painel = usar a que a Pi já tem pra esse IP (cameras.json ou teste recente). */
 async function knownCamPassword(ip) {
@@ -2220,6 +2339,8 @@ async function runCommand(cmd) {
       case "net_restart":
       case "net_reset_eth": {
         const sub = { restart_agent: "restart-agent", reboot: "reboot", net_restart: "net-restart", net_reset_eth: "eth-cams" }[type];
+        // reinício de propósito: deixa os replays já aceitos terminarem antes (até 40 s)
+        if (type === "restart_agent" || type === "reboot") await waitReplays(40_000);
         const r = await loopCtl(sub);
         return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);
       }
@@ -2232,6 +2353,7 @@ async function runCommand(cmd) {
         const mine = createHash("sha256").update(readFileSync(fileURLToPath(import.meta.url), "utf8").replace(/\r/g, "")).digest("hex");
         if (mine === pkg.sha256) return commandResult(id, true, `já está no agent ${pkg.version} (igual ao da nuvem)`);
         await writeFile(path.join(STATE_DIR, "agent.new.mjs"), pkg.source, { mode: 0o600 });
+        await waitReplays(40_000);
         const r = await loopCtl("install-agent");
         return commandResult(id, r.code === 0, `${AGENT_VERSION} → ${pkg.version}\n${r.out}`);
       }
@@ -2386,8 +2508,21 @@ async function runCommand(cmd) {
         if (!next || !Array.isArray(next.cameras) || !next.cameras.length) throw new Error("config sem câmeras");
         const merged = restorePasswords(JSON.parse(JSON.stringify(next)), await readCamerasFile().catch(() => ({ cameras: [] })), await readTested());
         await writeFile(path.join(STATE_DIR, "cameras.new.json"), `${JSON.stringify(merged, null, 2)}\n`, { mode: 0o600 });
-        const r = await loopCtl("put-cameras");
-        return commandResult(id, r.code === 0, r.out || `exit ${r.code}`);
+        // 0.16.0: "hot" = grava sem reiniciar o agent. loop-ctl antigo ignora o "hot" e reinicia (como antes).
+        const r = await ctlProc(["put-cameras", "hot"], { timeoutMs: 90_000 });
+        if (r.code !== 0) return commandResult(id, false, r.out || `exit ${r.code}`);
+        if (!/sem reiniciar/.test(r.out)) {
+          agentWillRestart = true; // loop-ctl antigo: reinicia em 3 s
+          return commandResult(id, true, r.out);
+        }
+        const sum = await reloadCameras();
+        const parts = [
+          sum.adjusted.length && `ajuste vale no próximo replay: ${sum.adjusted.join(", ")}`,
+          sum.restarted.length && `câmera religada: ${sum.restarted.join(", ")}`,
+          sum.added.length && `câmera nova: ${sum.added.join(", ")}`,
+          sum.removed.length && `câmera removida: ${sum.removed.join(", ")}`,
+        ].filter(Boolean);
+        return commandResult(id, true, `cameras.json gravado sem reiniciar o agent — ${parts.join("; ") || "nada mudou no vídeo"}`);
       }
       default:
         return commandResult(id, false, `comando desconhecido: ${type} (agent ${AGENT_VERSION})`);
@@ -2413,7 +2548,7 @@ async function runCommands(list) {
     while (commandQueue.length) {
       const cmd = commandQueue.shift();
       await runCommand(cmd);
-      if (RESTARTS_AGENT.has(cmd.type)) {
+      if (RESTARTS_AGENT.has(cmd.type) || agentWillRestart) {
         restartingUntil = Date.now() + 30_000;
         commandQueue.length = 0; // o resto já foi marcado como entregue; a nuvem marca como falhou depois
         break;
@@ -2427,7 +2562,9 @@ async function runCommands(list) {
 
 /** Comando que reinicia o agent rodou: para de pedir comandos (o que chegasse agora se perderia no restart). */
 let restartingUntil = 0;
-const RESTARTS_AGENT = new Set(["set_cameras", "restart_agent", "update_agent"]);
+const RESTARTS_AGENT = new Set(["restart_agent", "update_agent"]);
+/** set_cameras com loop-ctl antigo (sem o "hot") ainda reinicia o agent. */
+let agentWillRestart = false;
 
 /** Painel em uso: heartbeat a cada 5 s por 5 min depois de um comando (respostas rápidas). */
 const FAST_HEARTBEAT_SEC = 5;
@@ -2504,7 +2641,7 @@ function liveSpawn() {
   liveTimer = null;
   if (!live || stopping) return;
   if (Date.now() >= live.until) return void liveStop("tempo máximo");
-  const cam = camByCourt(live.court_key);
+  const cam = camExact(live.court_key);
   if (!cam) return void liveStop("a câmera saiu do cameras.json");
   const proc = spawn(FFMPEG_BIN, liveArgs(cam, `${live.url}/${live.key}`), { stdio: ["ignore", "ignore", "pipe"] });
   live.proc = proc;
@@ -2835,6 +2972,8 @@ async function sendHeartbeat() {
   let bufferAlive = false;
   let ffmpegRestarts = 0;
   let ffmpegRestarts1h = 0;
+  /** Por quadra (0.16.0): a nuvem acende "câmera ligada" e abre alerta só da câmera que parou. */
+  const perCam = {};
   for (const cam of cameras) {
     const state = buffers.get(cam.court_key);
     if (state) {
@@ -2842,6 +2981,8 @@ async function sendHeartbeat() {
       ffmpegRestarts += state.restarts;
       ffmpegRestarts1h += state.restartTimes.length;
       if (state.proc && state.proc.exitCode === null) bufferAlive = true;
+      const down_s = state.downSince ? Math.round((Date.now() - state.downSince) / 1000) : 0;
+      perCam[cam.court_key] = { ok: down_s < CAM_DOWN_GRACE_S, down_s, restarts_1h: state.restartTimes.length };
     }
     try {
       segments += (await readdir(cam.bufferDir)).filter((n) => n.endsWith(".ts")).length;
@@ -2860,6 +3001,7 @@ async function sendHeartbeat() {
     live: liveState(),
     uptime_s: Math.round(process.uptime()),
     buffer_alive: bufferAlive,
+    buffers: perCam,
     segments,
     busy,
     replays_pending: replaysPending,
@@ -3185,37 +3327,43 @@ process.on("unhandledRejection", (err) => {
   log("promise rejeitada:", err?.stack ?? err);
 });
 
-if (!EDGE_TOKEN) {
+/** Testes (`npm test`) importam o agent pra testar as funções puras: nada liga. */
+export { parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
+const TEST_MODE = process.env.LOOP_AGENT_TEST === "1";
+
+if (!EDGE_TOKEN && !TEST_MODE) {
   console.error("EDGE_TOKEN ausente no edge/.env (gere com: npm run admin:device).");
   process.exit(1);
 }
 
-loadCamerasConfig();
-await ensureDirs();
-await loadSponsorOverlay();
-await loadEvents();
-pushEvent("boot", AGENT_VERSION);
-log(`buffers: ${BUFFER_ROOT} · outbox: ${OUTBOX_DIR} · ${cameras.length} câmera(s)`);
-for (const cam of cameras) {
-  log(
-    `  ${cam.court_key}:`,
-    cam.rtsp ? `RTSP/${cam.transport} ${redactUrl(cam.rtsp)}` : "testsrc",
-  );
-}
-if (buttonMap.size) log(`RF map: ${buttonMap.size} botão(ões)`);
-startAllBuffers();
-startStallWatch();
-startHttp();
-startKeyboard();
-startSerial();
-sampleMemory();
-setInterval(sampleMemory, MEM_SAMPLE_MS).unref();
-startHeartbeat();
-startUploadLoop();
-void liveResume();
-// autoteste do codificador (chip de vídeo × processador): depois do buffer esquentar, na fila de geração
-// (nunca ao mesmo tempo que um replay); resultado salvo por versão — só roda de novo quando o agent muda.
-setTimeout(() => void enqueueEncode(encoderSelfTest).catch((err) => log("autoteste do codificador:", err.message ?? err)), 45_000);
+if (!TEST_MODE) {
+  loadCamerasConfig();
+  await ensureDirs();
+  await loadSponsorOverlay();
+  await loadEvents();
+  pushEvent("boot", AGENT_VERSION);
+  log(`buffers: ${BUFFER_ROOT} · outbox: ${OUTBOX_DIR} · ${cameras.length} câmera(s)`);
+  for (const cam of cameras) {
+    log(
+      `  ${cam.court_key}:`,
+      cam.rtsp ? `RTSP/${cam.transport} ${redactUrl(cam.rtsp)}` : "testsrc",
+    );
+  }
+  if (buttonMap.size) log(`RF map: ${buttonMap.size} botão(ões)`);
+  startAllBuffers();
+  startStallWatch();
+  startHttp();
+  startKeyboard();
+  startSerial();
+  sampleMemory();
+  setInterval(sampleMemory, MEM_SAMPLE_MS).unref();
+  startHeartbeat();
+  startUploadLoop();
+  void liveResume();
+  // autoteste do codificador (chip de vídeo × processador): depois do buffer esquentar, na fila de geração
+  // (nunca ao mesmo tempo que um replay); resultado salvo por versão — só roda de novo quando o agent muda.
+  setTimeout(() => void enqueueEncode(encoderSelfTest).catch((err) => log("autoteste do codificador:", err.message ?? err)), 45_000);
 
-log(`warming buffer ~${PRE_ROLL_SEC + 5}s...`);
-log("trigger: botão serial / UI local / POST /local/replay / Enter|Espaço|R");
+  log(`warming buffer ~${PRE_ROLL_SEC + 5}s...`);
+  log("trigger: botão serial / UI local / POST /local/replay / Enter|Espaço|R");
+}

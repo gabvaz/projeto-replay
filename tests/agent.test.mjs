@@ -1,0 +1,77 @@
+// Funções puras do agent (edge/agent.mjs). LOOP_AGENT_TEST=1: importar não liga câmera, botão nem heartbeat.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+process.env.LOOP_AGENT_TEST = "1";
+const A = await import("../edge/agent.mjs");
+
+const cfg = (cams, buttons = []) => A.parseCamerasConfig({ cameras: cams, buttons });
+const cam = (k, extra = {}) => ({ court_key: k, rtsp: `rtsp://u:p@10.0.0.${k.length}/s`, ...extra });
+
+test("parseCamerasConfig: padrões, botões e quadra sem chave", () => {
+  const { cams, buttons } = cfg([cam("q1"), { rtsp: "x" }, cam("q2", { transport: "udp", audio: true, format: "16:9", rotation: 90 })], [
+    { rf: "abc", court_key: "q1" },
+    { rf: "", court_key: "q2" },
+  ]);
+  assert.equal(cams.length, 2);
+  assert.deepEqual(
+    { t: cams[0].transport, a: cams[0].audio, f: cams[0].format, c: cams[0].crop },
+    { t: "tcp", a: false, f: "9:16", c: null },
+  );
+  assert.deepEqual({ t: cams[1].transport, a: cams[1].audio, f: cams[1].format, r: cams[1].rotation }, { t: "udp", a: true, f: "16:9", r: 90 });
+  assert.deepEqual(buttons, [["abc", "q1"]]);
+});
+
+test("diffCameras: recorte/formato/rotação não reiniciam o ffmpeg e mantêm o objeto", () => {
+  const cur = cfg([cam("q1"), cam("q22")]).cams;
+  cur[0].rtsp = "rtsp://u:p@10.0.0.99/s"; // IP reencontrado pelo MAC (não está no arquivo)
+  const before = cur[0];
+  const d = A.diffCameras(cur, cfg([cam("q1", { crop: { x: 0.2, y: 0.5, zoom: 1.5 }, format: "16:9", rotation: 180 }), cam("q22")]).cams);
+  assert.deepEqual([d.restart, d.added, d.removed, d.tweaked], [[], [], [], ["q1"]]);
+  assert.equal(d.next[0], before, "mesmo objeto");
+  assert.equal(d.next[0].rtsp, "rtsp://u:p@10.0.0.99/s", "IP reencontrado preservado");
+  assert.deepEqual({ f: d.next[0].format, r: d.next[0].rotation, z: d.next[0].crop.zoom }, { f: "16:9", r: 180, z: 1.5 });
+});
+
+test("diffCameras: RTSP, transporte ou som reiniciam só aquela câmera; nova e removida", () => {
+  const cur = cfg([cam("q1"), cam("q22"), cam("q333")]).cams;
+  const d = A.diffCameras(
+    cur,
+    cfg([cam("q1", { rtsp: "rtsp://u:p@10.0.0.50/s" }), cam("q22", { audio: true }), cam("q4444")]).cams,
+  );
+  assert.deepEqual(d.restart, ["q1", "q22"]);
+  assert.deepEqual(d.added, ["q4444"]);
+  assert.deepEqual(d.removed, ["q333"]);
+  assert.deepEqual(d.next.map((c) => c.court_key), ["q1", "q22", "q4444"]);
+});
+
+test("diffCameras: nada mudou", () => {
+  const cur = cfg([cam("q1")]).cams;
+  const d = A.diffCameras(cur, cfg([cam("q1")]).cams);
+  assert.deepEqual([d.restart, d.added, d.removed, d.tweaked], [[], [], [], []]);
+});
+
+test("normCrop: limites e centro sem zoom = null", () => {
+  assert.equal(A.normCrop(null), null);
+  assert.equal(A.normCrop({ x: 0.5, y: 0.5, zoom: 1 }), null);
+  assert.deepEqual(A.normCrop({ x: -3, y: 9, zoom: 7 }), { x: 0, y: 1, zoom: 2 });
+  assert.deepEqual(A.normCrop({ x: "0.12345", y: "a", zoom: 1.25 }), { x: 0.123, y: 0.5, zoom: 1.25 });
+});
+
+test("normFormat: só 16:9 ou 9:16", () => {
+  assert.equal(A.normFormat("16:9"), "16:9");
+  assert.equal(A.normFormat("4:3"), "9:16");
+  assert.equal(A.normFormat(undefined), "9:16");
+});
+
+test("storyFilter: tamanhos de saída e rotação", () => {
+  assert.equal(A.storyFilter(0), "crop=ih*9/16:ih:(iw-ih*9/16)/2:0,scale=540:960");
+  assert.equal(A.storyFilter(90), "transpose=1,scale=540:960");
+  assert.match(A.storyFilter(0, null, "16:9"), /scale=1280:720$/);
+  assert.match(A.storyFilter(180, { x: 0.2, y: 0.5, zoom: 1.5 }), /^hflip,vflip,crop=w=.*\/1\.5\/2\)\*2.*x=\(iw-ow\)\*0\.2.*scale=540:960$/);
+});
+
+test("redactRtsp: senha nunca aparece", () => {
+  assert.equal(A.redactRtsp("rtsp://admin:S3nh%40!@10.0.0.2:554/x"), "rtsp://admin:***@10.0.0.2:554/x");
+  assert.equal(A.redactRtsp("erro em RTSP://u:x@h/a e rtsp://v:y@h/b"), "erro em RTSP://u:***@h/a e rtsp://v:***@h/b");
+});
