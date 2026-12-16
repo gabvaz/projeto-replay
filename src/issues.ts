@@ -53,6 +53,27 @@ export function payloadIssueList(p: Row | null): Issue[] {
     // cabo e Wi‑Fi na mesma faixa: SSH pela rede local cai (incidente 14/12)
     issues.push({ code: "net_clash", text: `cabo na faixa do Wi‑Fi (${p.net_clash})` });
   }
+  // agent ≥ 0.19.0: a rede do local usa a mesma faixa das câmeras (ex.: roteador em 192.168.10.x)
+  if (Array.isArray(p.net_overlap) && p.net_overlap.length) {
+    const ov = p.net_overlap as Row[];
+    const ip = (o: Row) => (typeof o.ip === "string" ? ` (${o.ip})` : "");
+    const cabo = ov.find((o) => o.via === "cabo");
+    const wifi = ov.find((o) => o.via === "wifi");
+    if (cabo) {
+      issues.push({
+        code: "net_overlap",
+        text: `rede do cabo de internet usa a faixa das câmeras${ip(cabo)}: cabo desligado, internet pelo Wi‑Fi`,
+      });
+    } else if (wifi) {
+      issues.push({
+        code: "net_overlap",
+        text:
+          wifi.action === "roteador_no_ip_da_pi"
+            ? `roteador do Wi‑Fi usa o IP da Pi nas câmeras${ip(wifi)}: sem internet pelo Wi‑Fi`
+            : `Wi‑Fi do local usa a faixa das câmeras${ip(wifi)}: câmeras seguem, acesso pela rede local falha`,
+      });
+    }
+  }
   if (typeof p.ffmpeg_restarts_1h === "number" && p.ffmpeg_restarts_1h >= FFMPEG_RESTARTS_ALERT) {
     issues.push({ code: "camera", text: `câmera reiniciou ${p.ffmpeg_restarts_1h}x/h` });
   }

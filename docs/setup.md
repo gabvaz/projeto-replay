@@ -254,6 +254,7 @@ A Pi fica atrás do roteador da arena (sem porta aberta, às vezes sem ninguém 
    - porta das câmeras num perfil que não é o `cams` → volta pro `cams` na hora;
    - adaptador USB‑Ethernet (eth1/enx…) com cabo e sem perfil → cria `loop-usb-<porta>` (DHCP, métrica 50) e liga: vira a saída principal e o Wi‑Fi fica de reserva (o NetworkManager da Pi não cria sozinho — achado do ensaio de 14/12);
    - cabo das câmeras na faixa do Wi‑Fi num switch isolado por 15 min → cabo volta pra `192.168.10.1`;
+   - **rede do local na faixa das câmeras** (roteador em `192.168.10.x`): a rota das câmeras fica sempre na frente; adaptador USB que pegar IP nessa faixa é desligado (internet no Wi‑Fi; tenta de novo ao replugar ou reiniciar) e o painel avisa. Wi‑Fi nessa faixa continua (câmeras seguem; acesso à Pi pela rede local falha). Roteador do local **no próprio `192.168.10.1`** = sem internet pelo Wi‑Fi: use outra rede ou o adaptador numa rede de outra faixa;
    - agent novo que não sobe em 5 min → volta o anterior.
    Fila offline: **1000 MB** (~200 replays). Log: `/var/lib/loop-netwatch/netwatch.log` (sai no Diagnóstico).
    O `loop-guard` (5 min) só existe pra desfazer **atualização remota de scripts** que deixe a Pi sem internet por 20 min. Ele também é atualizado pela nuvem, mas nunca junto com o vigia: quando é ele que muda, o vigia volta o anterior se o novo parar de rodar ou a Pi cair.

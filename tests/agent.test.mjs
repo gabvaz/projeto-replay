@@ -114,3 +114,13 @@ test("runProc: estourou o tempo → mata e resolve", async () => {
   assert.ok(Date.now() - t0 < 5000);
   assert.notEqual(r.code, 0);
 });
+
+test("parseNetOverlap: linhas do loop-netwatch", () => {
+  assert.deepEqual(A.parseNetOverlap("cabo 192.168.10.23 desligado\nwifi 192.168.10.40 mantido"), [
+    { via: "cabo", ip: "192.168.10.23", action: "desligado" },
+    { via: "wifi", ip: "192.168.10.40", action: "mantido" },
+  ]);
+  assert.deepEqual(A.parseNetOverlap("cabo - desligado"), [{ via: "cabo", ip: null, action: "desligado" }]);
+  assert.deepEqual(A.parseNetOverlap(""), []);
+  assert.deepEqual(A.parseNetOverlap("lixo qualquer\nwifi 1.2.3.4 Mantido!"), []);
+});

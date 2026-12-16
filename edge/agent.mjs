@@ -41,6 +41,7 @@ import {
   readdirSync,
   readFileSync,
   writeFileSync,
+  statSync,
   statfsSync,
   constants as fsConstants,
   realpathSync,
@@ -86,7 +87,7 @@ const API_BASE = (
 ).replace(/\/$/, "");
 const LEGACY_COURT_KEY = process.env.COURT_KEY ?? "demo01";
 const EDGE_TOKEN = process.env.EDGE_TOKEN?.trim() || "";
-const AGENT_VERSION = "0.18.3";
+const AGENT_VERSION = "0.19.0";
 /** Câmera instalada deitada → flag de rotação no MP4 (graus horário, sem re-encode). */
 const CAMERA_ROTATION = Number(process.env.CAMERA_ROTATION ?? 0);
 /** "story" = 9:16 real (720x1280). Câmera landscape → crop central; deitada → transpose. */
@@ -3010,6 +3011,34 @@ function wifiInfo() {
 
 let netCache = { at: 0, value: null };
 
+/** Escrito pelo loop-netwatch (root) a cada 2 min quando a rede do local usa a faixa das câmeras. */
+const NET_OVERLAP_FILE = process.env.NET_OVERLAP_FILE?.trim() || "/var/lib/loop-netwatch/overlap";
+
+/**
+ * Linhas "<via> <ip> <ação>": via = cabo (adaptador USB) | wifi; ação = desligado | mantido |
+ * roteador_no_ip_da_pi. IP "-" = adaptador já desligado (sem IP).
+ * @returns {{ via: string, ip: string | null, action: string }[]}
+ */
+function parseNetOverlap(text) {
+  const out = [];
+  for (const line of String(text ?? "").split("\n")) {
+    const [via, ip, action] = line.trim().split(/\s+/);
+    if (!/^(cabo|wifi)$/.test(via ?? "") || !ip || !/^[a-z_]{1,40}$/.test(action ?? "")) continue;
+    out.push({ via, ip: /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : null, action });
+  }
+  return out.slice(0, 4);
+}
+
+function readNetOverlap() {
+  try {
+    // vigia parado há mais de 10 min → o arquivo pode estar velho
+    if (Date.now() - statSync(NET_OVERLAP_FILE).mtimeMs > 10 * 60_000) return [];
+    return parseNetOverlap(readFileSync(NET_OVERLAP_FILE, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
 /**
  * IPs por interface, por onde a internet sai (rota padrão de menor métrica), Wi‑Fi (rede/sinal/
  * reserva) e conflito: cabo na MESMA faixa do Wi‑Fi sem rota própria (= switch isolado, incidente
@@ -3037,6 +3066,9 @@ function netSummary() {
     const hit = addrs.find((a) => wifiNets.has(net24(a)));
     if (hit) clash = hit;
   }
+  // Wi‑Fi do local na faixa das câmeras: não é o cabo que está errado (o aviso certo é net_overlap)
+  const overlap = readNetOverlap();
+  if (overlap.some((o) => o.via === "wifi")) clash = null;
   const wifi = Object.keys(net).some((n) => /^wl/.test(n)) ? wifiInfo() : null;
   const uplink = defaults[0]?.dev ?? null;
   const value = {
@@ -3044,6 +3076,7 @@ function netSummary() {
     ...(uplink ? { uplink } : {}),
     ...(wifi ? { wifi } : {}),
     ...(clash ? { net_clash: clash } : {}),
+    ...(overlap.length ? { net_overlap: overlap } : {}),
   };
   netCache = { at: Date.now(), value };
   return value;
@@ -3548,7 +3581,7 @@ process.on("unhandledRejection", (err) => {
 });
 
 /** Testes (`npm test`) importam o agent pra testar as funções puras: nada liga. */
-export { runProc, noteEspInfo, espState, parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp };
+export { runProc, noteEspInfo, espState, parseCamerasConfig, diffCameras, normCrop, normFormat, storyFilter, redactRtsp, parseNetOverlap };
 const TEST_MODE = process.env.LOOP_AGENT_TEST === "1";
 
 if (!EDGE_TOKEN && !TEST_MODE) {

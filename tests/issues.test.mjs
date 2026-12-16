@@ -37,3 +37,18 @@ test("quente, fila, Wi‑Fi fraco, memória", () => {
     ["hot", "queue", "wifi_weak", "memory"],
   );
 });
+
+test("rede do local na faixa das câmeras (agent ≥ 0.19.0)", () => {
+  const cabo = payloadIssueList({ net_overlap: [{ via: "cabo", ip: "192.168.10.23", action: "desligado" }] });
+  assert.equal(cabo.length, 1);
+  assert.equal(cabo[0].code, "net_overlap");
+  assert.match(cabo[0].text, /cabo desligado.*Wi‑Fi/);
+  assert.match(cabo[0].text, /192\.168\.10\.23/);
+  const semIp = payloadIssueList({ net_overlap: [{ via: "cabo", ip: null, action: "desligado" }] });
+  assert.doesNotMatch(semIp[0].text, /\(/);
+  const wifi = payloadIssueList({ net_overlap: [{ via: "wifi", ip: "192.168.10.40", action: "mantido" }] });
+  assert.match(wifi[0].text, /Wi‑Fi do local/);
+  const pi = payloadIssueList({ net_overlap: [{ via: "wifi", ip: "192.168.10.40", action: "roteador_no_ip_da_pi" }] });
+  assert.match(pi[0].text, /sem internet pelo Wi‑Fi/);
+  assert.deepEqual(payloadIssueList({ net_overlap: [] }), []);
+});

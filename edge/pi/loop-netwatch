@@ -13,10 +13,15 @@
 #     nunca é tocado (ensaio 14/12: o "networking off/on" derrubou a câmera); 30 min → reboot (1x/6 h).
 #  U. Adaptador USB‑Ethernet (eth1/enx…) com cabo e sem perfil → cria "loop-usb-<porta>" (DHCP, métrica 50:
 #     vira a saída principal; o Wi‑Fi fica de reserva). O NetworkManager da Pi não cria sozinho.
+#  F. Rede do local na MESMA faixa das câmeras (ex.: roteador da arena em 192.168.10.x): a rota da faixa das
+#     câmeras fica sempre na frente (métrica 10 no "cams"); adaptador USB que pegou IP nessa faixa é
+#     desligado (internet segue no Wi‑Fi) e só tenta de novo se for replugado ou a Pi reiniciar; Wi‑Fi nessa
+#     faixa fica (é a internet), só avisa. Estado em overlap → agent → alerta no painel.
 #  C. Porta das câmeras (eth0) fora do perfil "cams" (ex.: perfil antigo netplan-eth0 pegou o cabo)
 #     → volta pro "cams" na hora; "cams" com prioridade alta e perfis concorrentes sem autoconnect.
 #  3. Cabo das câmeras na MESMA faixa do Wi‑Fi, sem rota própria e sem alcançar o roteador do Wi‑Fi
-#     (= switch isolado, incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1.
+#     (= switch isolado, incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1. Cabo já no "cams"
+#     com o IP dele = é o Wi‑Fi que está na faixa das câmeras (F), não o cabo: não mexe.
 #  4. Agent parado 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
 #  5. loop-guard novo (atualização remota) parou de rodar 15 min ou a Pi ficou 20 min sem internet
 #     → volta o anterior; 30 min ok → confirmado.
@@ -66,10 +71,29 @@ if [[ -n "$CAMS_DEV" ]] && nmcli -t -f NAME con show 2>/dev/null | grep -qx cams
   fi
 fi
 
+# faixa das câmeras (só quando a porta está no perfil cams com um IP /24 — Modo A)
+CAMS_NET=""; CAMS_IP=""
+if [[ -n "$CAMS_DEV" && "$(nmcli -g GENERAL.CONNECTION dev show "$CAMS_DEV" 2>/dev/null)" == cams ]]; then
+  caddr=$(nmcli -g ipv4.addresses con show cams 2>/dev/null | cut -d, -f1 | tr -d ' ')
+  if [[ "$caddr" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+/24$ ]]; then CAMS_NET=${BASH_REMATCH[1]}; CAMS_IP=${caddr%/*}; fi
+  # F. rota da faixa das câmeras na frente de qualquer saída de internet (USB 50, Wi‑Fi 600)
+  if [[ -n "$CAMS_NET" && "$(nmcli -g ipv4.route-metric con show cams 2>/dev/null)" != 10 ]]; then
+    nmcli con modify cams ipv4.route-metric 10 >/dev/null 2>&1 && nmcli dev reapply "$CAMS_DEV" >/dev/null 2>&1 &&
+      log "rota das câmeras ($CAMS_NET.x) com prioridade sobre as saídas de internet (métrica 10)"
+  fi
+fi
+# adaptador desligado por estar na faixa das câmeras: só tenta de novo se for replugado ou a Pi reiniciar
+usb_key() { echo "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null):$(cat "/sys/class/net/$1/carrier_changes" 2>/dev/null)"; }
+
 # ---------------------------------------------- U. adaptador USB (internet por cabo)
 for dev in $(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1}'); do
   [[ "$dev" == "${CAMS_DEV:-}" ]] && continue
   [[ "$(cat "/sys/class/net/$dev/carrier" 2>/dev/null || echo 0)" == 1 ]] || continue
+  if [[ -f "$DIR/usb_block_$dev" ]]; then
+    [[ "$(cat "$DIR/usb_block_$dev")" == "$(usb_key "$dev")" ]] && continue
+    rm -f "$DIR/usb_block_$dev"
+    log "adaptador $dev replugado (ou Pi reiniciou) → tentando a internet por cabo de novo"
+  fi
   [[ -n "$(nmcli -g GENERAL.CONNECTION dev show "$dev" 2>/dev/null)" ]] && continue
   con="loop-usb-$dev"
   if ! nmcli -t -f NAME con show 2>/dev/null | grep -qx "$con"; then
@@ -79,6 +103,43 @@ for dev in $(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1}'); do
   fi
   nmcli con up "$con" >/dev/null 2>&1 && log "$dev ligado ($con)"
 done
+
+# ------------------------------------- F. rede do local na faixa das câmeras
+overlap=""
+if [[ -n "$CAMS_NET" ]]; then
+  # só IP dinâmico (DHCP = rede do local); o "IP extra" do Modo B é fixo e não conta
+  while read -r dev cidr; do
+    [[ "$dev" == "$CAMS_DEV" ]] && continue
+    ip_=${cidr%/*}
+    [[ "${ip_%.*}" == "$CAMS_NET" ]] || continue
+    if [[ "$dev" =~ ^(eth|end|enx) ]]; then
+      con=$(nmcli -g GENERAL.CONNECTION dev show "$dev" 2>/dev/null)
+      nmcli dev disconnect "$dev" >/dev/null 2>&1
+      usb_key "$dev" > "$DIR/usb_block_$dev"
+      log "adaptador $dev pegou $ip_ (${con:-sem perfil}): a rede do local usa a faixa das câmeras ($CAMS_NET.x) → cabo de internet desligado, internet segue no Wi‑Fi"
+      overlap+="cabo $ip_ desligado"$'\n'
+    else
+      gw=$(ip -4 route show default dev "$dev" 2>/dev/null | awk '{print $3; exit}')
+      note=mantido; [[ "$gw" == "$CAMS_IP" ]] && note=roteador_no_ip_da_pi
+      overlap+="wifi $ip_ $note"$'\n'
+    fi
+  done < <(ip -4 -o addr show 2>/dev/null | awk '/ dynamic/ {print $2, $4}')
+  # adaptador bloqueado e ainda plugado continua no aviso (não tem mais IP pra aparecer acima)
+  for f in "$DIR"/usb_block_*; do
+    [[ -e "$f" ]] || continue
+    d=${f##*/usb_block_}
+    if [[ "$(cat "/sys/class/net/$d/carrier" 2>/dev/null || echo 0)" == 1 && "$overlap" != *"cabo "* ]]; then
+      overlap+="cabo - desligado"$'\n'
+    fi
+  done
+fi
+overlap=${overlap%$'\n'}
+if [[ -n "$overlap" ]]; then
+  [[ "$(cat "$DIR/overlap" 2>/dev/null)" != "$overlap" ]] && log "faixa das câmeras repetida: ${overlap//$'\n'/; }"
+  printf '%s' "$overlap" > "$DIR/overlap"
+else
+  rm -f "$DIR/overlap"
+fi
 
 # ------------------------------------------------------------- D. DNS
 if command -v tailscale >/dev/null && grep -q '^nameserver 100\.100\.100\.100' /etc/resolv.conf 2>/dev/null; then
@@ -193,6 +254,8 @@ if [[ -n "$CAMS" && -n "$WL" ]]; then
     done
   fi
 fi
+# cabo já no cams com o IP dele: quem está na faixa é o Wi‑Fi (F), não o cabo — eth-cams não muda nada
+[[ -n "$CAMS_IP" && "${clash%/*}" == "$CAMS_IP" ]] && clash=""
 if [[ -n "$clash" ]]; then
   gw=$(ip route show dev "$WL" default 2>/dev/null | awk '{print $3; exit}')
   harmful=1

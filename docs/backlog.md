@@ -17,6 +17,8 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] **Teste D**: rede reserva (hotspot "loop") — tirar a internet da Pi e ver ela entrar no hotspot e voltar.
 - [ ] **Testar desempenho na arena, com jogo** (cena com movimento): decidir o bitrate do chip (até 2,5 × 1,5 Mbps) olhando tempo, tamanho e qualidade.
 - [ ] Ligar o **controlador de memória do cgroup** (`cgroup_enable=memory` no `/boot/firmware/cmdline.txt` + reboot) pra o `MemoryMax=500M` valer e o painel mostrar a memória do serviço. Medir antes de travar o limite (o ffmpeg conta dentro do serviço). Em avaliação.
+- [ ] **Faixa das câmeras pouco comum em instalação nova** (ex.: `10.77.0.x` em vez de `192.168.10.x`) — evita na origem a rede do local na mesma faixa (a 0.19.0 já protege as câmeras e avisa). Mexe no wizard, `loop-ctl eth-cams`, vigia, configuração de câmera de fábrica e docs; Arcoplay fica como está. Só vale se aparecer arena com roteador em 10.x.
+- [ ] Testar internet por cabo com **adaptador USB de verdade**: plugar → painel mostra cabo em ~2 min; tirar → volta pro Wi‑Fi; e com rede em `192.168.10.x` (cabo desligado + aviso).
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
