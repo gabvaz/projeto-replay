@@ -22,6 +22,8 @@
 #  3. Cabo das câmeras na MESMA faixa do Wi‑Fi, sem rota própria e sem alcançar o roteador do Wi‑Fi
 #     (= switch isolado, incidente 14/12) por 15 min → volta o cabo pra 192.168.10.1. Cabo já no "cams"
 #     com o IP dele = é o Wi‑Fi que está na faixa das câmeras (F), não o cabo: não mexe.
+#  S. Menos gravação no cartão: logs do sistema na memória (journald volatile) e Bluetooth/áudio
+#     desligados (mask). Estado deste vigia só é regravado quando muda.
 #  4. Agent parado 5 min logo depois de uma atualização remota (< 2 h) → volta o anterior.
 #  5. loop-guard novo (atualização remota) parou de rodar 15 min ou a Pi ficou 20 min sem internet
 #     → volta o anterior; 30 min ok → confirmado.
@@ -37,7 +39,35 @@ log() {
   if [[ $(wc -l < "$LOG") -gt 400 ]]; then tail -n 300 "$LOG" > "$LOG.tmp" && mv "$LOG.tmp" "$LOG"; fi
 }
 get() { cat "$DIR/$1" 2>/dev/null || echo 0; }
-put() { echo "$2" > "$DIR/$1"; }
+# só grava quando o valor muda: roda a cada 2 min e regravar o mesmo valor só gasta o cartão
+put() { [[ "$(cat "$DIR/$1" 2>/dev/null)" == "$2" ]] || echo "$2" > "$DIR/$1"; }
+
+# ------------------------------------------------ S. menos gravação no cartão
+# Desligar no tranco no meio de uma gravação estraga o cartão/pendrive (incidente 21/12: /usr corrompido).
+# Logs do sistema vão pra memória (o histórico que importa fica na nuvem) e Bluetooth/áudio, que a Pi
+# não usa, param de rodar e de logar. Idempotente: só mexe se ainda não estiver assim.
+JCONF=/etc/systemd/journald.conf.d/loop-volatile.conf
+JWANT=$'[Journal]\nStorage=volatile\nRuntimeMaxUse=30M'
+if [[ "$(cat "$JCONF" 2>/dev/null)" != "$JWANT" ]]; then
+  install -d /etc/systemd/journald.conf.d
+  printf '%s\n' "$JWANT" > "$JCONF"
+  if systemctl restart systemd-journald; then
+    rm -rf /var/log/journal/*
+    log "logs do sistema na memória (journald volatile, até 30 MB): o cartão grava menos"
+  fi
+fi
+if [[ "$(systemctl is-enabled bluetooth.service 2>/dev/null)" == enabled ]]; then
+  systemctl mask --now bluetooth.service >/dev/null 2>&1 && log "Bluetooth desligado (a Pi não usa)"
+fi
+if [[ "$(systemctl --global is-enabled mpris-proxy.service 2>/dev/null)" == enabled ]]; then
+  systemctl --global mask mpris-proxy.service >/dev/null 2>&1 && log "mpris-proxy (controle de áudio Bluetooth) desligado"
+fi
+for u in alsa-restore.service alsa-state.service; do
+  st=$(systemctl is-enabled "$u" 2>/dev/null)
+  if [[ -n "$st" && "$st" != masked ]]; then
+    systemctl mask "$u" >/dev/null 2>&1 && log "$u desligado (áudio não usado: não grava o estado do som no cartão)"
+  fi
+done
 
 API_BASE=$(grep -m1 '^API_BASE=' /etc/replay/edge.env 2>/dev/null | cut -d= -f2-)
 API_BASE=${API_BASE:-https://loopreplay.com.br}
@@ -136,6 +166,7 @@ fi
 overlap=${overlap%$'\n'}
 if [[ -n "$overlap" ]]; then
   [[ "$(cat "$DIR/overlap" 2>/dev/null)" != "$overlap" ]] && log "faixa das câmeras repetida: ${overlap//$'\n'/; }"
+  # regrava sempre: o agent só confia no arquivo com menos de 10 min (só existe quando há problema)
   printf '%s' "$overlap" > "$DIR/overlap"
 else
   rm -f "$DIR/overlap"

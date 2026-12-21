@@ -109,13 +109,17 @@ if want udev; then
 fi
 
 if want journal; then
-  step "journald limitado (SD)"
+  step "journald na memória (menos gravação no cartão)"
   install -d /etc/systemd/journald.conf.d
   cat > /etc/systemd/journald.conf.d/replay.conf <<'EOF'
 [Journal]
 SystemMaxUse=50M
 EOF
+  # logs na memória: desligar no tranco no meio de uma gravação estraga o cartão (incidente 21/12).
+  # O loop-netwatch também garante isso (e desliga Bluetooth/áudio) nas Pis já instaladas.
+  printf '[Journal]\nStorage=volatile\nRuntimeMaxUse=30M\n' > /etc/systemd/journald.conf.d/loop-volatile.conf
   systemctl restart systemd-journald
+  rm -rf /var/log/journal/*
 fi
 
 if want service; then

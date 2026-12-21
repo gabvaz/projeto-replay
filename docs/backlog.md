@@ -14,6 +14,8 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 
 ## Em breve / a conversar
 
+- [ ] **Sistema da Pi em modo só leitura** (overlay na raiz; gravação só em `/var/lib/replay` e `/etc/replay`): desligar no tranco deixa de estragar o cartão. Incidente 21/12: pendrive genérico perdeu o `/usr` depois de dois desligamentos bruscos; a Pi voltou num SD novo com o backup do `edge.env`/`cameras.json`. Junto: padronizar **cartão High Endurance** (nada de pendrive) no kit de instalação.
+
 - [ ] **Teste D**: rede reserva (hotspot "loop") — tirar a internet da Pi e ver ela entrar no hotspot e voltar.
 - [ ] **Testar desempenho na arena, com jogo** (cena com movimento): decidir o bitrate do chip (até 2,5 × 1,5 Mbps) olhando tempo, tamanho e qualidade.
 - [ ] Ligar o **controlador de memória do cgroup** (`cgroup_enable=memory` no `/boot/firmware/cmdline.txt` + reboot) pra o `MemoryMax=500M` valer e o painel mostrar a memória do serviço. Medir antes de travar o limite (o ffmpeg conta dentro do serviço). Em avaliação.
