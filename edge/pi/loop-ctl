@@ -18,10 +18,16 @@ later() {
   systemd-run --quiet --collect --on-active="$delay" "$@" >/dev/null 2>&1 || (sleep "${delay%s}" && "$@") &
 }
 
-# Porta das câmeras = a porta de rede DA PI (eth0/end0). Adaptador USB (eth1/enx…) é internet por cabo.
+# Porta das câmeras = a porta de rede DA PI. Adaptador USB é internet por cabo.
+# Reconhece a placa pelo fabricante do endereço físico (Raspberry Pi), não pelo nome: na Pi 3 B+ a porta
+# da placa também é USB por dentro e, com o adaptador já plugado no boot, ele pode virar eth0 (21/12).
+PI_OUI='^(b8:27:eb|dc:a6:32|e4:5f:01|d8:3a:dd|2c:cf:67|88:a2:9e):'
 eth_name() {
-  local all
+  local all n
   all=$(ip -br link | awk '$1 ~ /^(eth|end|enx)/ {print $1}')
+  for n in $all; do
+    [[ "$(cat "/sys/class/net/$n/address" 2>/dev/null)" =~ $PI_OUI ]] && { echo "$n"; return; }
+  done
   for n in eth0 end0; do grep -qx "$n" <<< "$all" && { echo "$n"; return; }; done
   head -n1 <<< "$all"
 }
@@ -152,6 +158,9 @@ PY
     nmcli con add type ethernet ifname "$IF" con-name cams ipv4.method manual \
       ipv4.addresses 192.168.10.1/24 ipv4.never-default yes connection.autoconnect yes \
       connection.autoconnect-priority 100 >/dev/null
+    # preso à placa pelo endereço físico (o nome muda se o adaptador USB estiver plugado no boot)
+    mac=$(cat "/sys/class/net/$IF/address" 2>/dev/null)
+    [[ "$mac" =~ $PI_OUI ]] && nmcli con modify cams connection.interface-name "" 802-3-ethernet.mac-address "$mac" >/dev/null 2>&1
     # perfis antigos na mesma porta (ex.: netplan-eth0 com DHCP) não podem pegar o cabo das câmeras
     nmcli -t -f NAME,TYPE con show | awk -F: '$2=="802-3-ethernet" && $1!="cams" {print $1}' | while read -r other; do
       ifn=$(nmcli -g connection.interface-name con show "$other" 2>/dev/null)

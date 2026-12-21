@@ -86,6 +86,19 @@ if [[ -n "$CAMS_DEV" ]] && nmcli -t -f NAME con show 2>/dev/null | grep -qx cams
   # perfil cams manda na porta: prioridade alta; outros perfis cabeados dessa porta não ligam sozinhos
   [[ "$(nmcli -g connection.autoconnect-priority con show cams 2>/dev/null)" == 100 ]] ||
     nmcli con modify cams connection.autoconnect-priority 100 >/dev/null 2>&1
+  # cams preso à PLACA pelo endereço físico, não ao nome: com o adaptador USB plugado no boot ele pode virar
+  # eth0 e a placa eth1 (21/12, câmeras fora). Só quando a placa foi reconhecida como Raspberry Pi.
+  CAMS_MAC=$(cat "/sys/class/net/$CAMS_DEV/address" 2>/dev/null)
+  if [[ "$CAMS_MAC" =~ ^(b8:27:eb|dc:a6:32|e4:5f:01|d8:3a:dd|2c:cf:67|88:a2:9e): ]]; then
+    cur_mac=$(nmcli -g 802-3-ethernet.mac-address con show cams 2>/dev/null | tr -d '\\' | tr 'A-F' 'a-f')
+    cur_if=$(nmcli -g connection.interface-name con show cams 2>/dev/null)
+    if [[ "$cur_mac" != "$CAMS_MAC" || -n "$cur_if" ]]; then
+      if nmcli con modify cams connection.interface-name "" 802-3-ethernet.mac-address "$CAMS_MAC" >/dev/null 2>&1; then
+        log "perfil cams preso à porta da placa ($CAMS_DEV, $CAMS_MAC) e não mais ao nome “${cur_if:-?}”"
+        [[ "$(nmcli -g GENERAL.CONNECTION dev show "$CAMS_DEV" 2>/dev/null)" == cams ]] || nmcli con up cams ifname "$CAMS_DEV" >/dev/null 2>&1
+      fi
+    fi
+  fi
   nmcli -t -f NAME,TYPE,AUTOCONNECT con show 2>/dev/null | awk -F: '$2=="802-3-ethernet" && $1!="cams" && $3=="yes" {print $1}' |
     while read -r other; do
       ifn=$(nmcli -g connection.interface-name con show "$other" 2>/dev/null)

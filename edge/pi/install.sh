@@ -37,9 +37,9 @@ want() {
 }
 
 if want pkgs; then
-  step "pacotes (ffmpeg, curl, xz)"
+  step "pacotes (ffmpeg, curl, xz, nmap)"
   apt-get update -qq
-  apt-get install -y -qq --no-install-recommends ffmpeg curl xz-utils ca-certificates
+  apt-get install -y -qq --no-install-recommends ffmpeg curl xz-utils ca-certificates nmap
 fi
 
 if want node; then
