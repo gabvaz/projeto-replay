@@ -37,6 +37,8 @@ export type VenueCourt = {
   live?: boolean;
   /** Live no YouTube no ar agora nesta quadra. */
   live_stream?: { watch_url: string } | null;
+  /** Dias com replay nesta quadra, do mais novo pro mais antigo. */
+  days?: DayCount[];
 };
 
 export type Venue = {
@@ -62,6 +64,8 @@ export type VenueListItem = {
   courts: number;
   clips_today: number;
   last_clip_at: string | null;
+  /** Foto do último replay. */
+  last_thumb_url?: string | null;
 };
 
 /** Item de /api/courts (todas as quadras). */
@@ -74,6 +78,8 @@ export type CourtListItem = {
   brand?: Brand;
   clips_today: number;
   last_clip_at: string | null;
+  /** Foto do último replay. */
+  last_thumb_url?: string | null;
 };
 
 export type ClipAspect = "9:16" | "16:9";
@@ -136,18 +142,6 @@ export const fetchVenue = (key: string) => getJson<Venue>(`/api/venues/${encodeU
 export const fetchVenues = () => getJson<{ venues: VenueListItem[]; today: string }>("/api/venues");
 
 export const fetchCourts = () => getJson<{ courts: CourtListItem[]; today: string }>("/api/courts");
-
-/** UTC do D1 → "há 3 min" / "há 2 h" / "há 3 dias". */
-export function agoLabel(utc: string | null | undefined): string {
-  if (!utc) return "sem replays";
-  const ms = Date.now() - Date.parse(`${utc.replace(" ", "T")}Z`);
-  const min = Math.round(ms / 60_000);
-  if (min < 1) return "agora";
-  if (min < 60) return `há ${min} min`;
-  const h = Math.round(min / 60);
-  if (h < 48) return `há ${h} h`;
-  return `há ${Math.round(h / 24)} dias`;
-}
 
 export const fetchVenueClips = (key: string, date: string, court?: string | null) => {
   const q = new URLSearchParams({ date });

@@ -62,13 +62,13 @@ export function Scrubber({ video, duration, second, onHold }: Props) {
       onPointerMove={(e) => dragging.current && go(e)}
       onPointerUp={release}
       onPointerCancel={release}
-      className="group flex h-9 w-full cursor-pointer touch-none items-center rounded-lg outline-none select-none focus-visible:ring-2 focus-visible:ring-white short:flex-1"
+      className="group flex h-11 w-full min-w-0 flex-1 cursor-pointer touch-none items-center rounded-lg outline-none select-none focus-visible:ring-2 focus-visible:ring-white"
     >
-      <div ref={track} className="relative mx-2 h-1.5 flex-1 rounded-full bg-white/25">
+      <div ref={track} className="relative mx-2 h-1 flex-1 rounded-full bg-white/25">
         <span ref={fill} className="absolute inset-y-0 left-0 rounded-full bg-white" />
         <span
           ref={knob}
-          className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgb(0_0_0/0.5)] transition-[scale] group-active:scale-150"
+          className="absolute top-1/2 size-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white shadow-[0_2px_8px_rgb(0_0_0/0.5)] transition-[scale] group-active:scale-150"
         />
       </div>
     </div>

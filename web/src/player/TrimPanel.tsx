@@ -24,6 +24,20 @@ export function initialRange(duration: number, at: number | null, size = 10): Ra
   return { start: round(start), end: round(start + len) };
 }
 
+/** "Voltar" do Android e Esc fecham o painel em vez de sair do replay. Só onde o navegador tem CloseWatcher (Chrome); nos outros fica o Cancelar. */
+type Watcher = { onclose: (() => void) | null; destroy: () => void };
+function useBackCloses(close: () => void) {
+  const now = useRef(close);
+  now.current = close;
+  useEffect(() => {
+    const Ctor = (window as unknown as { CloseWatcher?: new () => Watcher }).CloseWatcher;
+    if (!Ctor) return;
+    const w = new Ctor();
+    w.onclose = () => now.current();
+    return () => w.destroy();
+  }, []);
+}
+
 type Props = {
   clip: ClipRef;
   title: string;
@@ -45,6 +59,7 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
   const [grip, setGrip] = useState<Grip | null>(null);
   const cur = useRef(range);
   cur.current = range;
+  useBackCloses(onClose);
 
   // repete só o trecho
   usePlayhead(video, (t) => {
@@ -127,13 +142,13 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
   return (
     <section aria-label="Escolher o trecho" className="flex flex-col gap-2 short:flex-row short:flex-wrap short:items-center">
       <div className="flex items-center justify-between gap-3 short:contents">
-        <h2 className="text-base font-bold short:sr-only">
-          Escolha o trecho <span className="font-mono ml-1 text-sm font-medium text-zinc-300 tabular-nums">{len.toFixed(1).replace(".", ",")} s</span>
+        <h2 className="text-lg font-extrabold short:sr-only">
+          Escolha o trecho <span className="ml-1 text-sm font-semibold text-zinc-300 tabular-nums">{len.toFixed(1).replace(".", ",")} s</span>
         </h2>
         <button
           type="button"
           onClick={onClose}
-          className="flex min-h-10 touch-manipulation items-center gap-1.5 rounded-full px-3 text-sm font-semibold text-zinc-300 hover:bg-white/10 hover:text-white short:px-3"
+          className="-mr-3 flex min-h-11 touch-manipulation items-center gap-1.5 rounded-full px-3 text-[15px] font-semibold text-zinc-300 hover:bg-white/10 hover:text-white short:mr-0"
         >
           <X className="size-4" /> <span className="short:sr-only">Cancelar</span>
         </button>
@@ -169,7 +184,7 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
                 <span className="h-5 w-0.5 rounded-full bg-ink/50" />
               </span>
               {grip === g && (
-                <span className={`font-mono absolute -top-8 rounded-md bg-white px-2 py-1 text-xs leading-none font-medium text-ink tabular-nums ${g === "start" ? "right-0" : "left-0"}`}>
+                <span className={`absolute -top-8 rounded-md bg-white px-2 py-1 text-sm leading-none font-bold text-ink tabular-nums ${g === "start" ? "right-0" : "left-0"}`}>
                   {range[g].toFixed(1).replace(".", ",")} s
                 </span>
               )}
@@ -183,15 +198,15 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
           type="button"
           onClick={() => (video?.paused ? void video.play().catch(() => {}) : video?.pause())}
           aria-label={playing ? "Pausar" : "Tocar o trecho"}
-          className="flex size-10 shrink-0 touch-manipulation items-center justify-center rounded-full bg-white/10 hover:bg-white/20"
+          className="flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-full bg-surface-2 hover:bg-white/20 short:size-10"
         >
           {playing ? <Pause className="size-5 fill-current" /> : <Play className="size-5 translate-x-px fill-current" />}
         </button>
-        <span className="font-mono text-xs whitespace-nowrap text-zinc-400 tabular-nums">
+        <span className="text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums">
           {clock(range.start)} a {clock(range.end)}
         </span>
         <div role="group" aria-label="Tamanhos prontos" className="ml-auto flex items-center gap-1.5 short:ml-0">
-          <span className="text-xs text-zinc-400 narrow:sr-only">Últimos</span>
+          <span className="text-sm font-semibold text-zinc-300 narrow:sr-only">Últimos</span>
           {preset.map((n) => {
             const on = Math.abs(len - n) < 0.05 && Math.abs(range.end - duration) < 0.15;
             return (
@@ -200,7 +215,7 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
                 type="button"
                 aria-pressed={on}
                 onClick={() => set(initialRange(duration, null, n), duration - n)}
-                className={`font-mono min-h-10 touch-manipulation rounded-full px-3 text-sm whitespace-nowrap tabular-nums narrow:px-2.5 ${on ? "bg-white text-ink" : "bg-white/10 text-white hover:bg-white/20"}`}
+                className={`min-h-10 touch-manipulation rounded-full px-3 text-sm font-bold whitespace-nowrap tabular-nums narrow:px-2.5 ${on ? "bg-white text-ink" : "bg-surface-2 text-white hover:bg-white/20"}`}
               >
                 {n} s
               </button>

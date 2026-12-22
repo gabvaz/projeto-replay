@@ -154,6 +154,28 @@ async function replayDays(c: Context<Env>, where: string, id: string): Promise<{
   return results;
 }
 
+/** Dias com replay de cada quadra da arena: a página troca de quadra sem pedir nada ao servidor. */
+async function courtDays(c: Context<Env>, venueId: string): Promise<Map<string, { date: string; count: number }[]>> {
+  const { results } = await c.env.DB.prepare(
+    `SELECT co.public_key AS court, strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date, COUNT(*) AS count
+     FROM clips cl JOIN courts co ON co.id = cl.court_id
+     WHERE co.venue_id = ? AND cl.status = 'ready' AND cl.expires_at > datetime('now') AND cl.created_at >= datetime('now', ?)
+     GROUP BY co.id, date ORDER BY date DESC`,
+  )
+    .bind(venueId, `-${retentionDays(c.env) + 1} days`)
+    .all<{ court: string; date: string; count: number }>();
+  const byCourt = new Map<string, { date: string; count: number }[]>();
+  for (const { court, ...day } of results) byCourt.set(court, [...(byCourt.get(court) ?? []), day]);
+  return byCourt;
+}
+
+/** Soma os dias das quadras: os da arena inteira, do mais novo pro mais antigo. */
+function sumDays(byCourt: Map<string, { date: string; count: number }[]>): { date: string; count: number }[] {
+  const total = new Map<string, number>();
+  for (const days of byCourt.values()) for (const d of days) total.set(d.date, (total.get(d.date) ?? 0) + d.count);
+  return [...total].map(([date, count]) => ({ date, count })).sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
 app.get("/api/courts/:key", async (c) => {
   const court = await c.env.DB.prepare(
     `SELECT co.id, co.public_key AS key, co.name, v.id AS venue_id, v.name AS venue_name,
@@ -232,13 +254,16 @@ app.get("/api/venues", async (c) => {
        (SELECT COUNT(*) FROM clips cl JOIN courts co ON co.id = cl.court_id
           WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.created_at >= ?) AS clips_today,
        (SELECT MAX(cl.created_at) FROM clips cl JOIN courts co ON co.id = cl.court_id
-          WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.expires_at > datetime('now')) AS last_clip_at
+          WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.expires_at > datetime('now')) AS last_clip_at,
+       (SELECT cl.id FROM clips cl JOIN courts co ON co.id = cl.court_id
+          WHERE co.venue_id = v.id AND cl.status = 'ready' AND cl.expires_at > datetime('now') AND cl.thumb_key IS NOT NULL
+          ORDER BY cl.created_at DESC LIMIT 1) AS last_thumb
      FROM venues v
      WHERE ${PUBLIC_VENUE_WHERE}
      ORDER BY COALESCE(v.public_name, v.name)`,
   )
     .bind(dayStart)
-    .all<Record<string, unknown> & { key: string; city: string | null; courts: number; clips_today: number; last_clip_at: string | null }>();
+    .all<Record<string, unknown> & { key: string; city: string | null; courts: number; clips_today: number; last_clip_at: string | null; last_thumb: string | null }>();
 
   return c.json({
     venues: results.map((v) => ({
@@ -249,6 +274,7 @@ app.get("/api/venues", async (c) => {
       courts: v.courts,
       clips_today: v.clips_today,
       last_clip_at: v.last_clip_at,
+      last_thumb_url: v.last_thumb ? `/clips/${v.last_thumb}/thumb.jpg` : null,
     })),
     today: todayBrt(),
   });
@@ -263,13 +289,16 @@ app.get("/api/courts", async (c) => {
        (SELECT COUNT(*) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
           AND cl.created_at >= ?) AS clips_today,
        (SELECT MAX(cl.created_at) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
-          AND cl.expires_at > datetime('now')) AS last_clip_at
+          AND cl.expires_at > datetime('now')) AS last_clip_at,
+       (SELECT cl.id FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
+          AND cl.expires_at > datetime('now') AND cl.thumb_key IS NOT NULL
+          ORDER BY cl.created_at DESC LIMIT 1) AS last_thumb
      FROM courts co JOIN venues v ON v.id = co.venue_id
      WHERE ${PUBLIC_VENUE_WHERE} AND co.public_key IS NOT NULL
      ORDER BY COALESCE(v.public_name, v.name), co.name`,
   )
     .bind(dayStart)
-    .all<Record<string, unknown> & { key: string; name: string; venue_key: string; city: string | null; clips_today: number; last_clip_at: string | null }>();
+    .all<Record<string, unknown> & { key: string; name: string; venue_key: string; city: string | null; clips_today: number; last_clip_at: string | null; last_thumb: string | null }>();
 
   return c.json({
     courts: results.map((r) => {
@@ -283,6 +312,7 @@ app.get("/api/courts", async (c) => {
         brand,
         clips_today: r.clips_today,
         last_clip_at: r.last_clip_at,
+        last_thumb_url: r.last_thumb ? `/clips/${r.last_thumb}/thumb.jpg` : null,
       };
     }),
     today: todayBrt(),
@@ -318,7 +348,7 @@ app.get("/api/venues/:key", async (c) => {
   if (!venue) return c.json({ error: "venue_not_found" }, 404);
 
   const dayStart = brtDayStartUtc(todayBrt());
-  const [{ results: courts }, { results: latest }, days] = await Promise.all([
+  const [{ results: courts }, { results: latest }, daysByCourt] = await Promise.all([
     c.env.DB.prepare(
       `SELECT co.public_key AS key, co.name,
          (SELECT COUNT(*) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
@@ -347,7 +377,7 @@ app.get("/api/venues/:key", async (c) => {
     )
       .bind(venue.id)
       .all<{ id: string; thumb_key: string | null } & Record<string, unknown>>(),
-    replayDays(c, "cl.court_id IN (SELECT id FROM courts WHERE venue_id = ?)", venue.id),
+    courtDays(c, venue.id),
   ]);
 
   const brand = brandOf(venue);
@@ -364,11 +394,12 @@ app.get("/api/venues/:key", async (c) => {
         live_stream: youtubeUrl(live_url) ? { watch_url: live_url } : null,
         last_thumb_url: id && hasThumb === "1" ? `/clips/${id}/thumb.jpg` : null,
         last_aspect: aspect || null,
+        days: daysByCourt.get(co.key) ?? [],
       };
     }),
     sponsors: await publicSponsors(c.env.DB, venue.id),
     latest: latest.map(({ thumb_key, ...clip }) => ({ ...clip, ...clipUrls(clip.id, thumb_key) })),
-    days,
+    days: sumDays(daysByCourt),
     retention_days: retentionDays(c.env),
     today: todayBrt(),
   });

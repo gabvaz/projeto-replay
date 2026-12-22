@@ -28,7 +28,7 @@ export function AppHeader({ backTo, backLabel, right }: Props) {
         scrolled ? "border-b border-line bg-ink/80 backdrop-blur-xl" : "border-b border-transparent"
       }`}
     >
-      <div className="mx-auto flex h-14 max-w-3xl items-center justify-between gap-3 px-4">
+      <div className="mx-auto flex h-14 max-w-5xl items-center justify-between gap-3 px-4">
         {backTo ? (
           <Link
             to={backTo}
@@ -39,8 +39,8 @@ export function AppHeader({ backTo, backLabel, right }: Props) {
             <span className="truncate">{backLabel ?? "Voltar"}</span>
           </Link>
         ) : (
-          <Link to="/" aria-label="loop — início">
-            <Logo className="h-8" />
+          <Link to="/" aria-label="loop, início">
+            <Logo className="-ml-2 h-11" />
           </Link>
         )}
         {right ?? <div className="h-9 w-9 shrink-0" aria-hidden />}

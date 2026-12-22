@@ -4,6 +4,8 @@
 @custom-variant short (@media (max-height: 480px));
 /* celular estreito (iPhone SE antigo): botões menores pra caberem lado a lado */
 @custom-variant narrow (@media (max-width: 359px));
+/* computador com mouse: o que no celular se faz com o dedo ganha botão */
+@custom-variant mouse (@media (pointer: fine));
 
 @theme {
   --color-ink: #111214;
@@ -136,6 +138,55 @@
     height: 0.3504ex;
     border-radius: 50%;
     background: var(--color-rec);
+  }
+}
+
+/* folha que sobe de baixo (escolher o dia); no computador, uma caixa no meio */
+@layer components {
+  .sheet {
+    position: fixed;
+    inset: auto 0 0;
+    width: 100%;
+    max-width: 32rem;
+    max-height: 80dvh;
+    margin: 0 auto;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 1.5rem 1.5rem 0 0;
+    background: #1e2023;
+    color: #fff;
+    transform: translateY(100%);
+    transition:
+      transform 0.28s cubic-bezier(0.2, 0.8, 0.2, 1),
+      overlay 0.28s allow-discrete,
+      display 0.28s allow-discrete;
+  }
+  .sheet[open] {
+    transform: none;
+  }
+  @starting-style {
+    .sheet[open] {
+      transform: translateY(100%);
+    }
+  }
+  .sheet::backdrop {
+    background: rgb(0 0 0 / 0.6);
+    opacity: 0;
+    transition:
+      opacity 0.28s,
+      overlay 0.28s allow-discrete,
+      display 0.28s allow-discrete;
+  }
+  .sheet[open]::backdrop {
+    opacity: 1;
+  }
+  @starting-style {
+    .sheet[open]::backdrop {
+      opacity: 0;
+    }
+  }
+  html:has(.sheet[open]) {
+    overflow: hidden;
   }
 }
 

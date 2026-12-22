@@ -8,15 +8,19 @@ export type ClipFrame = "wide" | "tall";
 type Props = {
   clip: ClipSummary;
   isToday: boolean;
-  /** Atraso da animação de entrada (ms), pra cascata. */
-  delay?: number;
   className?: string;
   /** Morph thumb→player. Desligar quando o player já está na tela (nomes de transição são únicos). */
   morph?: boolean;
-  /** Formato do cartão na grade: "wide" (16:9, duas colunas) ou "tall" (3:4, três colunas). */
+  /** Formato do cartão na grade: "wide" (16:9) ou "tall" (3:4). */
   frame?: ClipFrame;
   /** Já assistido neste aparelho. */
   seen?: boolean;
+  /** Escreve o nome da quadra (lista de várias quadras). */
+  showCourt?: boolean;
+  /** Está na primeira tela: a foto carrega na frente. */
+  eager?: boolean;
+  /** Vai abrir o replay (hora de adiantar os dados dele). */
+  onOpen?: (clip: ClipSummary) => void;
 };
 
 const HOLD_MS = 350;
@@ -103,7 +107,7 @@ function PreviewVideo({ clip, frame }: { clip: ClipSummary; frame: ClipFrame }) 
   );
 }
 
-export function ClipThumb({ clip, transitioning, frame }: { clip: ClipSummary; transitioning: boolean; frame: ClipFrame }) {
+export function ClipThumb({ clip, transitioning, frame, eager = false }: { clip: ClipSummary; transitioning: boolean; frame: ClipFrame; eager?: boolean }) {
   const [failed, setFailed] = useState(false);
   const style = transitioning ? { viewTransitionName: "clip-media" } : undefined;
   if (!clip.thumb_url || failed) {
@@ -126,7 +130,7 @@ export function ClipThumb({ clip, transitioning, frame }: { clip: ClipSummary; t
           loading="lazy"
           onError={() => setFailed(true)}
           style={style}
-          className="relative h-full w-full object-contain transition duration-500 group-hover:scale-105"
+          className="relative h-full w-full object-contain"
         />
       </div>
     );
@@ -135,15 +139,17 @@ export function ClipThumb({ clip, transitioning, frame }: { clip: ClipSummary; t
     <img
       src={clip.thumb_url}
       alt={`Replay das ${clip.time_local}`}
-      loading="lazy"
+      loading={eager ? "eager" : "lazy"}
+      fetchPriority={eager ? "high" : "auto"}
+      decoding="async"
       onError={() => setFailed(true)}
       style={style}
-      className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
+      className="h-full w-full object-cover"
     />
   );
 }
 
-export function ClipCard({ clip, isToday, delay = 0, className = "", morph = true, frame = "tall", seen = false }: Props) {
+export function ClipCard({ clip, isToday, className = "", morph = true, frame = "tall", seen = false, showCourt = false, eager = false, onOpen }: Props) {
   const to = `/replay/${clip.id}`;
   const transitioning = useViewTransitionState(to) && morph;
   const fresh = isFresh(clip.time_local, isToday);
@@ -155,49 +161,26 @@ export function ClipCard({ clip, isToday, delay = 0, className = "", morph = tru
       state={{ thumb: clip.thumb_url, aspect: clip.aspect, inApp: true }}
       viewTransition
       draggable={false}
-      onClick={swallowClick}
+      onClick={(e) => {
+        swallowClick(e);
+        if (!e.defaultPrevented) onOpen?.(clip);
+      }}
       {...handlers}
-      style={{ animationDelay: `${delay}ms` }}
-      className={`group animate-rise-in relative block ${frame === "wide" ? "aspect-video" : "aspect-[3/4]"} overflow-hidden rounded-xl bg-surface ring-1 ring-line hover:ring-white/30 sm:rounded-2xl transition active:scale-[0.98] [-webkit-touch-callout:none] select-none ${className}`}
+      className={`group relative block ${frame === "wide" ? "aspect-video" : "aspect-[3/4]"} touch-manipulation overflow-hidden rounded-2xl bg-surface transition-transform duration-150 active:scale-[0.98] [-webkit-touch-callout:none] select-none ${className}`}
     >
-      <ClipThumb clip={clip} transitioning={transitioning} frame={frame} />
+      <ClipThumb clip={clip} transitioning={transitioning} frame={frame} eager={eager} />
       {previewing && <PreviewVideo clip={clip} frame={frame} />}
-      <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/10 to-transparent" />
-      <Overlay clip={clip} fresh={fresh} previewing={previewing} />
-      {seen && (
-        <span className="absolute top-2 right-2 inline-flex items-center gap-1 rounded-full bg-black/60 px-2 py-0.5 text-[11px] font-semibold text-zinc-200 backdrop-blur">
-          <Eye className="size-3" /> visto
-        </span>
-      )}
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 h-2/5 bg-gradient-to-t from-black/85 to-transparent" />
+      <span className="absolute inset-x-0 bottom-0 flex flex-wrap items-baseline gap-x-2 gap-y-1 px-3.5 pb-3">
+        <span className={`leading-none font-extrabold tabular-nums ${frame === "wide" ? "text-[1.7rem]" : "text-2xl"}`}>{clip.time_local}</span>
+        {fresh && <span className="self-center rounded-full bg-rec-text px-2 py-0.5 text-xs font-bold">Novo</span>}
+        {seen && (
+          <span className="inline-flex items-center gap-1 self-center text-[13px] font-semibold text-zinc-300">
+            <Eye className="size-3.5" /> visto
+          </span>
+        )}
+        {showCourt && clip.court_name && <span className="ml-auto max-w-[60%] truncate text-[15px] font-bold">{clip.court_name}</span>}
+      </span>
     </Link>
-  );
-}
-
-function Overlay({ clip, fresh, previewing }: { clip: ClipSummary; fresh: boolean; previewing: boolean }) {
-  return (
-    <>
-      <div className="absolute top-2 left-2 flex flex-col items-start gap-1">
-        {fresh && (
-          <span className="font-mono rounded-full bg-rec px-2 py-0.5 text-[10px] font-medium tracking-wider text-white">
-            NOVO
-          </span>
-        )}
-        {clip.court_name && (
-          <span className="font-mono max-w-[9rem] truncate rounded-full bg-black/55 px-2 py-0.5 text-[10px] font-medium tracking-wide text-white backdrop-blur">
-            {clip.court_name}
-          </span>
-        )}
-      </div>
-      <div className="absolute inset-x-0 bottom-0 flex items-end justify-between gap-1 p-2 sm:p-3">
-        <span className="font-mono text-xl leading-none tabular-nums sm:text-2xl">{clip.time_local}</span>
-        <span
-          className={`flex size-7 shrink-0 items-center justify-center rounded-full backdrop-blur transition sm:size-9 ${
-            previewing ? "bg-rec text-white" : "bg-white/15 group-hover:bg-white group-hover:text-ink"
-          }`}
-        >
-          <Play className="size-3.5 translate-x-px fill-current sm:size-4" />
-        </span>
-      </div>
-    </>
   );
 }

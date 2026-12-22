@@ -239,4 +239,7 @@ test("dias com replay e quadras irmãs (achar o lance)", async () => {
   assert.deepEqual(q.courts.map((c) => c.key).sort(), [...ctx.courts].sort());
   const v = (await api(`/api/venues/${ctx.venue.public_key}`)).json;
   assert.deepEqual(v.days, [{ date: v.today, count: 2 }]);
+  // dias por quadra: a página troca de quadra sem pedir de novo, e a soma tem de bater com a da arena
+  assert.equal(v.courts.reduce((n, co) => n + co.days.reduce((m, d) => m + d.count, 0), 0), 2);
+  assert.deepEqual(v.courts.find((co) => co.key === ctx.courts[1]).days, [{ date: v.today, count: 1 }]);
 });

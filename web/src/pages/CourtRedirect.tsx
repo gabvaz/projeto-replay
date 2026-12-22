@@ -20,7 +20,7 @@ export function CourtRedirect({ qr = false }: { qr?: boolean }) {
       <>
         <AppHeader />
         <NotFound title="Quadra não encontrada">
-          Confira o código <span className="font-mono text-zinc-200">{key}</span> ou escaneie de novo o QR ao lado
+          Confira o código <b className="text-white">{key}</b> ou escaneie de novo o QR ao lado
           do botão.
         </NotFound>
       </>

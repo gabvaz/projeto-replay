@@ -1,30 +1,23 @@
 import { Hand, QrCode, Trophy } from "lucide-react";
-import { RecDot } from "./Logo";
 
 const STEPS = [
-  { icon: Trophy, title: "Jogue.", text: "Fez um ponto bonito? Não precisa parar o jogo." },
-  { icon: Hand, title: "Aperte.", text: "O botão na quadra salva os últimos 20 segundos." },
-  { icon: QrCode, title: "Reveja.", text: "O QR abre seus replays. Baixe e compartilhe." },
+  { icon: Trophy, title: "Jogue", text: "Fez um ponto bonito? Não precisa parar o jogo." },
+  { icon: Hand, title: "Aperte", text: "O botão na quadra salva os últimos 20 segundos." },
+  { icon: QrCode, title: "Reveja", text: "O QR abre seus replays. Salve e envie." },
 ] as const;
 
 export function HowItWorks({ className = "" }: { className?: string }) {
   return (
-    <ol className={`grid gap-3 sm:grid-cols-3 ${className}`}>
-      {STEPS.map(({ icon: Icon, title, text }, i) => (
-        <li
-          key={title}
-          className="animate-rise-in relative overflow-hidden rounded-2xl border border-line bg-surface p-4 text-left"
-          style={{ animationDelay: `${i * 80}ms` }}
-        >
-          <span className="font-mono absolute -top-1 right-3 text-6xl font-medium text-white/[0.04]">
-            {String(i + 1).padStart(2, "0")}
+    <ol className={`flex flex-col gap-5 text-left ${className}`}>
+      {STEPS.map(({ icon: Icon, title, text }) => (
+        <li key={title} className="flex items-center gap-4">
+          <span className="flex size-12 shrink-0 items-center justify-center rounded-full bg-surface-2">
+            <Icon className="size-5.5" />
           </span>
-          <Icon className="size-6 text-white" />
-          <p className="font-display mt-3 text-2xl leading-none">
-            {title.replace(".", "")}
-            <RecDot />
-          </p>
-          <p className="mt-1 text-sm text-zinc-400">{text}</p>
+          <span className="min-w-0">
+            <span className="block text-lg leading-tight font-extrabold">{title}</span>
+            <span className="block text-[15px] leading-snug text-zinc-300">{text}</span>
+          </span>
         </li>
       ))}
     </ol>

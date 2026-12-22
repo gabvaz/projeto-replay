@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { CalendarClock, ChevronDown, ChevronLeft, ChevronUp, Film, Loader2, Pause, Play, Scissors, Volume2, VolumeX, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp, Film, Loader2, Pause, Play, Scissors, Volume2, VolumeX, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import {
@@ -15,9 +15,9 @@ import {
   type ClipDetail,
   type ClipSummary,
 } from "../api";
+import { ICON_ACTION, IosSaveHint, SaveButton, SendButton } from "../components/ClipActions";
 import { AppHeader } from "../components/AppHeader";
-import { IosSaveHint, SaveButton, SendButton } from "../components/ClipActions";
-import { RecDot } from "../components/Logo";
+import { Notice } from "../components/Directory";
 import { Scrubber } from "../player/Scrubber";
 import { initialRange, TrimPanel, type Range } from "../player/TrimPanel";
 import { useZoom, ZOOM_STEPS, type ZoomApi } from "../player/useZoom";
@@ -28,10 +28,10 @@ import { BrandScope } from "../shared/brand";
 
 /*
  * /replay/:id — o replay em tela cheia, em três áreas que não se misturam:
- *   topo      voltar, qual lance é e as setas de lance anterior/próximo;
+ *   topo      voltar, qual lance é e quantos são (no computador, também as setas de lance anterior/próximo);
  *   meio      o vídeo. Arrastar pra cima/baixo troca de lance (a pilha do dia da quadra, mais novo em
  *             cima, igual à lista); com zoom, os gestos são só da imagem e a pilha trava (player/useZoom);
- *   embaixo   barra de navegação, zoom, som e Enviar/Salvar/Cortar (ou a escolha do trecho).
+ *   embaixo   barra de navegação e som; Enviar, Salvar, Cortar e Zoom (ou a escolha do trecho).
  * O lance da vez toca sozinho (sem som: é o que o celular deixa tocar sem toque; botão de som quando o
  * vídeo tem áudio), toque pausa, dois toques dão zoom. O endereço acompanha o lance (replaceState), então
  * compartilhar o link e recarregar continuam caindo no mesmo replay. Só o da vez e os vizinhos carregam vídeo.
@@ -194,19 +194,9 @@ function Expired() {
   return (
     <>
       <AppHeader />
-      <main className="animate-rise-in mx-auto flex max-w-md flex-col items-center gap-4 px-6 py-20 text-center">
-        <div className="flex size-20 items-center justify-center rounded-full bg-surface ring-1 ring-line">
-          <Film className="size-9 text-zinc-600" />
-        </div>
-        <h1 className="font-display text-4xl leading-none">
-          Esse replay expirou
-          <RecDot />
-        </h1>
-        <p className="text-zinc-400">Os vídeos ficam disponíveis por 7 dias. Na próxima, baixe ou compartilhe logo depois do jogo.</p>
-        <Link to="/" className="mt-2 rounded-full bg-white px-5 py-2.5 text-sm font-bold text-ink">
-          Ir para o início
-        </Link>
-      </main>
+      <Notice icon={Film} title="Esse replay expirou">
+        Os vídeos ficam 7 dias no ar. Na próxima, salve ou envie logo depois do jogo.
+      </Notice>
     </>
   );
 }
@@ -273,16 +263,22 @@ function ReplayViewer({ initialId }: { initialId: string }) {
     if (el) el.scrollTop = idx * el.clientHeight;
   }, [ids]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a área do vídeo mudou de altura (barra do navegador, celular girou, abriu o corte): segue no mesmo lance
+  // a área do vídeo mudou de altura (barra do navegador, celular girou, abriu o corte): segue no mesmo lance.
+  // Só quando a altura muda mesmo: realinhar na troca de lance, com o dedo ainda arrastando, pulava dois.
+  const idxNow = useRef(idx);
+  idxNow.current = idx;
   useEffect(() => {
     const el = scroller.current;
     if (!el) return;
+    let height = el.clientHeight;
     const keep = new ResizeObserver(() => {
-      el.scrollTop = idx * el.clientHeight;
+      if (el.clientHeight === height) return;
+      height = el.clientHeight;
+      el.scrollTop = idxNow.current * height;
     });
     keep.observe(el);
     return () => keep.disconnect();
-  }, [idx]);
+  }, []);
 
   useEffect(() => {
     const t = setTimeout(() => setHint(false), 3500);
@@ -364,53 +360,47 @@ function ReplayViewer({ initialId }: { initialId: string }) {
   const title = c ? `loop · ${c.venue_name} · ${c.court_name}` : "loop";
   const back = c ? `${courtHref(c.venue_key, c.court_key)}${c.date_local === todayBrt() ? "" : `?d=${c.date_local}`}` : "/";
 
-  const round = "flex size-10 shrink-0 touch-manipulation items-center justify-center rounded-full bg-white/10 transition hover:bg-white/20 disabled:opacity-30";
+  const plain = "flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-[scale,background-color] duration-150 hover:bg-white/10 active:scale-90";
+  // no celular o dedo troca de lance; as setas ficam pro mouse e pro leitor de tela
+  const arrow = `${plain} not-mouse:sr-only disabled:opacity-30`;
   return (
     <BrandScope color={c?.brand?.color}>
       <div className="fixed inset-x-0 top-0 flex h-dvh touch-pan-y flex-col overflow-hidden bg-black">
-        {/* topo: voltar, qual lance é e os outros lances do dia */}
-        <header className="z-10 shrink-0 pt-[env(safe-area-inset-top)]">
-          <div className="mx-auto flex max-w-5xl items-center justify-between gap-2 px-2 py-1.5 short:py-0.5">
-            <Link
-              to={back}
-              viewTransition
-              onClick={(e) => {
-                // veio da lista: volta pra ela, no ponto em que estava
-                if (!nav?.inApp || e.metaKey || e.ctrlKey) return;
-                e.preventDefault();
-                navigate(-1);
-              }}
-              className="flex min-h-12 min-w-0 items-center gap-1 rounded-2xl py-1 pr-3 pl-1 hover:bg-white/10 short:min-h-10"
-              aria-label={c ? `Voltar pra ${c.court_name}` : "Voltar"}
-            >
-              <ChevronLeft className="size-6 shrink-0" />
-              <span className="min-w-0">
-                <span className="font-display block truncate text-xl leading-tight">{c?.court_name ?? "\u00a0"}</span>
-                <span className="font-mono block text-xs tracking-wide text-zinc-300">
-                  {active && c ? (
-                    <>
-                      <span className="text-white tabular-nums">{active.time_local}</span> · {dayWord(c.date_local)}
-                    </>
-                  ) : (
-                    "\u00a0"
-                  )}
-                </span>
+        {/* topo: voltar, qual lance é e quantos tem no dia */}
+        <header className="z-10 mx-auto grid w-full max-w-5xl shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 px-3 pt-[calc(0.5rem+env(safe-area-inset-top))] pb-2 short:pt-1 short:pb-0">
+          <Link
+            to={back}
+            viewTransition
+            onClick={(e) => {
+              // veio da lista: volta pra ela, no ponto em que estava
+              if (!nav?.inApp || e.metaKey || e.ctrlKey) return;
+              e.preventDefault();
+              navigate(-1);
+            }}
+            className="flex size-11 touch-manipulation items-center justify-center rounded-full bg-surface-2 transition-[scale,background-color] duration-150 hover:bg-white/20 active:scale-90 short:size-10"
+            aria-label={c ? `Voltar pra ${c.court_name}` : "Voltar"}
+          >
+            <ChevronLeft className="size-6 -translate-x-px" />
+          </Link>
+          <h1 className="min-w-0 text-center short:flex short:items-baseline short:gap-2">
+            <span className="block text-xl leading-tight font-extrabold tabular-nums">{active?.time_local ?? "\u00a0"}</span>
+            <span className="block max-w-52 truncate text-[13px] leading-tight font-semibold text-zinc-300">
+              {c ? `${c.court_name}, ${dayWord(c.date_local)}` : "\u00a0"}
+            </span>
+          </h1>
+          {list.length > 1 && (
+            <div className="flex items-center justify-end" role="group" aria-label="Outros lances do dia">
+              <button type="button" onClick={() => go(-1)} disabled={idx === 0} aria-label="Lance mais novo" className={arrow}>
+                <ChevronUp className="size-6" />
+              </button>
+              <span className="px-1 text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums">
+                {idx + 1} de {list.length}
               </span>
-            </Link>
-            {list.length > 1 && (
-              <div className="flex shrink-0 items-center gap-1" role="group" aria-label="Outros lances do dia">
-                <button type="button" onClick={() => go(-1)} disabled={idx === 0} aria-label="Lance mais novo" className={round}>
-                  <ChevronUp className="size-6" />
-                </button>
-                <span className="font-mono min-w-14 text-center text-xs text-zinc-300 tabular-nums">
-                  {idx + 1} de {list.length}
-                </span>
-                <button type="button" onClick={() => go(1)} disabled={idx === list.length - 1} aria-label="Lance mais antigo" className={round}>
-                  <ChevronDown className="size-6" />
-                </button>
-              </div>
-            )}
-          </div>
+              <button type="button" onClick={() => go(1)} disabled={idx === list.length - 1} aria-label="Lance mais antigo" className={arrow}>
+                <ChevronDown className="size-6" />
+              </button>
+            </div>
+          )}
         </header>
 
         <div className="relative min-h-0 flex-1">
@@ -455,8 +445,8 @@ function ReplayViewer({ initialId }: { initialId: string }) {
             </button>
           )}
           {hint && list.length > 1 && !locked && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center short:hidden">
-              <span className="animate-rise-in inline-flex items-center gap-1.5 rounded-full bg-black/70 px-3 py-1.5 text-xs font-semibold backdrop-blur">
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center short:hidden mouse:hidden">
+              <span className="animate-rise-in inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-4 py-2 text-sm font-semibold">
                 <ChevronUp className="size-4 animate-bounce" /> Arraste pra ver os outros lances do dia
               </span>
             </div>
@@ -464,8 +454,8 @@ function ReplayViewer({ initialId }: { initialId: string }) {
         </div>
 
         {/* embaixo: andar no vídeo e o que fazer com ele */}
-        <div className="z-10 shrink-0 bg-ink pb-[env(safe-area-inset-bottom)]">
-          <div className="mx-auto max-w-3xl px-3 pt-1.5 pb-3 short:max-w-none short:py-1.5">
+        <div className="z-10 shrink-0 pb-[env(safe-area-inset-bottom)]">
+          <div className="mx-auto max-w-xl px-4 pt-1 pb-4 short:max-w-none short:py-0.5">
             {range && active && duration > 0 ? (
               <TrimPanel
                 key={active.id}
@@ -480,17 +470,8 @@ function ReplayViewer({ initialId }: { initialId: string }) {
                 onClose={() => setRange(null)}
               />
             ) : (
-              <div className="flex flex-col gap-1.5 short:flex-row short:items-center short:gap-2">
-                <Scrubber
-                  video={video}
-                  duration={duration}
-                  second={second}
-                  onHold={(on) => {
-                    browsed.current = true;
-                    setHolding(on);
-                  }}
-                />
-                <div className="flex items-center gap-2 px-1">
+              <div className="flex flex-col short:flex-row short:items-center short:gap-1">
+                <div className="-ml-3 flex items-center short:min-w-0 short:flex-1">
                   <button
                     type="button"
                     onClick={() => {
@@ -498,52 +479,56 @@ function ReplayViewer({ initialId }: { initialId: string }) {
                       togglePlay(video);
                     }}
                     aria-label={playing ? "Pausar" : "Tocar"}
-                    className={round}
+                    className={plain}
                   >
-                    {playing ? <Pause className="size-5 fill-current" /> : <Play className="size-5 translate-x-px fill-current" />}
+                    {playing ? <Pause className="size-6 fill-current" strokeWidth={1} /> : <Play className="size-6 translate-x-px fill-current" />}
                   </button>
-                  <span className="font-mono text-sm whitespace-nowrap text-zinc-300 tabular-nums">
-                    <span className="text-white">{clock(second)}</span> / {clock(duration)}
-                  </span>
-                  <span className="flex-1 short:hidden" />
+                  <Scrubber
+                    video={video}
+                    duration={duration}
+                    second={second}
+                    onHold={(on) => {
+                      browsed.current = true;
+                      setHolding(on);
+                    }}
+                  />
                   {active && audio[active.id] && (
-                    <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Ligar o som" : "Desligar o som"} className={round}>
-                      {muted ? <VolumeX className="size-5" /> : <Volume2 className="size-5" />}
+                    <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Ligar o som" : "Desligar o som"} className={`${plain} -mr-2.5 short:mr-0`}>
+                      {muted ? <VolumeX className="size-6" /> : <Volume2 className="size-6" />}
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => zoomApi.current?.cycle()}
-                    aria-label={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "Tirar zoom" : "Aumentar zoom"}
-                    className={`flex h-10 shrink-0 touch-manipulation items-center gap-1.5 rounded-full px-3.5 text-sm font-semibold transition ${zoom > 1 ? "bg-white text-ink" : "bg-white/10 hover:bg-white/20"}`}
-                  >
-                    <ZoomIn className="size-5" />
-                    {zoom > 1 ? <span className="font-mono tabular-nums">{String(zoom).replace(".", ",")}×</span> : <span className="short:sr-only">Zoom</span>}
-                  </button>
                 </div>
+                <p className="mb-3.5 flex justify-between gap-3 text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums short:mb-0 short:px-1">
+                  <span>
+                    {clock(second)} / {clock(duration)}
+                  </span>
+                  <span className="short:hidden">{active && expiryLabel(active.expires_at)}</span>
+                </p>
                 {active && (
-                  <div className="mt-1 flex gap-2 short:mt-0" key={active.id}>
+                  <div className="flex items-center gap-1.5 short:gap-1" key={active.id}>
                     <SendButton clip={active} title={title} size="lg" tight />
-                    <SaveButton clip={active} title={title} size="lg" tight />
+                    <SaveButton clip={active} title={title} icon />
                     <button
                       type="button"
                       disabled={!duration}
                       onClick={() => setRange(initialRange(duration, browsed.current && video ? video.currentTime : null))}
-                      className="flex flex-1 touch-manipulation items-center justify-center gap-2 rounded-2xl border border-line bg-surface-2 px-3 py-3.5 text-base font-bold whitespace-nowrap transition hover:border-zinc-600 active:scale-[0.98] disabled:opacity-60 narrow:gap-1.5 narrow:px-1.5 narrow:text-sm short:py-2.5"
+                      className={ICON_ACTION}
                     >
-                      <Scissors className="size-5 shrink-0" /> <span className="short:sr-only">Cortar</span>
+                      <Scissors className="size-6" />
+                      <span className="short:sr-only">Cortar</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => zoomApi.current?.cycle()}
+                      aria-label={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "Tirar zoom" : "Aumentar zoom"}
+                      className={ICON_ACTION}
+                    >
+                      <ZoomIn className="size-6" />
+                      <span className={`tabular-nums ${zoom > 1 ? "font-extrabold text-white" : "short:sr-only"}`}>{zoom > 1 ? `${String(zoom).replace(".", ",")}×` : "Zoom"}</span>
                     </button>
                   </div>
                 )}
-                <p className="flex min-h-4 items-center justify-center gap-1.5 text-center text-xs text-zinc-400 short:hidden">
-                  {active && (
-                    <>
-                      <CalendarClock className="size-3.5" />
-                      {expiryLabel(active.expires_at)}
-                    </>
-                  )}
-                </p>
-                <IosSaveHint className="text-center short:hidden" />
+                <IosSaveHint className="mt-2 text-center short:hidden" />
               </div>
             )}
           </div>

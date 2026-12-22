@@ -9,7 +9,6 @@ import { NotFoundError } from "./api";
 import { ArenaPage } from "./pages/ArenaPage";
 import { ArenasPage } from "./pages/ArenasPage";
 import { ClipPage } from "./pages/ClipPage";
-import { CourtPage } from "./pages/CourtPage";
 import { CourtRedirect } from "./pages/CourtRedirect";
 import { CourtsListPage } from "./pages/CourtsListPage";
 import { HomePage } from "./pages/HomePage";
@@ -56,8 +55,8 @@ function LegacyReplay() {
 const router = createBrowserRouter([
   { path: "/", element: <HomePage /> },
   { path: "/arenas", element: <ArenasPage /> },
-  { path: "/arenas/:arena", element: <ArenaPage /> },
-  { path: "/arenas/:arena/:court", element: <CourtPage /> },
+  // arena e quadra são a mesma tela (uma rota só: trocar de quadra não remonta a página)
+  { path: "/arenas/:arena/:court?", element: <ArenaPage /> },
   {
     path: "/arenas/:arena/:court/qr",
     element: (

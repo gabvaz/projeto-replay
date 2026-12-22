@@ -19,15 +19,15 @@ export function EmptyState({ isToday }: { isToday: boolean }) {
     <div className="animate-rise-in flex flex-col items-center gap-6 py-8 text-center">
       <ButtonIllustration />
       <div>
-        <p className="font-display text-4xl leading-none">
-          {isToday ? "Nenhum lance ainda" : "Nada neste dia"}
+        <p className="font-display text-3xl leading-tight">
+          {isToday ? "Nenhum lance ainda" : "Nenhum lance neste dia"}
           <RecDot />
         </p>
-        <p className="mx-auto mt-2 max-w-sm text-zinc-400">
-          {isToday ? "Bora jogar. Aperte o botão depois do lance — o replay aparece aqui sozinho." : "Ninguém apertou o botão nesse dia. Escolha outro dia acima."}
+        <p className="mx-auto mt-2 max-w-sm text-base text-zinc-300">
+          {isToday ? "Aperte o botão da quadra depois do lance. O replay aparece aqui sozinho." : "Ninguém apertou o botão nesse dia. Escolha outro dia acima."}
         </p>
       </div>
-      {isToday && <HowItWorks className="w-full" />}
+      {isToday && <HowItWorks className="w-full max-w-md" />}
     </div>
   );
 }

@@ -1,7 +1,5 @@
-import { Play } from "lucide-react";
-import { Link, useViewTransitionState } from "react-router";
-import { isFresh, isWide, nowMinutesBrt, type ClipSummary } from "../api";
-import { ClipThumb } from "./ClipCard";
+import { nowMinutesBrt, type ClipSummary } from "../api";
+import { ClipCard, type ClipFrame } from "./ClipCard";
 import { IosSaveHint, SaveButton, SendButton } from "./ClipActions";
 
 /** "agora" / "há 4 min" / "há 1 h" a partir do HH:MM de hoje (Brasília). */
@@ -13,72 +11,27 @@ function agoToday(timeLocal: string): string {
   return `há ${Math.floor(min / 60)} h`;
 }
 
+type Props = { clip: ClipSummary; title: string; frame: ClipFrame; seen: boolean; onOpen?: (clip: ClipSummary) => void };
+
 /**
- * O replay mais recente da quadra, com Enviar e Salvar ali mesmo: é o que quase todo mundo veio buscar
- * (o lance que acabou de acontecer), então resolve sem abrir outra tela. Tocar na imagem abre o replay.
+ * O lance que acabou de acontecer, com Enviar e Salvar ali mesmo: é o que quase todo mundo na quadra veio
+ * buscar, então resolve sem abrir outra tela. Tocar na imagem abre o replay.
  */
-export function LatestClip({ clip, title }: { clip: ClipSummary; title: string }) {
-  const to = `/replay/${clip.id}`;
-  const transitioning = useViewTransitionState(to);
-  const fresh = isFresh(clip.time_local, true);
-  const wide = isWide(clip);
-
-  const thumb = (
-    <Link
-      to={to}
-      state={{ thumb: clip.thumb_url, aspect: clip.aspect, inApp: true }}
-      viewTransition
-      aria-label={`Assistir o replay das ${clip.time_local}`}
-      className={`group relative block shrink-0 overflow-hidden bg-surface-2 ${wide ? "aspect-video w-full" : "aspect-[9/16] w-[38%] self-stretch sm:w-48"}`}
-    >
-      <ClipThumb clip={clip} transitioning={transitioning} frame={wide ? "wide" : "tall"} />
-      <span className="absolute inset-0 flex items-center justify-center">
-        <span className="flex size-12 items-center justify-center rounded-full bg-white/90 text-ink shadow-[0_10px_30px_-8px_rgb(0_0_0/0.6)] transition group-active:scale-95">
-          <Play className="size-5 translate-x-px fill-current" />
-        </span>
-      </span>
-      {fresh && (
-        <span className="font-mono absolute top-2 left-2 rounded-full bg-rec px-2 py-0.5 text-[10px] font-medium tracking-wider text-white">NOVO</span>
-      )}
-    </Link>
-  );
-
-  const info = (
-    <div>
-      <p className="font-mono text-[11px] font-medium tracking-wider text-zinc-400">MAIS RECENTE · {agoToday(clip.time_local).toUpperCase()}</p>
-      <p className="font-mono mt-1 text-5xl leading-none tabular-nums">{clip.time_local}</p>
-    </div>
-  );
-
-  const actions = (
-    <div className="flex flex-col gap-2">
-      <div className={`flex gap-2 ${wide ? "" : "flex-col"}`}>
+export function LatestClip({ clip, title, frame, seen, onOpen }: Props) {
+  return (
+    <section aria-label="Replay mais recente" className="sm:max-w-md">
+      <h2 className="flex items-baseline gap-2 pb-2.5">
+        <span className="text-xl leading-none font-extrabold">Acabou de sair</span>
+        <span className="text-sm font-semibold text-zinc-400">{agoToday(clip.time_local)}</span>
+      </h2>
+      <div className={frame === "tall" ? "mx-auto max-w-72" : ""}>
+        <ClipCard clip={clip} isToday frame={frame} seen={seen} eager onOpen={onOpen} />
+      </div>
+      <div className="mt-2.5 flex gap-2">
         <SendButton clip={clip} title={title} />
         <SaveButton clip={clip} title={title} />
       </div>
-      <IosSaveHint />
-    </div>
-  );
-
-  return (
-    <section aria-label="Replay mais recente" className="animate-rise-in overflow-hidden rounded-3xl border border-line bg-surface">
-      {wide ? (
-        <>
-          {thumb}
-          <div className="flex flex-col gap-3 p-4">
-            {info}
-            {actions}
-          </div>
-        </>
-      ) : (
-        <div className="flex">
-          {thumb}
-          <div className="flex min-w-0 flex-1 flex-col justify-between gap-3 p-4">
-            {info}
-            {actions}
-          </div>
-        </div>
-      )}
+      <IosSaveHint className="mt-2 text-center" />
     </section>
   );
 }

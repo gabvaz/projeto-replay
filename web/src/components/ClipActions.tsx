@@ -25,10 +25,14 @@ export type ClipRef = { id: string; play_url: string; download_url: string };
 type State = "idle" | "loading" | "tap-again" | "done";
 type Size = "md" | "lg";
 
-const base = "flex flex-1 touch-manipulation items-center justify-center gap-2 rounded-2xl font-bold transition active:scale-[0.98] disabled:opacity-70";
-const sizes: Record<Size, string> = { md: "px-3 py-2.5 text-sm", lg: "px-3 py-3.5 text-base whitespace-nowrap narrow:gap-1.5 narrow:px-1.5 narrow:text-sm short:py-2.5" };
+const base = "flex min-w-0 flex-1 touch-manipulation items-center justify-center gap-2 rounded-full font-extrabold whitespace-nowrap transition-[scale,background-color] duration-150 active:scale-[0.97] disabled:opacity-70";
+const sizes: Record<Size, string> = { md: "h-12 px-3 text-base", lg: "h-13 px-3 text-[17px] narrow:gap-1.5 narrow:px-1.5 narrow:text-sm short:h-11 short:text-base" };
 const primaryCls = "bg-white text-ink hover:bg-nevoa";
-const secondaryCls = "border border-line bg-surface-2 text-white hover:border-zinc-600";
+const secondaryCls = "bg-surface-2 text-white hover:bg-white/20";
+/** Ação secundária do player: ícone com o nome embaixo. */
+export const ICON_ACTION =
+  "flex w-14 shrink-0 touch-manipulation flex-col items-center gap-1 rounded-xl py-1.5 text-xs font-semibold text-zinc-200 transition-[scale,color] duration-150 hover:text-white active:scale-90 disabled:opacity-50 short:w-11 narrow:w-12";
+const iconName = "whitespace-nowrap short:sr-only";
 
 type ActionProps = {
   clip: ClipRef;
@@ -38,6 +42,8 @@ type ActionProps = {
   label?: string;
   /** Celular deitado: só o ícone (o nome continua pro leitor de tela), pra sobrar largura pra barra do vídeo. */
   tight?: boolean;
+  /** Ícone com o nome embaixo, em vez de botão cheio. */
+  icon?: boolean;
 };
 
 /** Baixa o vídeo uma vez e abre o menu de compartilhar com o arquivo. */
@@ -115,26 +121,28 @@ export function SendButton({ clip, title, size = "md", primary = true, label = "
       type="button"
       onClick={send}
       disabled={state === "loading"}
-      className={`${base} ${sizes[size]} ${primary || state === "tap-again" ? primaryCls : secondaryCls} ${state === "tap-again" ? "animate-pulse" : ""}`}
+      className={`${base} ${sizes[size]} ${tight ? "short:min-w-14 short:flex-none" : ""} ${primary || state === "tap-again" ? primaryCls : secondaryCls} ${state === "tap-again" ? "animate-pulse" : ""}`}
     >
-      <Icon className={`size-5 shrink-0 ${state === "loading" ? "animate-spin" : ""}`} />
-      <span className={tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
+      {!(tight && state === "tap-again") && <Icon className={`size-5 shrink-0 ${state === "loading" ? "animate-spin" : ""}`} />}
+      <span className={tight ? (state === "idle" ? "short:sr-only" : "text-sm") : ""}>{text}</span>
     </button>
   );
 }
 
 /** Salvar no celular: download comum; no iPhone, o menu com "Salvar vídeo". */
-export function SaveButton({ clip, title, size = "md", primary = false, label = "Salvar", tight = false }: ActionProps) {
+export function SaveButton({ clip, title, size = "md", primary = false, label = "Salvar", tight = false, icon = false }: ActionProps) {
   const { state, run } = useShareFile(clip, title);
   if (!isIOS()) {
     return (
-      <a href={clip.download_url} download className={`${base} ${sizes[size]} ${primary ? primaryCls : secondaryCls}`}>
-        <Download className="size-5 shrink-0" />
-        <span className={tight ? "short:sr-only" : ""}>{label}</span>
+      <a href={clip.download_url} download className={icon ? ICON_ACTION : `${base} ${sizes[size]} ${primary ? primaryCls : secondaryCls}`}>
+        <Download className={icon ? "size-6" : "size-5 shrink-0"} />
+        <span className={icon ? iconName : tight ? "short:sr-only" : ""}>{label}</span>
       </a>
     );
   }
-  const text = { idle: label, loading: "Preparando…", "tap-again": "Toque pra salvar", done: label }[state];
+  const text = icon
+    ? { idle: label, loading: "Espere…", "tap-again": "De novo", done: label }[state]
+    : { idle: label, loading: "Preparando…", "tap-again": "Toque pra salvar", done: label }[state];
   return (
     <button
       type="button"
@@ -144,10 +152,11 @@ export function SaveButton({ clip, title, size = "md", primary = false, label = 
         })
       }
       disabled={state === "loading"}
-      className={`${base} ${sizes[size]} ${state === "tap-again" ? `${primaryCls} animate-pulse` : secondaryCls}`}
+      aria-label={state === "tap-again" ? "Toque pra salvar" : undefined}
+      className={icon ? `${ICON_ACTION} ${state === "tap-again" ? "animate-pulse bg-white text-ink hover:text-ink" : ""}` : `${base} ${sizes[size]} ${state === "tap-again" ? `${primaryCls} animate-pulse` : secondaryCls}`}
     >
-      {state === "loading" ? <Loader2 className="size-5 shrink-0 animate-spin" /> : <Download className="size-5 shrink-0" />}
-      <span className={tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
+      {state === "loading" ? <Loader2 className={`${icon ? "size-6" : "size-5 shrink-0"} animate-spin`} /> : <Download className={icon ? "size-6" : "size-5 shrink-0"} />}
+      <span className={icon ? iconName : tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
     </button>
   );
 }
@@ -155,5 +164,5 @@ export function SaveButton({ clip, title, size = "md", primary = false, label = 
 /** Só no iPhone: o "Salvar" abre o menu, e o vídeo vai pra galeria pelo "Salvar vídeo". */
 export function IosSaveHint({ className = "" }: { className?: string }) {
   if (!isIOS()) return null;
-  return <p className={`text-[11px] text-zinc-500 ${className}`}>No iPhone, “Salvar” abre o menu: toque em “Salvar vídeo”.</p>;
+  return <p className={`text-xs text-zinc-400 ${className}`}>No iPhone, “Salvar” abre o menu: toque em “Salvar vídeo”.</p>;
 }

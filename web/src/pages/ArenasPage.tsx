@@ -2,11 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
 import { fetchVenues } from "../api";
 import { AppHeader } from "../components/AppHeader";
-import { CityMeta, DirectoryHero, DirectoryRow, ListSkeleton } from "../components/Directory";
-import { Logo } from "../components/Logo";
+import { ArenaCard, DirectoryHero, ListSkeleton } from "../components/Directory";
 import { paths } from "../routes";
 
-/** /arenas — todas as arenas com loop. */
+/** /arenas: todas as arenas com loop. */
 export function ArenasPage() {
   const venues = useQuery({ queryKey: ["venues"], queryFn: fetchVenues, refetchInterval: 60_000 });
   const list = venues.data?.venues ?? [];
@@ -14,38 +13,19 @@ export function ArenasPage() {
   return (
     <>
       <AppHeader />
-      <main className="mx-auto flex max-w-3xl flex-col gap-6 px-4 pb-10">
-        <DirectoryHero
-          kicker="LOOP · ARENAS"
-          title="Arenas"
-          subtitle={
-            <>
-              Escolha a arena pra ver as quadras e os últimos replays.{" "}
-              <Link to={paths.courts} viewTransition className="font-semibold text-white hover:underline">
-                Ver todas as quadras
-              </Link>
-            </>
-          }
-        />
-        {venues.isPending && <ListSkeleton />}
-        {venues.data && list.length === 0 && <p className="text-zinc-400">Nenhuma arena publicada ainda.</p>}
-        <div className="flex flex-col gap-2">
-          {list.map((v, i) => (
-            <DirectoryRow
-              key={v.key}
-              to={paths.arena(v.key)}
-              brand={v.brand ?? null}
-              title={v.name}
-              meta={<CityMeta city={v.city}>{v.courts === 1 ? "1 quadra" : `${v.courts} quadras`}</CityMeta>}
-              today={v.clips_today}
-              last={v.last_clip_at}
-              delay={i * 40}
-            />
+      <main className="mx-auto flex max-w-5xl flex-col gap-5 px-4 pb-12">
+        <DirectoryHero title="Arenas" subtitle="Escolha a arena onde você jogou." />
+        {venues.isPending && <ListSkeleton rows={2} card />}
+        {venues.isError && !venues.data && <p className="text-zinc-300">Não deu pra carregar as arenas. Tente de novo em instantes.</p>}
+        {venues.data && list.length === 0 && <p className="text-zinc-300">Nenhuma arena publicada ainda.</p>}
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {list.map((v) => (
+            <ArenaCard key={v.key} to={paths.arena(v.key)} photo={v.last_thumb_url} brand={v.brand} name={v.name} city={v.city} courts={v.courts} today={v.clips_today} last={v.last_clip_at} />
           ))}
         </div>
-        <footer className="mt-6 flex justify-center">
-          <Logo iconOnly className="opacity-50" />
-        </footer>
+        <Link to={paths.courts} viewTransition className="flex min-h-11 items-center self-start text-base font-bold text-zinc-300 underline decoration-zinc-600 underline-offset-4 hover:text-white">
+          Ver todas as quadras
+        </Link>
       </main>
     </>
   );

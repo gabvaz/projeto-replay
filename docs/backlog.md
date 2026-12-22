@@ -26,6 +26,18 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
 - [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, zoom (pinça e dois toques), barra de navegação, Cortar + Enviar/Salvar trecho, segurar pra prévia, Enviar/Salvar, autoplay no iPhone.
 
+## Plano da experiência do jogador (22/12, depois de comparar com o Gravaê)
+
+Uma etapa por vez, cada uma publicada só com o ok do dono.
+
+1. **Interface nova, mesmas funções** (branch `feat/interface-nova`): arena e quadra numa tela só, replays grandes, replay mais limpo, troca sem lista vazia. Falta o ok no celular e publicar.
+2. **Voltar ao Loop:** “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
+3. **Compartilhar:** link do jogo pro grupo, vídeo vertical pra Stories, câmera lenta.
+4. **Receita e controle:** patrocinador clicável com relatório, arena com senha.
+5. **Depois:** dois ângulos no mesmo lance; ao vivo no site só pra torneio ou jogo marcado.
+
+Outra melhoria vista no caminho: a foto do replay tem 480 px de largura e agora aparece grande; subir pra ~960 px é no agent (vale pros replays novos).
+
 ## Ideias de produto (da pesquisa de concorrentes, 15/12 — conversar depois)
 
 - Relatório para o patrocinador (visualizações e envios dos replays com o logo, por mês).
