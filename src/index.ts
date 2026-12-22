@@ -3,6 +3,7 @@ import { cors } from "hono/cors";
 import { admin, payloadIssues } from "./admin";
 import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
+import { indexBytes, planTrim, TrimError } from "./mp4";
 import { brandOf } from "./queries";
 import { publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
@@ -136,18 +137,35 @@ const LIVE_STREAM_SQL = `(SELECT json_extract(d.last_payload, '$.live.watch_url'
   LIMIT 1)`;
 const youtubeUrl = (u: string | null | undefined) => Boolean(u && /^https:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//.test(u));
 
+/**
+ * Dias (Brasília) com replay no ar e quantos em cada, do mais novo pro mais antigo: a página abre no dia
+ * mais recente que tem lance (de manhã ou depois da meia-noite, "hoje" ainda está vazio) e só oferece
+ * dias que têm o que ver. `where` é fixo no código, com um único parâmetro.
+ */
+async function replayDays(c: Context<Env>, where: string, id: string): Promise<{ date: string; count: number }[]> {
+  const { results } = await c.env.DB.prepare(
+    `SELECT strftime('%Y-%m-%d', cl.created_at, '-3 hours') AS date, COUNT(*) AS count
+     FROM clips cl
+     WHERE ${where} AND cl.status = 'ready' AND cl.expires_at > datetime('now') AND cl.created_at >= datetime('now', ?)
+     GROUP BY date ORDER BY date DESC`,
+  )
+    .bind(id, `-${retentionDays(c.env) + 1} days`)
+    .all<{ date: string; count: number }>();
+  return results;
+}
+
 app.get("/api/courts/:key", async (c) => {
   const court = await c.env.DB.prepare(
-    `SELECT co.public_key AS key, co.name, v.id AS venue_id, v.name AS venue_name,
+    `SELECT co.id, co.public_key AS key, co.name, v.id AS venue_id, v.name AS venue_name,
             v.public_key AS venue_key, v.public_name, v.brand_color, v.logo_key,
             ${COURT_LIVE_SQL} AS live,
-            (SELECT COUNT(*) FROM courts c2 WHERE c2.venue_id = co.venue_id) AS courts_count,
             ${LIVE_STREAM_SQL} AS live_url
      FROM courts co JOIN venues v ON v.id = co.venue_id
      WHERE co.public_key = ?`,
   )
     .bind(c.req.param("key"))
     .first<{
+      id: string;
       key: string;
       name: string;
       venue_id: string;
@@ -157,7 +175,6 @@ app.get("/api/courts/:key", async (c) => {
       brand_color: string | null;
       logo_key: string | null;
       live: number;
-      courts_count: number;
       live_url: string | null;
     }>();
 
@@ -169,6 +186,13 @@ app.get("/api/courts/:key", async (c) => {
     brand_color: court.brand_color,
     logo_key: court.logo_key,
   });
+  const [siblings, days, sponsors] = await Promise.all([
+    c.env.DB.prepare("SELECT public_key AS key, name FROM courts WHERE venue_id = ? ORDER BY name")
+      .bind(court.venue_id)
+      .all<{ key: string; name: string }>(),
+    replayDays(c, "cl.court_id = ?", court.id),
+    publicSponsors(c.env.DB, court.venue_id),
+  ]);
   return c.json({
     key: court.key,
     name: court.name,
@@ -176,9 +200,12 @@ app.get("/api/courts/:key", async (c) => {
     venue_key: court.venue_key,
     brand,
     live: Boolean(court.live),
-    courts_count: court.courts_count,
+    courts_count: siblings.results.length,
+    /** Quadras da mesma arena (trocar de quadra sem voltar). */
+    courts: siblings.results,
+    days,
     live_stream: youtubeUrl(court.live_url) ? { watch_url: court.live_url! } : null,
-    sponsors: await publicSponsors(c.env.DB, court.venue_id),
+    sponsors,
     retention_days: retentionDays(c.env),
     today: todayBrt(),
   });
@@ -291,7 +318,7 @@ app.get("/api/venues/:key", async (c) => {
   if (!venue) return c.json({ error: "venue_not_found" }, 404);
 
   const dayStart = brtDayStartUtc(todayBrt());
-  const [{ results: courts }, { results: latest }] = await Promise.all([
+  const [{ results: courts }, { results: latest }, days] = await Promise.all([
     c.env.DB.prepare(
       `SELECT co.public_key AS key, co.name,
          (SELECT COUNT(*) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready'
@@ -320,6 +347,7 @@ app.get("/api/venues/:key", async (c) => {
     )
       .bind(venue.id)
       .all<{ id: string; thumb_key: string | null } & Record<string, unknown>>(),
+    replayDays(c, "cl.court_id IN (SELECT id FROM courts WHERE venue_id = ?)", venue.id),
   ]);
 
   const brand = brandOf(venue);
@@ -340,6 +368,7 @@ app.get("/api/venues/:key", async (c) => {
     }),
     sponsors: await publicSponsors(c.env.DB, venue.id),
     latest: latest.map(({ thumb_key, ...clip }) => ({ ...clip, ...clipUrls(clip.id, thumb_key) })),
+    days,
     retention_days: retentionDays(c.env),
     today: todayBrt(),
   });
@@ -711,7 +740,56 @@ app.get("/clips/:clipId/thumb.jpg", async (c) => {
   return new Response(object.body, { headers });
 });
 
-/** Stream / download do vídeo (bucket permanece privado). */
+/** Índice do vídeo: quase sempre cabe nos primeiros 64 KB; acima do teto não é clipe nosso. */
+const INDEX_PROBE = 64 * 1024;
+const INDEX_MAX = 4 * 1024 * 1024;
+
+/** `/clips/:id?start=&end=` — só o trecho pedido (segundos), sem recodificar. Ver src/mp4.ts. */
+async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, asDownload: boolean): Promise<Response> {
+  const start = Number(c.req.query("start"));
+  const end = Number(c.req.query("end"));
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return c.json({ error: "invalid_range" }, 400);
+
+  const read = async (length: number) => {
+    const o = await c.env.CLIPS.get(clip.object_key, { range: { offset: 0, length } });
+    return o ? new Uint8Array(await o.arrayBuffer()) : null;
+  };
+  let head = await read(INDEX_PROBE);
+  if (!head) return c.json({ error: "object_missing" }, 404);
+
+  let plan;
+  try {
+    const size = indexBytes(head);
+    if (size === null || size > INDEX_MAX) throw new TrimError("índice fora do começo do arquivo");
+    if (size > head.length) head = (await read(size)) ?? head;
+    plan = planTrim(head, start, end);
+  } catch (err) {
+    // RangeError = índice truncado/corrompido lido além do fim
+    if (!(err instanceof TrimError || err instanceof RangeError)) throw err;
+    console.warn(`corte recusado ${clip.id}: ${err.message}`);
+    return c.json({ error: "trim_unsupported" }, 422);
+  }
+
+  const part = await c.env.CLIPS.get(clip.object_key, { range: { offset: plan.from, length: plan.to - plan.from } });
+  if (!part) return c.json({ error: "object_missing" }, 404);
+
+  const { readable, writable } = new FixedLengthStream(plan.head.length + plan.to - plan.from);
+  const send = async () => {
+    const w = writable.getWriter();
+    await w.write(plan.head);
+    w.releaseLock();
+    await part.body.pipeTo(writable);
+  };
+  // quem cancela o download derruba o envio: não é erro
+  c.executionCtx.waitUntil(send().catch(() => {}));
+  if (asDownload) c.executionCtx.waitUntil(recordEvent(c, clip, "download"));
+
+  const headers = new Headers({ "content-type": "video/mp4", "cache-control": "private, max-age=60" });
+  if (asDownload) headers.set("content-disposition", `attachment; filename="replay-${clip.id}-trecho.mp4"`);
+  return new Response(readable, { headers });
+}
+
+/** Stream / download do vídeo (bucket permanece privado). Com `start`/`end`, só o trecho. */
 app.get("/clips/:clipId", async (c) => {
   const clipId = c.req.param("clipId");
   const asDownload = c.req.query("download") === "1";
@@ -726,6 +804,7 @@ app.get("/clips/:clipId", async (c) => {
 
   if (!clip) return c.json({ error: "clip_not_found" }, 404);
   if (clip.status !== "ready") return c.json({ error: "clip_not_ready" }, 409);
+  if (c.req.query("start") !== undefined || c.req.query("end") !== undefined) return serveTrim(c, clip, asDownload);
 
   const object = await c.env.CLIPS.get(clip.object_key, {
     range: c.req.raw.headers,

@@ -15,14 +15,30 @@ export const isIOS = () =>
   typeof navigator !== "undefined" &&
   (/iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
 
-type ClipRef = { id: string; play_url: string; download_url: string };
+/** O aparelho manda arquivo de vídeo pelo menu de compartilhar? (Computador quase nunca.) */
+export const canShareVideo = () =>
+  typeof navigator !== "undefined" &&
+  typeof navigator.canShare === "function" &&
+  navigator.canShare({ files: [new File([], "replay.mp4", { type: "video/mp4" })] });
+
+export type ClipRef = { id: string; play_url: string; download_url: string };
 type State = "idle" | "loading" | "tap-again" | "done";
 type Size = "md" | "lg";
 
-const base = "flex flex-1 items-center justify-center gap-2 rounded-2xl font-bold transition active:scale-[0.98] disabled:opacity-70";
-const sizes: Record<Size, string> = { md: "px-3 py-2.5 text-sm", lg: "px-4 py-3.5 text-base" };
+const base = "flex flex-1 touch-manipulation items-center justify-center gap-2 rounded-2xl font-bold transition active:scale-[0.98] disabled:opacity-70";
+const sizes: Record<Size, string> = { md: "px-3 py-2.5 text-sm", lg: "px-3 py-3.5 text-base whitespace-nowrap narrow:gap-1.5 narrow:px-1.5 narrow:text-sm short:py-2.5" };
 const primaryCls = "bg-white text-ink hover:bg-nevoa";
 const secondaryCls = "border border-line bg-surface-2 text-white hover:border-zinc-600";
+
+type ActionProps = {
+  clip: ClipRef;
+  title: string;
+  size?: Size;
+  primary?: boolean;
+  label?: string;
+  /** Celular deitado: só o ícone (o nome continua pro leitor de tela), pra sobrar largura pra barra do vídeo. */
+  tight?: boolean;
+};
 
 /** Baixa o vídeo uma vez e abre o menu de compartilhar com o arquivo. */
 function useShareFile(clip: ClipRef, title: string) {
@@ -75,7 +91,7 @@ function useShareFile(clip: ClipRef, title: string) {
 }
 
 /** Enviar o arquivo do replay (WhatsApp, Instagram…). */
-export function SendButton({ clip, title, size = "md", primary = true }: { clip: ClipRef; title: string; size?: Size; primary?: boolean }) {
+export function SendButton({ clip, title, size = "md", primary = true, label = "Enviar", tight = false }: ActionProps) {
   const { state, setState, run } = useShareFile(clip, title);
   const pageUrl = `${location.origin}/replay/${clip.id}`;
 
@@ -92,7 +108,7 @@ export function SendButton({ clip, title, size = "md", primary = true }: { clip:
     if (ok) sendEvent(clip.id, "share");
   }
 
-  const text = { idle: "Enviar", loading: "Preparando…", "tap-again": "Toque pra enviar", done: "Link copiado" }[state];
+  const text = { idle: label, loading: "Preparando…", "tap-again": "Toque pra enviar", done: "Link copiado" }[state];
   const Icon = { idle: Send, loading: Loader2, "tap-again": Send, done: Check }[state];
   return (
     <button
@@ -101,24 +117,24 @@ export function SendButton({ clip, title, size = "md", primary = true }: { clip:
       disabled={state === "loading"}
       className={`${base} ${sizes[size]} ${primary || state === "tap-again" ? primaryCls : secondaryCls} ${state === "tap-again" ? "animate-pulse" : ""}`}
     >
-      <Icon className={`size-5 ${state === "loading" ? "animate-spin" : ""}`} />
-      {text}
+      <Icon className={`size-5 shrink-0 ${state === "loading" ? "animate-spin" : ""}`} />
+      <span className={tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
     </button>
   );
 }
 
 /** Salvar no celular: download comum; no iPhone, o menu com "Salvar vídeo". */
-export function SaveButton({ clip, title, size = "md" }: { clip: ClipRef; title: string; size?: Size }) {
+export function SaveButton({ clip, title, size = "md", primary = false, label = "Salvar", tight = false }: ActionProps) {
   const { state, run } = useShareFile(clip, title);
   if (!isIOS()) {
     return (
-      <a href={clip.download_url} download className={`${base} ${sizes[size]} ${secondaryCls}`}>
-        <Download className="size-5" />
-        Salvar
+      <a href={clip.download_url} download className={`${base} ${sizes[size]} ${primary ? primaryCls : secondaryCls}`}>
+        <Download className="size-5 shrink-0" />
+        <span className={tight ? "short:sr-only" : ""}>{label}</span>
       </a>
     );
   }
-  const text = { idle: "Salvar", loading: "Preparando…", "tap-again": "Toque pra salvar", done: "Salvar" }[state];
+  const text = { idle: label, loading: "Preparando…", "tap-again": "Toque pra salvar", done: label }[state];
   return (
     <button
       type="button"
@@ -130,8 +146,8 @@ export function SaveButton({ clip, title, size = "md" }: { clip: ClipRef; title:
       disabled={state === "loading"}
       className={`${base} ${sizes[size]} ${state === "tap-again" ? `${primaryCls} animate-pulse` : secondaryCls}`}
     >
-      {state === "loading" ? <Loader2 className="size-5 animate-spin" /> : <Download className="size-5" />}
-      {text}
+      {state === "loading" ? <Loader2 className="size-5 shrink-0 animate-spin" /> : <Download className="size-5 shrink-0" />}
+      <span className={tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
     </button>
   );
 }
@@ -140,131 +156,4 @@ export function SaveButton({ clip, title, size = "md" }: { clip: ClipRef; title:
 export function IosSaveHint({ className = "" }: { className?: string }) {
   if (!isIOS()) return null;
   return <p className={`text-[11px] text-zinc-500 ${className}`}>No iPhone, “Salvar” abre o menu: toque em “Salvar vídeo”.</p>;
-}
-
-/* ------------------------------------------------------------ vários de uma vez */
-
-/** Máximo por envio: o menu de compartilhar segura bem até uns 10 vídeos (~3 MB cada). */
-export const MULTI_MAX = 10;
-
-type MultiState = { kind: "idle" } | { kind: "loading"; done: number; total: number } | { kind: "tap-again" } | { kind: "done"; text: string };
-
-/**
- * Enviar/Salvar vários replays (modo "Selecionar" da quadra). Baixa os arquivos um a um (com progresso)
- * e abre o menu de compartilhar com todos — no iPhone o menu tem "Salvar N vídeos". Sem menu de
- * arquivos: Enviar copia os links; Salvar baixa um por um.
- */
-export function MultiActions({ clips, title, onDone }: { clips: ClipRef[]; title: string; onDone: () => void }) {
-  const [state, setState] = useState<MultiState>({ kind: "idle" });
-  const files = useRef<{ key: string; list: File[] } | null>(null);
-  const key = clips.map((c) => c.id).join(",");
-  const ios = isIOS();
-  const canFiles = typeof navigator !== "undefined" && typeof navigator.canShare === "function";
-
-  async function prepare(src: "play" | "download"): Promise<File[]> {
-    if (files.current?.key === `${src}:${key}`) return files.current.list;
-    const list: File[] = [];
-    for (const [i, c] of clips.entries()) {
-      setState({ kind: "loading", done: i, total: clips.length });
-      const blob = await (await fetch(src === "play" ? c.play_url : c.download_url)).blob();
-      list.push(new File([blob], `replay-${c.id}.mp4`, { type: "video/mp4" }));
-    }
-    files.current = { key: `${src}:${key}`, list };
-    return list;
-  }
-
-  async function shareAll(src: "play" | "download"): Promise<boolean> {
-    try {
-      const list = await prepare(src);
-      if (!navigator.canShare({ files: list })) return false;
-      await navigator.share({ files: list, title });
-      return true;
-    } catch (err) {
-      const name = (err as DOMException)?.name;
-      if (name === "NotAllowedError") setState({ kind: "tap-again" });
-      else if (name !== "AbortError") {
-        console.warn("compartilhar vários falhou", err);
-        setState({ kind: "idle" });
-      } else setState({ kind: "idle" });
-      throw err;
-    }
-  }
-
-  async function send() {
-    if (!clips.length) return;
-    try {
-      if (canFiles && (await shareAll("play"))) {
-        clips.forEach((c) => sendEvent(c.id, "share"));
-        setState({ kind: "idle" });
-        onDone();
-        return;
-      }
-    } catch {
-      return;
-    }
-    const links = clips.map((c) => `${location.origin}/replay/${c.id}`).join("\n");
-    if (typeof navigator.share === "function") {
-      await navigator.share({ text: links, title }).catch(() => {});
-    } else {
-      await navigator.clipboard.writeText(links);
-      setState({ kind: "done", text: "Links copiados" });
-      setTimeout(() => setState({ kind: "idle" }), 2000);
-    }
-  }
-
-  async function save() {
-    if (!clips.length) return;
-    if (ios && canFiles) {
-      try {
-        if (await shareAll("download")) {
-          setState({ kind: "idle" });
-          onDone();
-        }
-      } catch {
-        /* estado já tratado */
-      }
-      return;
-    }
-    // computador/Android: um download por vídeo (o navegador pode pedir pra permitir vários)
-    for (const [i, c] of clips.entries()) {
-      setState({ kind: "loading", done: i, total: clips.length });
-      const a = document.createElement("a");
-      a.href = c.download_url;
-      a.download = `replay-${c.id}.mp4`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      await new Promise((r) => setTimeout(r, 600));
-    }
-    setState({ kind: "idle" });
-    onDone();
-  }
-
-  const loading = state.kind === "loading";
-  const label =
-    state.kind === "loading"
-      ? `Preparando ${state.done + 1}/${state.total}…`
-      : state.kind === "tap-again"
-        ? "Toque pra enviar"
-        : state.kind === "done"
-          ? state.text
-          : null;
-  const none = clips.length === 0;
-  return (
-    <div className="flex gap-2">
-      <button
-        type="button"
-        onClick={() => void send()}
-        disabled={none || loading}
-        className={`${base} ${sizes.lg} ${primaryCls} ${state.kind === "tap-again" ? "animate-pulse" : ""}`}
-      >
-        {loading ? <Loader2 className="size-5 animate-spin" /> : state.kind === "done" ? <Check className="size-5" /> : <Send className="size-5" />}
-        {label ?? "Enviar"}
-      </button>
-      <button type="button" onClick={() => void save()} disabled={none || loading} className={`${base} ${sizes.lg} ${secondaryCls}`}>
-        <Download className="size-5" />
-        Salvar
-      </button>
-    </div>
-  );
 }

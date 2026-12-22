@@ -26,12 +26,12 @@ export function LatestClip({ clip, title }: { clip: ClipSummary; title: string }
   const thumb = (
     <Link
       to={to}
-      state={{ thumb: clip.thumb_url, aspect: clip.aspect }}
+      state={{ thumb: clip.thumb_url, aspect: clip.aspect, inApp: true }}
       viewTransition
       aria-label={`Assistir o replay das ${clip.time_local}`}
       className={`group relative block shrink-0 overflow-hidden bg-surface-2 ${wide ? "aspect-video w-full" : "aspect-[9/16] w-[38%] self-stretch sm:w-48"}`}
     >
-      <ClipThumb clip={clip} transitioning={transitioning} />
+      <ClipThumb clip={clip} transitioning={transitioning} frame={wide ? "wide" : "tall"} />
       <span className="absolute inset-0 flex items-center justify-center">
         <span className="flex size-12 items-center justify-center rounded-full bg-white/90 text-ink shadow-[0_10px_30px_-8px_rgb(0_0_0/0.6)] transition group-active:scale-95">
           <Play className="size-5 translate-x-px fill-current" />

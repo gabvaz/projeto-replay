@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+/* celular deitado: pouca altura, os controles do replay ficam numa linha só */
+@custom-variant short (@media (max-height: 480px));
+/* celular estreito (iPhone SE antigo): botões menores pra caberem lado a lado */
+@custom-variant narrow (@media (max-width: 359px));
+
 @theme {
   --color-ink: #111214;
   --color-paper: #f5f3f0;

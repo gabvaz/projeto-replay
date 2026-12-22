@@ -1,0 +1,68 @@
+// Corte do replay sem recodificar (src/mp4.ts). A amostra tem o que os clipes da Pi podem ter: vídeo com
+// B-frames, quadro-chave a cada 1 s e som AAC. (Quadro a quadro contra o original: conferido com ffmpeg em 22/12.)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { durationOf, indexBytes, planTrim, TrimError } from "../src/mp4.ts";
+
+const file = new Uint8Array(readFileSync(path.join(import.meta.dirname, "fixtures", "replay.mp4")));
+const head = file.slice(0, indexBytes(file));
+const cut = (s, e) => {
+  const p = planTrim(head, s, e);
+  return { p, out: new Uint8Array(Buffer.concat([p.head, file.slice(p.from, p.to)])) };
+};
+
+/** Caixas de um nível: [{type, body, end}]. */
+function boxes(b, start = 0, end = b.length) {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  const out = [];
+  for (let p = start; p + 8 <= end; p += v.getUint32(p)) out.push({ type: Buffer.from(b.slice(p + 4, p + 8)).toString(), body: p + 8, end: p + v.getUint32(p) });
+  return out;
+}
+const find = (b, box, ...types) => types.reduce((x, t) => boxes(b, x.body, x.end).find((y) => y.type === t), box);
+
+test("índice no começo do arquivo e duração", () => {
+  assert.ok(head.length < file.length);
+  assert.ok(Math.abs(durationOf(head) - 6) < 0.1);
+  assert.equal(indexBytes(file.slice(head.length)), null, "sem índice no começo");
+});
+
+test("o trecho sai com a duração pedida, menor que o original e com as caixas fechando no tamanho", () => {
+  const { p, out } = cut(2.35, 4.5);
+  assert.ok(Math.abs(durationOf(out.slice(0, indexBytes(out))) - 2.15) < 0.01);
+  assert.ok(out.length < file.length * 0.6, `${out.length} de ${file.length}`);
+  const top = boxes(out);
+  assert.deepEqual(top.map((x) => x.type), ["ftyp", "moov", "mdat"]);
+  assert.equal(top.at(-1).end, out.length);
+  assert.equal(p.start, 2.35);
+});
+
+test("começa num quadro-chave e cada quadro aponta pros mesmos bytes do original", () => {
+  const { p, out } = cut(2.35, 4.5);
+  const moov = boxes(out).find((x) => x.type === "moov");
+  const mdat = boxes(out).find((x) => x.type === "mdat");
+  const traks = boxes(out, moov.body, moov.end).filter((x) => x.type === "trak");
+  assert.equal(traks.length, 2, "vídeo e som");
+  const v = new DataView(out.buffer, out.byteOffset);
+  for (const t of traks) {
+    const stbl = find(out, t, "mdia", "minf", "stbl");
+    const stss = find(out, stbl, "stss");
+    if (stss) assert.equal(v.getUint32(stss.body + 8), 1, "1º quadro é quadro-chave");
+    const stco = find(out, stbl, "stco");
+    for (let i = 0; i < v.getUint32(stco.body + 4); i++) {
+      const at = v.getUint32(stco.body + 8 + i * 4);
+      assert.ok(at >= mdat.body && at < mdat.end, "bloco dentro do mdat");
+      const orig = at - mdat.body + p.from;
+      assert.deepEqual(out.slice(at, at + 16), file.slice(orig, orig + 16));
+    }
+  }
+});
+
+test("pedido fora do vídeo é aparado; trecho vazio e arquivo estranho são recusados", () => {
+  assert.ok(Math.abs(cut(4, 99).p.end - durationOf(head)) < 0.001);
+  assert.throws(() => planTrim(head, 5, 5.1), TrimError);
+  assert.throws(() => planTrim(head, 50, 60), TrimError);
+  assert.throws(() => planTrim(new Uint8Array(64), 0, 5), TrimError);
+  assert.throws(() => planTrim(head.slice(0, head.length - 200), 0, 5), TrimError);
+});

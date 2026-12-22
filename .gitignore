@@ -19,3 +19,4 @@ src/generated/
 # saída local do arduino-cli (o binário que vai no deploy fica em firmware/button/dist)
 firmware/button/build/
 !firmware/button/dist/
+!tests/fixtures/*.mp4

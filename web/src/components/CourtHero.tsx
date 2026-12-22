@@ -4,8 +4,8 @@ import { BrandLogo, type Brand } from "../shared/brand";
 import { RecDot } from "./Logo";
 
 type Props = {
-  /** Linha de cima (arena, ou "4 quadras" na página da arena). */
-  venueName?: string;
+  /** Linha de cima (arena, ou "4 quadras" na página da arena). null = sem linha (o "voltar" já diz a arena). */
+  venueName?: string | null;
   venueHref?: string | null;
   courtName?: string;
   brand?: Brand;
@@ -23,16 +23,18 @@ export function CourtHero({ venueName, venueHref, courtName, brand, live, liveLa
     <section className="animate-rise-in flex items-center gap-3 pt-1">
       <BrandLogo brand={brand} className="size-12" />
       <div className="min-w-0 flex-1">
-        <p className="font-mono flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-zinc-400">
-          <MapPin className="size-3.5 shrink-0 text-cimento" />
-          {venueHref && venueName ? (
-            <Link to={venueHref} viewTransition className="truncate hover:text-white">
-              {venueLabel}
-            </Link>
-          ) : (
-            <span className="truncate">{venueLabel}</span>
-          )}
-        </p>
+        {venueName !== null && (
+          <p className="font-mono flex items-center gap-1.5 text-[11px] font-medium tracking-wider text-zinc-400">
+            <MapPin className="size-3.5 shrink-0 text-cimento" />
+            {venueHref && venueName ? (
+              <Link to={venueHref} viewTransition className="truncate hover:text-white">
+                {venueLabel}
+              </Link>
+            ) : (
+              <span className="truncate">{venueLabel}</span>
+            )}
+          </p>
+        )}
         <h1 className="font-display mt-0.5 text-4xl leading-none break-words sm:text-5xl">
           {courtName ? (
             <>

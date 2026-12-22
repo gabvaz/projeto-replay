@@ -1,37 +1,29 @@
-import { SponsorStrip } from "../components/SponsorStrip";
 import { useQuery } from "@tanstack/react-query";
-import { CheckSquare, ExternalLink, SearchX, X } from "lucide-react";
+import { ExternalLink, SearchX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, Navigate, useLocation, useParams, useSearchParams } from "react-router";
-import { fetchClips, fetchCourt, NotFoundError, type ClipSummary } from "../api";
+import { Link, Navigate, useLocation, useParams } from "react-router";
+import { dayWord, fetchClips, fetchCourt, isFresh, NotFoundError, type ClipSummary } from "../api";
 import { AppHeader } from "../components/AppHeader";
-import { IosSaveHint, MULTI_MAX, MultiActions } from "../components/ClipActions";
 import { CourtHero } from "../components/CourtHero";
+import { DayChips, useDay } from "../components/DayChips";
 import { EmptyState } from "../components/EmptyState";
-import { HourGroup } from "../components/HourGroup";
+import { HourBar } from "../components/HourBar";
+import { frameOf, groupByHour, HourGroup } from "../components/HourGroup";
 import { LatestClip } from "../components/LatestClip";
 import { LiveEmbed, youtubeId } from "../components/LiveEmbed";
 import { RecDot } from "../components/Logo";
-import { GallerySkeleton, LatestSkeleton } from "../components/Skeletons";
-import { TimeBar } from "../components/TimeBar";
+import { GallerySkeleton } from "../components/Skeletons";
+import { SponsorStrip } from "../components/SponsorStrip";
 import { Toast } from "../components/Toast";
 import { paths } from "../routes";
+import { useScrollMemory } from "../scroll";
+import { seenClips } from "../seen";
 import { BrandLogo, BrandScope } from "../shared/brand";
 
 const POLL_MS = 15_000;
 const TOAST_MS = 4_000;
-
-function groupByHour(clips: ClipSummary[]): { hour: number; clips: ClipSummary[] }[] {
-  const groups = new Map<number, ClipSummary[]>();
-  for (const clip of clips) {
-    const list = groups.get(clip.hour) ?? [];
-    list.push(clip);
-    groups.set(clip.hour, list);
-  }
-  return [...groups.entries()]
-    .sort(([a], [b]) => b - a)
-    .map(([hour, list]) => ({ hour, clips: list }));
-}
+/** O último lance ganha destaque no topo só enquanto é "o que acabou de acontecer"; depois, está na lista. */
+const JUST_NOW_MIN = 30;
 
 /** Avisa quando o poll traz clip que não estava na lista anterior. */
 function useNewClipToast(clips: ClipSummary[] | undefined, date: string | undefined) {
@@ -56,15 +48,17 @@ function useNewClipToast(clips: ClipSummary[] | undefined, date: string | undefi
 
 /** /arenas/:arena/:court — replays de uma quadra. */
 export function CourtPage() {
-  const { arena = "", court: key = "" } = useParams();
-  const [params, setParams] = useSearchParams();
+  const { arena = "", court = "" } = useParams();
+  return <CourtReplays key={court} arena={arena} courtKey={court} />;
+}
+
+function CourtReplays({ arena, courtKey: key }: { arena: string; courtKey: string }) {
   const { search } = useLocation();
 
   // a cada 30 s: câmera ligada e live no YouTube aparecem/somem sem recarregar
   const court = useQuery({ queryKey: ["court", key], queryFn: () => fetchCourt(key), refetchInterval: 30_000 });
   const today = court.data?.today;
-  const date = params.get("d") ?? today;
-  const isToday = date === today;
+  const { date, isToday, setDay, freshToday } = useDay(today, court.data?.days);
 
   const clips = useQuery({
     queryKey: ["clips", key, date],
@@ -74,40 +68,8 @@ export function CourtPage() {
   });
 
   const [toast, dismissToast] = useNewClipToast(clips.data?.clips, date);
-
-  // "Selecionar": marcar vários replays e enviar/salvar de uma vez
-  const [selecting, setSelecting] = useState(false);
-  const [picked, setPicked] = useState<string[]>([]);
-  const [limitNote, setLimitNote] = useState(false);
-  useEffect(() => {
-    setSelecting(false);
-    setPicked([]);
-  }, [date]);
-  const toggle = (id: string) =>
-    setPicked((p) => {
-      if (p.includes(id)) return p.filter((x) => x !== id);
-      if (p.length >= MULTI_MAX) {
-        setLimitNote(true);
-        setTimeout(() => setLimitNote(false), 2500);
-        return p;
-      }
-      return [...p, id];
-    });
-  const [tip, setTip] = useState(() => {
-    try {
-      return !localStorage.getItem("loop-tip-preview");
-    } catch {
-      return false;
-    }
-  });
-  const closeTip = () => {
-    setTip(false);
-    try {
-      localStorage.setItem("loop-tip-preview", "1");
-    } catch {
-      /* modo privado */
-    }
-  };
+  const [seen] = useState(seenClips);
+  useScrollMemory(Boolean(clips.data));
 
   // Quadra existe mas a arena do endereço está errada → URL certa.
   const venueKey = court.data?.venue_key;
@@ -138,13 +100,10 @@ export function CourtPage() {
   }
 
   const list = clips.data?.clips ?? [];
-  // hoje: o mais recente vai no topo, com Enviar/Salvar; o resto fica na grade por hora.
-  // Selecionando, ele volta pra grade (dá pra marcar junto).
-  const featured = isToday && !selecting ? list[0] : undefined;
+  // acabou de sair: vai no topo, com Enviar/Salvar ali mesmo; o resto fica na grade por hora.
+  const featured = list[0] && isFresh(list[0].time_local, isToday, JUST_NOW_MIN) ? list[0] : undefined;
   const groups = groupByHour(featured ? list.slice(1) : list);
-  const pickedSet = new Set(picked);
-  const pickedClips = list.filter((x) => pickedSet.has(x.id));
-  const shareTitle = `loop · ${court.data?.venue_name ?? ""} · ${court.data?.name ?? ""}`;
+  const frame = frameOf(list);
   const c = court.data;
   // arena de uma quadra só: a página da arena pula pra cá, então "voltar" pra ela não faz sentido
   const backTo = venueKey && (c?.courts_count ?? 2) > 1 ? paths.arena(venueKey) : undefined;
@@ -153,21 +112,40 @@ export function CourtPage() {
     <BrandScope color={c?.brand?.color}>
       <AppHeader backTo={backTo} backLabel={c?.venue_name} right={<BrandLogo brand={c?.brand} className="size-9" />} />
       <Toast
-        message={toast}
+        message={toast ?? (freshToday ? "Saiu um lance novo hoje. Toque pra ver." : null)}
         onClick={() => {
-          dismissToast();
+          if (toast) dismissToast();
+          else if (today) setDay(today);
           window.scrollTo({ top: 0, behavior: "smooth" });
         }}
       />
       <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 pb-10">
         <CourtHero
-          venueName={c?.venue_name}
-          venueHref={backTo ?? null}
+          venueName={backTo ? null : c?.venue_name}
           courtName={c?.name}
           live={c?.live && isToday}
           count={clips.data ? list.length : undefined}
-          countLabel={isToday ? "hoje" : "neste dia"}
+          countLabel={date ? dayWord(date) : ""}
         />
+
+        {/* leu o QR errado ou jogou em mais de uma: troca de quadra sem voltar */}
+        {venueKey && (c?.courts?.length ?? 0) > 1 && (
+          <nav aria-label="Trocar de quadra" className="no-scrollbar -mx-4 flex gap-1 overflow-x-auto border-b border-line px-4">
+            {c!.courts!.map((co) => (
+              <Link
+                key={co.key}
+                to={paths.court(venueKey, co.key)}
+                replace
+                aria-current={co.key === key ? "page" : undefined}
+                className={`-mb-px flex min-h-11 shrink-0 items-center border-b-2 px-3 text-sm font-bold transition ${
+                  co.key === key ? "border-white text-white" : "border-transparent text-zinc-400 hover:text-white"
+                }`}
+              >
+                {co.name}
+              </Link>
+            ))}
+          </nav>
+        )}
 
         {c?.live_stream && youtubeId(c.live_stream.watch_url) && <LiveEmbed url={c.live_stream.watch_url} title={c.name} />}
         {c?.live_stream && !youtubeId(c.live_stream.watch_url) && (
@@ -189,58 +167,19 @@ export function CourtPage() {
         )}
 
         {featured && <LatestClip key={featured.id} clip={featured} title={`loop · ${c?.venue_name ?? ""} · ${c?.name ?? ""}`} />}
-        {!params.get("d") && (clips.isPending || !date) && <LatestSkeleton />}
 
         <SponsorStrip sponsors={c?.sponsors} variant="inline" />
 
-        {today && (
-          <TimeBar
-            today={today}
-            days={c?.retention_days ?? 7}
-            date={date!}
-            onDate={(d) => {
-              setParams(d === today ? {} : { d }, { replace: true });
-              window.scrollTo({ top: 0 });
-            }}
-            hours={groups.map((g) => ({ hour: g.hour, count: g.clips.length }))}
-            action={
-              list.length > 1 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSelecting((v) => !v);
-                    setPicked([]);
-                  }}
-                  aria-pressed={selecting}
-                  className={`flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-semibold transition ${
-                    selecting ? "bg-white text-ink" : "bg-surface text-zinc-300 hover:text-white"
-                  }`}
-                >
-                  {selecting ? <X className="size-4" /> : <CheckSquare className="size-4" />}
-                  {selecting ? "Cancelar" : "Selecionar"}
-                </button>
-              ) : undefined
-            }
-          />
+        {today && date && (
+          <section aria-label="Procurar o replay" className="flex flex-col gap-3">
+            <h2 className="font-display text-2xl leading-none">Quando foi o lance?</h2>
+            <DayChips today={today} days={c?.days ?? []} date={date} count={clips.data ? list.length : undefined} onDate={setDay} />
+          </section>
         )}
 
-        {selecting ? (
-          <p className="text-sm text-zinc-400">Toque nos replays pra marcar (até {MULTI_MAX}) e envie ou salve todos de uma vez.</p>
-        ) : (
-          tip &&
-          list.length > 1 && (
-            <p className="flex items-center justify-between gap-2 rounded-xl border border-line bg-surface px-3 py-2 text-xs text-zinc-400">
-              <span>
-                <strong className="text-zinc-200">Dica:</strong> segure o dedo num replay pra ver a prévia sem abrir.
-              </span>
-              <button type="button" onClick={closeTip} aria-label="Fechar dica" className="rounded-full p-1 hover:bg-white/10">
-                <X className="size-3.5" />
-              </button>
-            </p>
-          )
-        )}
+        <HourBar hours={groups.map((g) => ({ hour: g.hour, count: g.clips.length }))} />
 
-        {clips.isPending && <GallerySkeleton featured={false} aspect="aspect-[3/4]" />}
+        {clips.isPending && <GallerySkeleton />}
 
         {clips.data && list.length === 0 && <EmptyState isToday={isToday} />}
 
@@ -250,38 +189,16 @@ export function CourtPage() {
             hour={g.hour}
             clips={g.clips}
             isToday={isToday}
-            selection={selecting ? { ids: pickedSet, toggle } : null}
+            frame={frame}
+            seen={seen}
           />
         ))}
 
-        <footer className={`mt-4 text-center text-xs text-zinc-600 ${selecting ? "pb-36" : ""}`}>
-          {isToday && clips.data ? "Atualiza sozinho a cada 15 s · " : ""}
+        <footer className="mt-4 text-center text-xs text-zinc-600">
+          {list.length > 1 ? "Segure o dedo num replay pra ver a prévia · " : ""}
           Os vídeos ficam {c?.retention_days ?? 7} dias no ar
         </footer>
       </main>
-
-      {selecting && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-line bg-ink/90 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
-          <div className="mx-auto flex max-w-3xl flex-col gap-2 px-4 py-3">
-            <p className="text-center text-sm font-semibold">
-              {limitNote
-                ? `No máximo ${MULTI_MAX} de uma vez`
-                : picked.length
-                  ? `${picked.length} ${picked.length === 1 ? "replay selecionado" : "replays selecionados"}`
-                  : "Nenhum replay selecionado"}
-            </p>
-            <MultiActions
-              clips={pickedClips}
-              title={shareTitle}
-              onDone={() => {
-                setSelecting(false);
-                setPicked([]);
-              }}
-            />
-            <IosSaveHint className="text-center" />
-          </div>
-        </div>
-      )}
     </BrandScope>
   );
 }

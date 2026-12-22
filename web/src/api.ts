@@ -11,12 +11,19 @@ export type Court = {
   live?: boolean;
   /** Quantas quadras a arena tem (1 = a página da arena pula direto pra quadra). */
   courts_count?: number;
+  /** Quadras da mesma arena, pra trocar sem voltar. */
+  courts?: { key: string; name: string }[];
+  /** Dias com replay, do mais novo pro mais antigo. */
+  days: DayCount[];
   /** Live no YouTube no ar agora nesta quadra (painel › Pi › Live). */
   live_stream?: { watch_url: string } | null;
   sponsors?: PublicSponsor[];
   retention_days: number;
   today: string;
 };
+
+/** Dia (Brasília) com replay no ar e quantos. */
+export type DayCount = { date: string; count: number };
 
 export type VenueCourt = {
   key: string;
@@ -40,6 +47,8 @@ export type Venue = {
   sponsors?: PublicSponsor[];
   /** Últimos replays de todas as quadras (mais novo primeiro). */
   latest?: ClipSummary[];
+  /** Dias com replay em qualquer quadra, do mais novo pro mais antigo. */
+  days: DayCount[];
   retention_days: number;
   today: string;
 };
@@ -174,6 +183,14 @@ export function nowMinutesBrt(): number {
 
 /** "YYYY-MM-DD" de hoje em Brasília. */
 export const todayBrt = () => new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);
+
+/** "hoje" / "ontem" / "13/12". */
+export function dayWord(date: string): string {
+  const today = todayBrt();
+  if (date === today) return "hoje";
+  if (date === shiftDate(today, -1)) return "ontem";
+  return shortDate(date);
+}
 
 /** Clip de hoje feito há menos de `windowMin` minutos. */
 export function isFresh(timeLocal: string, isToday: boolean, windowMin = 10): boolean {

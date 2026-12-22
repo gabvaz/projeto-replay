@@ -137,7 +137,7 @@ Fuso: Brasília UTC‑3 fixo; "hoje" é BRT.
 | `GET /api/courts` | Todas as quadras públicas |
 | `GET /api/courts/:key` · `/clips?date=` | Quadra e replays do dia |
 | `GET /api/clips/:id` · `POST /api/clips/:id/events` | Detalhe · eventos (view/download/share; IP vira hash com sal diário) |
-| `GET /clips/:id` (`?download=1`) · `/clips/:id/thumb.jpg` | Mídia do R2 |
+| `GET /clips/:id` (`?download=1`) · `/clips/:id/thumb.jpg` | Mídia do R2. Com `?start=&end=` (segundos), só o trecho, **sem recodificar** (`src/mp4.ts`: índice novo + o pedaço contínuo do arquivo; começa no instante exato por edit list). 400 = pedido inválido, 422 = trecho/arquivo que não dá pra cortar |
 | `GET /replay/:id` | Página com OG |
 | `GET /brand/:venueId/logo` · `/acesso/:token` · `/a/:token` | Logo · links de acesso do portal |
 
@@ -158,10 +158,10 @@ Portal (`/portal/*`, sessão da arena): `session`, `me`, `overview`, `courts`, `
 | Rota | Página |
 |---|---|
 | `/` | Home (código da quadra, links) |
-| `/arenas` · `/arenas/:arena` | Arenas · arena: cartões de quadra com a foto do último replay e “ao vivo” real, “Hoje na arena”, patrocinadores, “Como funciona”. Arena de 1 quadra pula direto pra quadra |
+| `/arenas` · `/arenas/:arena` | Arenas · arena, com dois caminhos até o lance: **“Em qual quadra você jogou?”** (cartões com a foto do último replay e “ao vivo” real) e **“Ou procure pela hora”** (dia + hora em todas as quadras juntas, com o nome da quadra no cartão); patrocinadores, “Como funciona”. Arena de 1 quadra pula direto pra quadra |
 | `/quadras` | Todas as quadras |
-| `/arenas/:arena/:quadra` (+ `/qr`) | Quadra: topo compacto com “câmera ligada” real, o replay mais recente com Enviar/Salvar ali mesmo, faixa de patrocínio, barra fixa com o dia, atalhos por hora e **Selecionar** (marca até 10 e envia/salva todos de uma vez: menu de compartilhar com os arquivos; sem ele, Enviar copia os links e Salvar baixa um por um), grade 3:4 com **prévia ao segurar o dedo** (ou parar o mouse em cima: toca mudo no cartão, ~9 s antes do fim) · cartaz QR |
-| `/replay/:id` | Replay em tela cheia: os lances do mesmo dia da quadra numa pilha vertical (arrastar troca de lance; no computador, setas e ↑/↓), o da vez toca sozinho sem som (botão de som se o vídeo tem áudio), toque pausa; o endereço acompanha o lance (`replaceState`). Enviar (arquivo) e Salvar (no iPhone abre o menu com “Salvar vídeo”) sempre à mão. “view” conta depois de 2 s assistindo |
+| `/arenas/:arena/:quadra` (+ `/qr`) | Quadra: abas pra trocar de quadra, **“Quando foi o lance?”** (dias que têm replay, com a contagem) e atalhos por hora fixos no topo. **Abre no dia mais recente que tem replay** (`days` da API; de manhã e depois da meia-noite “hoje” está vazio) e avisa se sair um lance hoje. O mais recente só ganha destaque, com Enviar/Salvar, nos primeiros 30 min. Grade no formato da maioria (16:9 em 2 colunas, 9:16 em 3), selo “visto” (guardado no aparelho, `web/src/seen.ts`), prévia ao segurar o dedo. Voltar do replay cai no mesmo ponto da lista (`web/src/scroll.ts`) · cartaz QR |
+| `/replay/:id` | Replay em tela cheia, em três áreas que não se misturam: topo (voltar, lance anterior/próximo), vídeo e controles. **Vídeo:** arrastar troca de lance do dia; pinça, dois toques ou o botão dão **zoom** (até 5×) e, com zoom, arrastar só move a imagem — a pilha trava (`web/src/player/useZoom.ts`); toque pausa. **Controles:** barra de navegação, tempo, som (se houver), Enviar, Salvar e **Cortar** (`web/src/player/TrimPanel.tsx`: duas pontas, 5/10/15 s finais, o vídeo repete só o trecho; Enviar/Salvar trecho). Começa sem som; computador: ↑/↓ lance, ←/→ 2 s, espaço pausa, Ctrl+roda zoom. O endereço acompanha o lance (`replaceState`). “view” conta depois de 2 s assistindo |
 | `/painel/*` | Admin: arenas, dispositivos, equipamentos, financeiro |
 | `/arena/*` | Portal: quadras, status, clips, faturas, personalizar |
 | `/quadra/:key`, `/q/:key`, `/c/:key`, `/galeria/:key`, `/g/:key`, `/v/:id` | Antigos → redirect (servidor 301 + cliente) |

@@ -6,7 +6,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -210,4 +210,33 @@ test("replay: slot → envio → aparece na página da quadra e toca", async () 
   assert.equal((await play.arrayBuffer()).byteLength, 100);
   const other = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: "quadra-de-outra-arena" } });
   assert.equal(other.status, 404, "quadra fora da arena da Pi é recusada");
+});
+
+test("corte: baixa só o trecho; pedido ruim e arquivo estranho são recusados", async () => {
+  const q2 = ctx.courts[1];
+  const slot = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: q2, aspect: "16:9" } });
+  const mp4 = readFileSync(path.join(root, "tests", "fixtures", "replay.mp4"));
+  const up = await api(slot.json.upload_url, { method: "PUT", token: ctx.device.token, raw: mp4, headers: { "content-type": "video/mp4" } });
+  assert.equal(up.status, 200, up.text);
+  const url = `${BASE}/clips/${slot.json.clip_id}`;
+  const res = await fetch(`${url}?start=2&end=4&download=1`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-disposition"), /trecho\.mp4/);
+  const out = Buffer.from(await res.arrayBuffer());
+  assert.equal(out.length, Number(res.headers.get("content-length") ?? out.length));
+  assert.equal(out.subarray(4, 8).toString(), "ftyp");
+  assert.ok(out.length > 1000 && out.length < mp4.length * 0.6, `${out.length} de ${mp4.length}`);
+  for (const q of ["start=4&end=2", "start=a&end=2", "start=1", "start=-1&end=3"]) assert.equal((await fetch(`${url}?${q}`)).status, 400, q);
+  assert.equal((await fetch(`${url}?start=50&end=60`)).status, 422);
+  // o replay do teste anterior não é um MP4 de verdade
+  const fake = (await api(`/api/courts/${ctx.courts[0]}/clips`)).json.clips[0].id;
+  assert.equal((await fetch(`${BASE}/clips/${fake}?start=1&end=3`)).status, 422);
+});
+
+test("dias com replay e quadras irmãs (achar o lance)", async () => {
+  const q = (await api(`/api/courts/${ctx.courts[1]}`)).json;
+  assert.deepEqual(q.days, [{ date: q.today, count: 1 }]);
+  assert.deepEqual(q.courts.map((c) => c.key).sort(), [...ctx.courts].sort());
+  const v = (await api(`/api/venues/${ctx.venue.public_key}`)).json;
+  assert.deepEqual(v.days, [{ date: v.today, count: 2 }]);
 });

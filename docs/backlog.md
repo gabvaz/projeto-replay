@@ -24,7 +24,7 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
-- [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, segurar pra prévia, Enviar/Salvar de um e de vários, autoplay no iPhone.
+- [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, zoom (pinça e dois toques), barra de navegação, Cortar + Enviar/Salvar trecho, segurar pra prévia, Enviar/Salvar, autoplay no iPhone.
 
 ## Ideias de produto (da pesquisa de concorrentes, 15/12 — conversar depois)
 
