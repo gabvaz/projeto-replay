@@ -1,6 +1,6 @@
 # Backlog — pendências e melhorias
 
-Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado em 16/12/2026 (prioridades decididas com o dono em 15/12).
+Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado em 22/12/2026 (prioridades decididas com o dono em 15/12).
 
 ## Repositório / produção
 
@@ -24,13 +24,13 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
-- [ ] Testar no celular de verdade (Android e iPhone): arrastar no replay em tela cheia, zoom (pinça e dois toques), barra de navegação, Cortar + Enviar/Salvar trecho, segurar pra prévia, Enviar/Salvar, autoplay no iPhone.
+- [ ] Testar no celular de verdade. **Android (S25, 22/12):** arrastar, zoom pelo botão, abrir o Cortar, dia/hora/quadra e “voltar” ok; falta pinça, dois toques, segurar pra prévia, Enviar/Salvar (inteiro e trecho) e o “voltar” fechando só o Cortar. **iPhone:** tudo, com autoplay.
 
 ## Plano da experiência do jogador (22/12, depois de comparar com o Gravaê)
 
 Uma etapa por vez, cada uma publicada só com o ok do dono.
 
-1. **Interface nova, mesmas funções** (branch `feat/interface-nova`): arena e quadra numa tela só, replays grandes, replay mais limpo, troca sem lista vazia. Falta o ok no celular e publicar.
+1. ~~Interface nova, mesmas funções~~: no ar desde 22/12 (versão `15501858`).
 2. **Voltar ao Loop:** “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
 3. **Compartilhar:** link do jogo pro grupo, vídeo vertical pra Stories, câmera lenta.
 4. **Receita e controle:** patrocinador clicável com relatório, arena com senha.
