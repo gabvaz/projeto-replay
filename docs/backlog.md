@@ -1,6 +1,6 @@
 # Backlog — pendências e melhorias
 
-Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado em 22/12/2026 (prioridades decididas com o dono em 15/12).
+Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado em 23/12/2026 (prioridades decididas com o dono em 15/12).
 
 ## Repositório / produção
 
@@ -25,6 +25,14 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
 - [ ] Testar no celular de verdade. **Android (S25, 22/12):** arrastar, zoom pelo botão, abrir o Cortar, dia/hora/quadra e “voltar” ok; falta pinça, dois toques, segurar pra prévia, Enviar/Salvar (inteiro e trecho) e o “voltar” fechando só o Cortar. **iPhone:** tudo, com autoplay.
+
+## Painel do dono da arena
+
+Cada parte só com o ok do dono do produto.
+
+1. ~~Início, logo e vídeo~~: no ar desde 23/12 (versão `7736fe8c`). Falta: criar a conta de dono da Arcoplay, testar com a Pi de verdade e num celular real.
+2. Ao vivo: escolher a quadra e o tempo, iniciar, mandar o link e encerrar (chave do YouTube guardada e protegida).
+3. Replay de teste, pausar câmera, relatório pra patrocinador e aviso quando a arena cair.
 
 ## Plano da experiência do jogador (22/12, depois de comparar com o Gravaê)
 
