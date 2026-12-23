@@ -4,7 +4,7 @@ import { admin, payloadIssues } from "./admin";
 import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
 import { ALL_COURTS, hoursLabel, parseHours } from "./game";
-import { FRAME_PROBE, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "./mp4";
+import { cleanIndex, FRAME_PROBE, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "./mp4";
 import { brandOf } from "./queries";
 import { clipSponsors, publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
@@ -811,10 +811,12 @@ async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, 
     const size = indexBytes(head);
     if (size === null || size > INDEX_MAX) throw new TrimError("índice fora do começo do arquivo");
     if (size > head.length) head = (await read(0, size)) ?? head;
-    // o índice da Pi tem marcas falsas de quadro-chave: confere no próprio quadro antes de começar por ele
+    head = cleanIndex(head) ?? head;
+    const index = head;
+    // e, se sobrou alguma marca falsa de quadro-chave, confere no próprio quadro antes de começar por ele
     const fake = new Set<number>();
     for (;;) {
-      plan = planTrim(head, start, end, slow ? SLOW : 1, fake);
+      plan = planTrim(index, start, end, slow ? SLOW : 1, fake);
       const frame = fake.size < MAX_FAKE_KEYS && (await read(plan.key, FRAME_PROBE));
       if (!frame || isKeyFrame(frame)) break;
       fake.add(plan.key);
@@ -845,6 +847,32 @@ async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, 
   return new Response(readable, { headers });
 }
 
+/** O pedaço `[offset, offset+length)` do arquivo com o começo trocado por `head` (mesmo tamanho do original). */
+function withHead(c: Context<Env>, body: ReadableStream<Uint8Array>, offset: number, length: number, head: Uint8Array): ReadableStream {
+  const { readable, writable } = new FixedLengthStream(length);
+  const send = async () => {
+    const r = body.getReader();
+    const w = writable.getWriter();
+    try {
+      for (let at = offset; at < head.length; ) {
+        const { done, value } = await r.read();
+        if (done) break;
+        const chunk = value.slice();
+        chunk.set(head.subarray(at, at + chunk.length));
+        await w.write(chunk);
+        at += chunk.length;
+      }
+    } finally {
+      r.releaseLock();
+      w.releaseLock();
+    }
+    await body.pipeTo(writable);
+  };
+  // quem fecha o vídeo no meio derruba o envio: não é erro
+  c.executionCtx.waitUntil(send().catch(() => body.cancel().catch(() => {})));
+  return readable;
+}
+
 /** Stream / download do vídeo (bucket permanece privado). Com `start`/`end`, só o trecho. */
 app.get("/clips/:clipId", async (c) => {
   const clipId = c.req.param("clipId");
@@ -862,10 +890,17 @@ app.get("/clips/:clipId", async (c) => {
   if (clip.status !== "ready") return c.json({ error: "clip_not_ready" }, 409);
   if (c.req.query("start") !== undefined || c.req.query("end") !== undefined) return serveTrim(c, clip, asDownload);
 
-  const object = await c.env.CLIPS.get(clip.object_key, {
-    range: c.req.raw.headers,
-    onlyIf: c.req.raw.headers,
-  });
+  // o índice (começo do arquivo) sai sem as marcas falsas de quadro-chave do chip da Pi; lido junto, sem atrasar o play
+  const from = /^bytes=(\d+)-/.exec(c.req.header("range") ?? "bytes=0-")?.[1];
+  const wantsIndex = c.req.method !== "HEAD" && from !== undefined && Number(from) < INDEX_PROBE;
+  const [object, head] = await Promise.all([
+    c.env.CLIPS.get(clip.object_key, { range: c.req.raw.headers, onlyIf: c.req.raw.headers }),
+    wantsIndex
+      ? c.env.CLIPS.get(clip.object_key, { range: { offset: 0, length: INDEX_PROBE } })
+          .then(async (o) => o && cleanIndex(new Uint8Array(await o.arrayBuffer())))
+          .catch(() => null)
+      : null,
+  ]);
   if (!object) return c.json({ error: "object_missing" }, 404);
 
   const headers = new Headers();
@@ -888,11 +923,12 @@ app.get("/clips/:clipId", async (c) => {
     const length = object.range.length ?? object.size - offset;
     headers.set("content-range", `bytes ${offset}-${offset + length - 1}/${object.size}`);
     headers.set("content-length", String(length));
-    return new Response(object.body, { status: 206, headers });
+    const body = head && offset < head.length ? withHead(c, object.body, offset, length, head) : object.body;
+    return new Response(body, { status: 206, headers });
   }
 
   headers.set("content-length", String(object.size));
-  return new Response(object.body, { headers });
+  return new Response(head ? withHead(c, object.body, 0, object.size, head) : object.body, { headers });
 });
 
 /** Página do clip com og:* pra prévia no WhatsApp/Instagram; o resto é o SPA. */

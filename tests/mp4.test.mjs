@@ -4,7 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { durationOf, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "../src/mp4.ts";
+import { cleanIndex, durationOf, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "../src/mp4.ts";
+import { videoIndex, withFakeKeys } from "./fake-keys.mjs";
 
 const file = new Uint8Array(readFileSync(path.join(import.meta.dirname, "fixtures", "replay.mp4")));
 const head = file.slice(0, indexBytes(file));
@@ -100,6 +101,37 @@ test("câmera lenta: os mesmos quadros no dobro do tempo, sem som", () => {
   const twice = (t) => t.map(([n, d]) => [n, d * SLOW]);
   assert.deepEqual(b, { traks: 1, stts: twice(a.stts), ctts: twice(a.ctts), from: a.from * SLOW, frames: a.frames });
   assert.equal(p.start, 2.35);
+});
+
+test("índice limpo: saem só as marcas falsas, no mesmo tamanho e sem mexer no resto do arquivo", () => {
+  const good = videoIndex(Buffer.from(file));
+  const step = good.keys[1];
+  assert.equal(good.keys.length, Math.ceil(good.frames / step), "a amostra tem o passo fixo do chip");
+  for (const fake of [[step + 3], [2, step + 1, step * 2 + 7, step * 3 - 1]]) {
+    const marked = withFakeKeys(file, fake);
+    assert.equal(videoIndex(marked).keys.length, good.keys.length + fake.length);
+    const patch = cleanIndex(new Uint8Array(marked.subarray(0, 65536)));
+    const out = Buffer.concat([patch, marked.subarray(patch.length)]);
+    assert.equal(out.length, marked.length);
+    const top = boxes(new Uint8Array(out));
+    assert.deepEqual(top.map((x) => x.type), boxes(new Uint8Array(marked)).map((x) => x.type));
+    assert.equal(top.at(-1).end, out.length, "as caixas fecham no tamanho");
+    const v = videoIndex(out);
+    assert.deepEqual(v.keys, good.keys);
+    // fora as marcas, o índice é o de antes; os quadros continuam no mesmo lugar do arquivo
+    assert.deepEqual(out.subarray(v.stss.end, v.moov.end), marked.subarray(videoIndex(marked).stss.end, videoIndex(marked).moov.end));
+    assert.ok(Math.abs(durationOf(patch) - durationOf(head)) < 0.001);
+  }
+});
+
+test("índice limpo: arquivo bom, de outro tipo ou cortado no meio fica como está", () => {
+  assert.equal(cleanIndex(file), null, "sem marca falsa");
+  const { keys, frames } = videoIndex(Buffer.from(file));
+  assert.equal(cleanIndex(new Uint8Array(withFakeKeys(file, Array.from({ length: frames }, (_, i) => i)))), null, "todo quadro é chave");
+  const marked = new Uint8Array(withFakeKeys(file, [keys[1] + 3]));
+  assert.equal(cleanIndex(marked.slice(0, indexBytes(marked) - 50)), null, "índice incompleto");
+  assert.equal(cleanIndex(new Uint8Array(100)), null);
+  assert.equal(cleanIndex(new Uint8Array(0)), null);
 });
 
 test("pedido fora do vídeo é aparado; trecho vazio e arquivo estranho são recusados", () => {

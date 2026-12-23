@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { indexBytes, planTrim } from "../src/mp4.ts";
+import { videoIndex, withFakeKeys } from "./fake-keys.mjs";
 
 const root = path.resolve(import.meta.dirname, "..");
 const PORT = 8700 + Math.floor(Math.random() * 90);
@@ -434,4 +435,37 @@ test("corte: marca falsa de quadro-chave (chip de vídeo da Pi) não rouba o com
   assert.equal(res.status, 200);
   const size = (await res.arrayBuffer()).byteLength;
   assert.ok(size > plan.head.length + plan.to - plan.from, "voltou um quadro-chave");
+});
+
+test("replay inteiro: sai sem as marcas falsas de quadro-chave, igual por qualquer pedaço pedido", async () => {
+  const mp4 = readFileSync(path.join(root, "tests", "fixtures", "replay.mp4"));
+  const { keys } = videoIndex(mp4);
+  const marked = withFakeKeys(mp4, [keys[1] + 3, keys[2] + 5, keys[3] + 1]);
+  const slot = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: ctx.courts[1], aspect: "16:9" } });
+  const up = await api(slot.json.upload_url, { method: "PUT", token: ctx.device.token, raw: marked, headers: { "content-type": "video/mp4" } });
+  assert.equal(up.status, 200, up.text);
+  const url = `${BASE}/clips/${slot.json.clip_id}`;
+  const get = async (range, q = "") => {
+    const r = await fetch(url + q, range ? { headers: { range } } : {});
+    return { status: r.status, len: r.headers.get("content-length"), range: r.headers.get("content-range"), etag: r.headers.get("etag"), body: Buffer.from(await r.arrayBuffer()) };
+  };
+  const all = await get();
+  assert.equal(all.status, 200);
+  assert.equal(all.body.length, marked.length);
+  assert.deepEqual(videoIndex(all.body).keys, keys);
+  const end = videoIndex(marked).moov.end + 8;
+  assert.ok(all.body.subarray(end).equals(marked.subarray(end)), "depois do índice, os mesmos bytes");
+  assert.ok((await get(null, "?download=1")).body.equals(all.body), "o arquivo salvo também");
+  for (const [a, b] of [[0, null], [0, 1], [10, 200], [end - 5, end + 5], [end - 5, null], [end, end + 99], [70000, null]]) {
+    if (a >= marked.length) continue;
+    const r = await get(`bytes=${a}-${b ?? ""}`);
+    assert.equal(r.status, 206);
+    const last = Math.min(b ?? marked.length - 1, marked.length - 1);
+    assert.equal(r.range, `bytes ${a}-${last}/${marked.length}`);
+    assert.ok(r.body.equals(all.body.subarray(a, last + 1)), `pedaço ${a}-${b}`);
+  }
+  const same = await fetch(url, { headers: { "if-none-match": all.etag } });
+  assert.equal(same.status, 304);
+  const head = await fetch(url, { method: "HEAD" });
+  assert.equal(head.status, 200);
 });

@@ -12,7 +12,8 @@
  *
  * O chip de vídeo da Pi marca como quadro-chave alguns quadros que não são (os que eram na câmera). Começar
  * num deles perde até meio segundo de imagem: por isso quem chama confere os bytes do quadro escolhido
- * (isKeyFrame) e pede de novo o plano sem ele.
+ * (isKeyFrame) e pede de novo o plano sem ele. No replay inteiro, buscar um ponto logo depois de uma marca
+ * dessas mostra a imagem do próximo quadro-chave: cleanIndex tira as marcas antes de entregar o arquivo.
  *
  * Câmera lenta: os mesmos quadros, com cada um durando `slow` vezes mais no índice. Sai sem som.
  */
@@ -323,6 +324,57 @@ export function durationOf(head: Uint8Array): number {
   const v1 = v.getUint8(mvhd.body) === 1;
   const d = v1 ? Number(v.getBigUint64(mvhd.body + 24)) : v.getUint32(mvhd.body + 16);
   return d / timescaleOf(v, mvhd);
+}
+
+/**
+ * O começo do arquivo (até o fim da caixa `free` vazia que vem depois do índice) sem as marcas falsas de
+ * quadro-chave, com o MESMO tamanho: o que sai do índice vira espaço livre, e o resto do arquivo não se mexe.
+ * null = nada a fazer (ou arquivo de outro tipo): entregar como está.
+ *
+ * O chip da Pi solta um quadro-chave a cada N quadros exatos (12), sempre; o que está marcado fora desse
+ * passo é falso. Só vale com o passo completo no vídeo todo. Tirar uma marca verdadeira não estragaria a
+ * imagem: o aparelho só começaria a decodificar de um pouco antes.
+ */
+export function cleanIndex(head: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  try {
+    const top = [...boxes(head, 0, head.length)];
+    const moov = top.find((x) => x.type === "moov");
+    const free = moov && top.find((x) => x.start === moov.end);
+    if (!moov || free?.type !== "free" || free.body > head.length || free.body !== free.start + 8) return null;
+    const isVideo = (t: Box) => {
+      const h = need(head, t, "mdia/hdlr").body + 8;
+      return String.fromCharCode(...head.subarray(h, h + 4)) === "vide";
+    };
+    const trak = [...boxes(head, moov.body, moov.end)].find((x) => x.type === "trak" && isVideo(x));
+    if (!trak) return null;
+    const path = ["mdia", "minf", "stbl", "stss"].map((_, i, all) => need(head, trak, all.slice(0, i + 1).join("/")));
+    const stss = path[3];
+    const v = view(head);
+    const frames = v.getUint32(need(head, trak, "mdia/minf/stbl/stsz").body + 8);
+    const marks = Array.from({ length: v.getUint32(stss.body + 4) }, (_, i) => v.getUint32(stss.body + 8 + i * 4) - 1);
+    if (stss.body + 8 + marks.length * 4 !== stss.end || marks[0] !== 0) return null;
+
+    const gaps = new Map<number, number>();
+    for (let i = 1; i < marks.length; i++) gaps.set(marks[i] - marks[i - 1], (gaps.get(marks[i] - marks[i - 1]) ?? 0) + 1);
+    const step = [...gaps].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0]?.[0];
+    const real = step ? marks.filter((k) => k % step === 0) : marks;
+    if (!step || real.length === marks.length || real.length !== Math.ceil(frames / step)) return null;
+
+    const less = (marks.length - real.length) * 4;
+    const out = head.slice(0, free.body);
+    const w = view(out);
+    for (const x of [moov, trak, ...path]) w.setUint32(x.start, x.end - x.start - less);
+    w.setUint32(stss.body + 4, real.length);
+    real.forEach((k, i) => w.setUint32(stss.body + 8 + i * 4, k + 1));
+    out.copyWithin(stss.end - less, stss.end, moov.end);
+    w.setUint32(moov.end - less, free.end - free.start + less);
+    out.set([0x66, 0x72, 0x65, 0x65], moov.end - less + 4); // "free"
+    out.fill(0, moov.end - less + 8);
+    return out;
+  } catch (err) {
+    if (err instanceof TrimError || err instanceof RangeError) return null;
+    throw err;
+  }
 }
 
 /** Bytes do começo de um quadro que bastam pro isKeyFrame. */
