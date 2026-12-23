@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { durationOf, indexBytes, planTrim, TrimError } from "../src/mp4.ts";
+import { durationOf, indexBytes, isKeyFrame, planTrim, TrimError } from "../src/mp4.ts";
 
 const file = new Uint8Array(readFileSync(path.join(import.meta.dirname, "fixtures", "replay.mp4")));
 const head = file.slice(0, indexBytes(file));
@@ -57,6 +57,26 @@ test("começa num quadro-chave e cada quadro aponta pros mesmos bytes do origina
       assert.deepEqual(out.slice(at, at + 16), file.slice(orig, orig + 16));
     }
   }
+});
+
+test("marca falsa de quadro-chave: o corte volta pro quadro-chave de verdade, com a mesma duração", () => {
+  const { p } = cut(2.35, 4.5);
+  assert.equal(isKeyFrame(file.slice(p.key, p.key + 4096)), true);
+  const again = planTrim(head, 2.35, 4.5, new Set([p.key]));
+  assert.ok(again.key < p.key, "um quadro-chave antes");
+  assert.equal(isKeyFrame(file.slice(again.key, again.key + 4096)), true);
+  assert.ok(Math.abs(durationOf(again.head) - 2.15) < 0.01);
+  const keys = (h) => {
+    const moov = boxes(h, 0, h.length - 8).find((x) => x.type === "moov");
+    const stss = find(h, moov, "trak", "mdia", "minf", "stbl", "stss");
+    return new DataView(h.buffer, h.byteOffset).getUint32(stss.body + 4);
+  };
+  assert.equal(keys(again.head), keys(p.head), "um a mais na frente, a marca falsa a menos");
+  // tamanho (4 bytes) + tipo: 1 = quadro comum, 5 = quadro-chave, 6/9 = avisos que vêm antes
+  const nal = (type, size = 2) => [0, 0, 0, size, type, ...Array(size - 1).fill(0)];
+  assert.equal(isKeyFrame(new Uint8Array(nal(0x41, 30))), false, "o quadro que o chip da Pi marca sem ser");
+  assert.equal(isKeyFrame(new Uint8Array([...nal(9), ...nal(6, 9), ...nal(0x65, 30)])), true);
+  assert.equal(isKeyFrame(new Uint8Array(nal(6, 9))), true, "não deu pra saber: vale o índice");
 });
 
 test("pedido fora do vídeo é aparado; trecho vazio e arquivo estranho são recusados", () => {

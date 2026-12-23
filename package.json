@@ -11,7 +11,7 @@
     "types": "wrangler types",
     "typecheck": "npm run build:agent && tsc --noEmit -p . && tsc --noEmit -p web",
     "test": "node --experimental-strip-types --no-warnings --test tests/agent.test.mjs tests/issues.test.mjs tests/mp4.test.mjs",
-    "test:worker": "npm run build:agent && node --test tests/worker.test.mjs",
+    "test:worker": "npm run build:agent && node --experimental-strip-types --no-warnings --test tests/worker.test.mjs",
     "db:migrate:local": "wrangler d1 migrations apply replay-db --local",
     "db:migrate:remote": "wrangler d1 migrations apply replay-db --remote",
     "edge": "node edge/agent.mjs",

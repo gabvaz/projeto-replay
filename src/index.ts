@@ -3,7 +3,7 @@ import { cors } from "hono/cors";
 import { admin, payloadIssues } from "./admin";
 import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
-import { indexBytes, planTrim, TrimError } from "./mp4";
+import { FRAME_PROBE, indexBytes, isKeyFrame, planTrim, TrimError } from "./mp4";
 import { brandOf } from "./queries";
 import { publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
@@ -774,6 +774,8 @@ app.get("/clips/:clipId/thumb.jpg", async (c) => {
 /** Índice do vídeo: quase sempre cabe nos primeiros 64 KB; acima do teto não é clipe nosso. */
 const INDEX_PROBE = 64 * 1024;
 const INDEX_MAX = 4 * 1024 * 1024;
+/** Marcas falsas seguidas que valem a pena conferir (na prática, uma). */
+const MAX_FAKE_KEYS = 5;
 
 /** `/clips/:id?start=&end=` — só o trecho pedido (segundos), sem recodificar. Ver src/mp4.ts. */
 async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, asDownload: boolean): Promise<Response> {
@@ -781,19 +783,26 @@ async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, 
   const end = Number(c.req.query("end"));
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return c.json({ error: "invalid_range" }, 400);
 
-  const read = async (length: number) => {
-    const o = await c.env.CLIPS.get(clip.object_key, { range: { offset: 0, length } });
+  const read = async (offset: number, length: number) => {
+    const o = await c.env.CLIPS.get(clip.object_key, { range: { offset, length } });
     return o ? new Uint8Array(await o.arrayBuffer()) : null;
   };
-  let head = await read(INDEX_PROBE);
+  let head = await read(0, INDEX_PROBE);
   if (!head) return c.json({ error: "object_missing" }, 404);
 
   let plan;
   try {
     const size = indexBytes(head);
     if (size === null || size > INDEX_MAX) throw new TrimError("índice fora do começo do arquivo");
-    if (size > head.length) head = (await read(size)) ?? head;
-    plan = planTrim(head, start, end);
+    if (size > head.length) head = (await read(0, size)) ?? head;
+    // o índice da Pi tem marcas falsas de quadro-chave: confere no próprio quadro antes de começar por ele
+    const fake = new Set<number>();
+    for (;;) {
+      plan = planTrim(head, start, end, fake);
+      const frame = fake.size < MAX_FAKE_KEYS && (await read(plan.key, FRAME_PROBE));
+      if (!frame || isKeyFrame(frame)) break;
+      fake.add(plan.key);
+    }
   } catch (err) {
     // RangeError = índice truncado/corrompido lido além do fim
     if (!(err instanceof TrimError || err instanceof RangeError)) throw err;

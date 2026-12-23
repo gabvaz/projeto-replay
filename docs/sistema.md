@@ -137,7 +137,7 @@ Fuso: Brasília UTC‑3 fixo; "hoje" é BRT.
 | `GET /api/courts` | Todas as quadras públicas (com `last_thumb_url`) |
 | `GET /api/courts/:key` · `/clips?date=` | Quadra e replays do dia |
 | `GET /api/clips/:id` · `POST /api/clips/:id/events` | Detalhe · eventos (view/download/share; IP vira hash com sal diário) |
-| `GET /clips/:id` (`?download=1`) · `/clips/:id/thumb.jpg` | Mídia do R2. Com `?start=&end=` (segundos), só o trecho, **sem recodificar** (`src/mp4.ts`: índice novo + o pedaço contínuo do arquivo; começa no instante exato por edit list). 400 = pedido inválido, 422 = trecho/arquivo que não dá pra cortar |
+| `GET /clips/:id` (`?download=1`) · `/clips/:id/thumb.jpg` | Mídia do R2. Com `?start=&end=` (segundos), só o trecho, **sem recodificar** (`src/mp4.ts`: índice novo + o pedaço contínuo do arquivo; começa no instante exato por edit list). O chip de vídeo da Pi marca no índice quadros-chave que não são (os que eram na câmera, a cada ~2 s): antes de começar por um, o Worker lê os primeiros bytes dele e, se for falso, volta pro anterior e tira a marca (`isKeyFrame`). 400 = pedido inválido, 422 = trecho/arquivo que não dá pra cortar |
 | `GET /replay/:id` | Página com OG |
 | `GET /brand/:venueId/logo` · `/acesso/:token` · `/a/:token` | Logo · links de acesso do portal |
 

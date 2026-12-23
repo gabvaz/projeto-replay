@@ -10,6 +10,8 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { indexBytes, planTrim } from "../src/mp4.ts";
+
 const root = path.resolve(import.meta.dirname, "..");
 const PORT = 8700 + Math.floor(Math.random() * 90);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -354,4 +356,18 @@ test("portal: logo da arena vai pro vídeo, não vira patrocinador e sai junto c
   assert.equal((await dono("/branding/logo", { method: "DELETE", body: {} })).status, 200);
   assert.equal(await mine(), undefined);
   assert.equal((await dono("/branding/logo/source")).status, 404);
+});
+
+test("corte: marca falsa de quadro-chave (chip de vídeo da Pi) não rouba o começo do trecho", async () => {
+  const mp4 = readFileSync(path.join(root, "tests", "fixtures", "replay.mp4"));
+  const plan = planTrim(new Uint8Array(mp4.subarray(0, indexBytes(mp4))), 2, 4);
+  const marked = Buffer.from(mp4);
+  marked[plan.key + 4] = 0x41; // tipo 1: quadro comum, com o índice ainda dizendo que é quadro-chave
+  const slot = await api("/edge/clips/upload-slot", { method: "POST", token: ctx.device.token, body: { court_key: ctx.courts[1], aspect: "16:9" } });
+  const up = await api(slot.json.upload_url, { method: "PUT", token: ctx.device.token, raw: marked, headers: { "content-type": "video/mp4" } });
+  assert.equal(up.status, 200, up.text);
+  const res = await fetch(`${BASE}/clips/${slot.json.clip_id}?start=2&end=4`);
+  assert.equal(res.status, 200);
+  const size = (await res.arrayBuffer()).byteLength;
+  assert.ok(size > plan.head.length + plan.to - plan.from, "voltou um quadro-chave");
 });

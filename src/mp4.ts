@@ -9,6 +9,10 @@
  * libx264). O corte leva o quadro-chave anterior ao início pedido e uma "edit list" manda o aparelho
  * começar a exibir no instante exato. Áudio e vídeo saem do mesmo ponto, então quem ignorar a edit list
  * mostra um tico a mais antes, mas sem perder a sincronia.
+ *
+ * O chip de vídeo da Pi marca como quadro-chave alguns quadros que não são (os que eram na câmera). Começar
+ * num deles perde até meio segundo de imagem: por isso quem chama confere os bytes do quadro escolhido
+ * (isKeyFrame) e pede de novo o plano sem ele.
  */
 
 export class TrimError extends Error {}
@@ -20,6 +24,8 @@ export type TrimPlan = {
   to: number;
   start: number;
   end: number;
+  /** Onde está, no arquivo original, o quadro em que o vídeo começa. */
+  key: number;
 };
 
 type Box = { type: string; start: number; body: number; end: number };
@@ -314,11 +320,25 @@ export function durationOf(head: Uint8Array): number {
   return d / timescaleOf(v, mvhd);
 }
 
+/** Bytes do começo de um quadro que bastam pro isKeyFrame. */
+export const FRAME_PROBE = 4096;
+
+/** O quadro H.264 é mesmo um quadro-chave? `b` = começo dele. Se não der pra saber, vale a marca do índice. */
+export function isKeyFrame(b: Uint8Array): boolean {
+  const v = view(b);
+  for (let p = 0; p + 5 <= b.length; p += 4 + v.getUint32(p)) {
+    const type = b[p + 4] & 0x1f;
+    if (type >= 1 && type <= 5) return type === 5;
+  }
+  return true;
+}
+
 /**
  * Plano do corte [start, end) em segundos. `head` = começo do arquivo com o índice inteiro (indexBytes).
+ * `fake`: posições (`key`) já conferidas que não são quadro-chave.
  * Lança TrimError se o trecho não existir ou o arquivo não for do tipo que a Pi gera.
  */
-export function planTrim(head: Uint8Array, start: number, end: number): TrimPlan {
+export function planTrim(head: Uint8Array, start: number, end: number, fake: ReadonlySet<number> = new Set()): TrimPlan {
   const top = [...boxes(head, 0, head.length)];
   const moov = top.find((x) => x.type === "moov");
   if (!moov || moov.end > head.length) throw new TrimError("índice do vídeo fora do começo do arquivo");
@@ -332,6 +352,8 @@ export function planTrim(head: Uint8Array, start: number, end: number): TrimPlan
   const tracks = [...boxes(head, moov.body, moov.end)].filter((x) => x.type === "trak").map((x) => readTrack(head, x, movieTs));
   const video = tracks.find((t) => t.kind === "vide");
   if (!video) throw new TrimError("sem faixa de vídeo");
+  // sai também do índice novo: há player que começa pela última marca antes do início
+  video.offset.forEach((at, i) => fake.has(at) && (video.sync[i] = false));
 
   /** Instante da linha do tempo → relógio da faixa. */
   const toMedia = (t: Track, sec: number) => Math.round((sec - t.delay) * t.timescale) + t.mediaTime;
@@ -380,5 +402,5 @@ export function planTrim(head: Uint8Array, start: number, end: number): TrimPlan
     ]);
   // o tamanho do índice não depende dos valores: a 1ª passada mede, a 2ª escreve as posições certas
   const size = build(0).length;
-  return { head: build(size - lo), from: lo, to: hi, start, end };
+  return { head: build(size - lo), from: lo, to: hi, start, end, key: video.offset[key] };
 }
