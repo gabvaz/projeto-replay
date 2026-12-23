@@ -19,6 +19,8 @@ type Props = {
   showCourt?: boolean;
   /** Está na primeira tela: a foto carrega na frente. */
   eager?: boolean;
+  /** Horário do jogo na tela ("19-21"): no replay, arrastar passa só pelos lances dele. */
+  hours?: string;
   /** Vai abrir o replay (hora de adiantar os dados dele). */
   onOpen?: (clip: ClipSummary) => void;
 };
@@ -149,7 +151,7 @@ export function ClipThumb({ clip, transitioning, frame, eager = false }: { clip:
   );
 }
 
-export function ClipCard({ clip, isToday, className = "", morph = true, frame = "tall", seen = false, showCourt = false, eager = false, onOpen }: Props) {
+export function ClipCard({ clip, isToday, className = "", morph = true, frame = "tall", seen = false, showCourt = false, eager = false, hours, onOpen }: Props) {
   const to = `/replay/${clip.id}`;
   const transitioning = useViewTransitionState(to) && morph;
   const fresh = isFresh(clip.time_local, isToday);
@@ -158,7 +160,7 @@ export function ClipCard({ clip, isToday, className = "", morph = true, frame = 
   return (
     <Link
       to={to}
-      state={{ thumb: clip.thumb_url, aspect: clip.aspect, inApp: true }}
+      state={{ thumb: clip.thumb_url, aspect: clip.aspect, inApp: true, hours }}
       viewTransition
       draggable={false}
       onClick={(e) => {

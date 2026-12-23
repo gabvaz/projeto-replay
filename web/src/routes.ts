@@ -1,3 +1,5 @@
+import { ALL_COURTS } from "../../src/game";
+
 /** Paths públicos e de produto — use estes helpers em vez de strings soltas. */
 
 const e = encodeURIComponent;
@@ -16,6 +18,10 @@ export const paths = {
   /** Atalho só com o código da quadra (QR antigo, campo da home): redireciona pra URL completa. */
   courtShort: (courtKey: string) => `/quadra/${e(courtKey)}`,
   replay: (id: string) => `/replay/${e(id)}`,
+  /** Lances de um jogo (dia e horário, "19-21"): o link que vai pro grupo, com prévia. Sem quadra, a arena toda. */
+  game: (venueKey: string, courtKey: string | null, date: string, hours: string) => `/jogo/${e(venueKey)}/${e(courtKey ?? ALL_COURTS)}/${date}/${hours}`,
+  /** O que a pessoa assistiu, enviou ou salvou neste aparelho. */
+  mine: "/meus-lances",
   painel: "/painel",
   painelEntrar: "/painel/entrar",
   arena_portal: "/arena",

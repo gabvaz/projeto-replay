@@ -1,4 +1,5 @@
 import type { PublicSponsor } from "./components/SponsorStrip";
+import type { VideoLogo } from "./player/vertical";
 import type { Brand } from "./shared/brand";
 
 export type Court = {
@@ -115,6 +116,8 @@ export type ClipDetail = {
   venue_key?: string | null;
   brand?: Brand;
   sponsors?: PublicSponsor[];
+  /** Logos que vão no vídeo, com a posição em cada formato. */
+  video_logos?: VideoLogo[];
   thumb_url: string | null;
   play_url: string;
   download_url: string;
@@ -153,7 +156,7 @@ export const fetchVenueClips = (key: string, date: string, court?: string | null
 
 export const fetchClip = (id: string) => getJson<ClipDetail>(`/api/clips/${encodeURIComponent(id)}`);
 
-export function sendEvent(id: string, type: "view" | "share"): void {
+export function sendEvent(id: string, type: "view" | "share" | "download"): void {
   void fetch(`/api/clips/${encodeURIComponent(id)}/events`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -201,6 +204,18 @@ export function expiryLabel(expiresAtUtc: string): string {
   if (ms <= 0 || days < 1) return "Expira hoje";
   if (days === 1) return "Expira amanhã";
   return `Expira em ${days} dias`;
+}
+
+const weekday = (date: string) => new Date(`${date}T12:00:00Z`).toLocaleDateString("pt-BR", { weekday: "long", timeZone: "UTC" }).replace("-feira", "");
+
+/** "segunda, 21/12": pra texto que vai ser lido em outro dia (mensagem do grupo). */
+export const dayFull = (date: string) => `${weekday(date)}, ${shortDate(date)}`;
+
+/** Título de um dia: "Hoje" / "Ontem" / "Segunda, 21/12". */
+export function dayTitle(date: string): string {
+  const today = todayBrt();
+  const t = date === today || date === shiftDate(today, -1) ? dayWord(date) : dayFull(date);
+  return t[0].toUpperCase() + t.slice(1);
 }
 
 /** "2026-10-13" → "13/10". */

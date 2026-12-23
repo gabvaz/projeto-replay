@@ -13,6 +13,8 @@
  * O chip de vídeo da Pi marca como quadro-chave alguns quadros que não são (os que eram na câmera). Começar
  * num deles perde até meio segundo de imagem: por isso quem chama confere os bytes do quadro escolhido
  * (isKeyFrame) e pede de novo o plano sem ele.
+ *
+ * Câmera lenta: os mesmos quadros, com cada um durando `slow` vezes mais no índice. Sai sem som.
  */
 
 export class TrimError extends Error {}
@@ -48,6 +50,9 @@ type Track = {
 };
 
 type Cut = { track: Track; first: number; last: number; mediaTime: number };
+
+/** Câmera lenta do site: metade da velocidade (o player mostra igual: web/src/player/SlowButton.tsx). */
+export const SLOW = 2;
 
 const MIN_TRIM_SEC = 0.5;
 const MAX_SAMPLES = 200_000;
@@ -256,11 +261,11 @@ function runsOf(values: number[]): number[] {
   return out;
 }
 
-function writeTrack(b: Uint8Array, cut: Cut, movieDur: number, shift: number): Uint8Array {
+function writeTrack(b: Uint8Array, cut: Cut, movieDur: number, shift: number, slow: number): Uint8Array {
   const { track: t, first, last } = cut;
   const pick = <T>(a: T[]) => a.slice(first, last + 1);
-  const dur = pick(t.dur);
-  const cto = pick(t.cto);
+  const dur = pick(t.dur).map((x) => x * slow);
+  const cto = pick(t.cto).map((x) => x * slow);
   const stbl = need(b, t.trak, "mdia/minf/stbl");
 
   // cada bloco do original vira um bloco (o primeiro e o último podem ficar menores)
@@ -299,7 +304,7 @@ function writeTrack(b: Uint8Array, cut: Cut, movieDur: number, shift: number): U
   return box(
     "trak",
     withDuration(b, need(b, t.trak, "tkhd"), movieDur),
-    box("edts", box("elst", u32(0, 1, movieDur, cut.mediaTime, 0x00010000))),
+    box("edts", box("elst", u32(0, 1, movieDur, cut.mediaTime * slow, 0x00010000))),
     box(
       "mdia",
       withDuration(b, need(b, t.trak, "mdia/mdhd"), dur.reduce((a, x) => a + x, 0)),
@@ -335,10 +340,10 @@ export function isKeyFrame(b: Uint8Array): boolean {
 
 /**
  * Plano do corte [start, end) em segundos. `head` = começo do arquivo com o índice inteiro (indexBytes).
- * `fake`: posições (`key`) já conferidas que não são quadro-chave.
- * Lança TrimError se o trecho não existir ou o arquivo não for do tipo que a Pi gera.
+ * `slow` (inteiro): quantas vezes mais devagar. `fake`: posições (`key`) já conferidas que não são quadro-chave. Lança TrimError se o trecho não existir ou o arquivo não for
+ * do tipo que a Pi gera.
  */
-export function planTrim(head: Uint8Array, start: number, end: number, fake: ReadonlySet<number> = new Set()): TrimPlan {
+export function planTrim(head: Uint8Array, start: number, end: number, slow = 1, fake: ReadonlySet<number> = new Set()): TrimPlan {
   const top = [...boxes(head, 0, head.length)];
   const moov = top.find((x) => x.type === "moov");
   if (!moov || moov.end > head.length) throw new TrimError("índice do vídeo fora do começo do arquivo");
@@ -372,7 +377,7 @@ export function planTrim(head: Uint8Array, start: number, end: number, fake: Rea
 
   const cuts: Cut[] = [{ track: video, first: key, last, mediaTime: Math.max(0, from - video.dts[key]) }];
   for (const t of tracks) {
-    if (t.kind !== "soun") continue;
+    if (t.kind !== "soun" || slow !== 1) continue;
     const a = toMedia(t, keySec);
     const z = toMedia(t, end);
     const first = t.dts.findIndex((d, i) => d + t.dur[i] > a);
@@ -391,12 +396,12 @@ export function planTrim(head: Uint8Array, start: number, end: number, fake: Rea
     }
   }
 
-  const movieDur = Math.round((end - start) * movieTs);
+  const movieDur = Math.round((end - start) * movieTs * slow);
   const ftyp = top.find((x) => x.type === "ftyp");
   const build = (shift: number) =>
     concat([
       ftyp ? copy(head, ftyp) : box("ftyp", new TextEncoder().encode("isom"), u32(0x200), new TextEncoder().encode("isomavc1mp41")),
-      box("moov", withDuration(head, mvhd, movieDur), ...cuts.map((c) => writeTrack(head, c, movieDur, shift))),
+      box("moov", withDuration(head, mvhd, movieDur), ...cuts.map((c) => writeTrack(head, c, movieDur, shift, slow))),
       u32(8 + hi - lo),
       new TextEncoder().encode("mdat"),
     ]);

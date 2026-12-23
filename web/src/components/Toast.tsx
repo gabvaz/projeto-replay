@@ -3,7 +3,7 @@ type Props = { message: string | null; onClick?: () => void };
 /** Aviso flutuante embaixo, perto do dedo e sem cobrir a escolha de quadra; quem some com ele é o pai. */
 export function Toast({ message, onClick }: Props) {
   return (
-    <div role="status" className="pointer-events-none fixed inset-x-0 bottom-[calc(1.25rem+env(safe-area-inset-bottom))] z-40 flex justify-center px-4">
+    <div role="status" className="pointer-events-none fixed inset-x-0 bottom-[calc(1rem+max(var(--bar,0px),env(safe-area-inset-bottom)))] z-40 flex justify-center px-4">
       {message && (
         <button
           type="button"

@@ -1,4 +1,4 @@
-import { Check, Download, Loader2, Send } from "lucide-react";
+import { Check, Download, Loader2, RotateCw, Send } from "lucide-react";
 import { useRef, useState } from "react";
 import { sendEvent } from "../api";
 
@@ -21,8 +21,14 @@ export const canShareVideo = () =>
   typeof navigator.canShare === "function" &&
   navigator.canShare({ files: [new File([], "replay.mp4", { type: "video/mp4" })] });
 
-export type ClipRef = { id: string; play_url: string; download_url: string };
-type State = "idle" | "loading" | "tap-again" | "done";
+export type ClipRef = {
+  id: string;
+  play_url: string;
+  download_url: string;
+  /** Arquivo feito no aparelho (vídeo em pé), em vez de baixado. `onProgress`: 0 a 1. */
+  make?: (onProgress: (p: number) => void) => Promise<Blob>;
+};
+type State = "idle" | "loading" | "tap-again" | "done" | "failed";
 type Size = "md" | "lg";
 
 const base = "flex min-w-0 flex-1 touch-manipulation items-center justify-center gap-2 rounded-full font-extrabold whitespace-nowrap transition-[scale,background-color] duration-150 active:scale-[0.97] disabled:opacity-70";
@@ -44,12 +50,22 @@ type ActionProps = {
   tight?: boolean;
   /** Ícone com o nome embaixo, em vez de botão cheio. */
   icon?: boolean;
+  /** Enviou ou salvou (entra em "Meus lances"). */
+  onUsed?: () => void;
 };
 
-/** Baixa o vídeo uma vez e abre o menu de compartilhar com o arquivo. */
+/** Baixa (ou faz) o vídeo uma vez e abre o menu de compartilhar com o arquivo. */
 function useShareFile(clip: ClipRef, title: string) {
   const fileRef = useRef<File | null>(null);
   const [state, setState] = useState<State>("idle");
+  const [progress, setProgress] = useState(0);
+
+  async function getFile(src: string): Promise<File> {
+    if (fileRef.current) return fileRef.current;
+    setState("loading");
+    const blob = clip.make ? await clip.make(setProgress) : await (await fetch(src)).blob();
+    return (fileRef.current = new File([blob], `replay-${clip.id}${clip.make ? "-stories" : ""}.mp4`, { type: "video/mp4" }));
+  }
 
   async function shareFile(file: File): Promise<boolean> {
     if (typeof navigator.canShare !== "function" || !navigator.canShare({ files: [file] })) return false;
@@ -66,11 +82,9 @@ function useShareFile(clip: ClipRef, title: string) {
           return true;
         }
       } else if (typeof navigator.canShare === "function") {
-        setState("loading");
-        const blob = await (await fetch(src)).blob();
-        fileRef.current = new File([blob], `replay-${clip.id}.mp4`, { type: "video/mp4" });
+        const file = await getFile(src);
         try {
-          if (await shareFile(fileRef.current)) {
+          if (await shareFile(file)) {
             setState("idle");
             return true;
           }
@@ -87,18 +101,38 @@ function useShareFile(clip: ClipRef, title: string) {
       return true;
     } catch (err) {
       const name = (err as DOMException)?.name;
-      setState(name === "AbortError" || !fileRef.current ? "idle" : "tap-again");
+      setState(name === "AbortError" ? "idle" : fileRef.current ? "tap-again" : clip.make ? "failed" : "idle");
       if (name !== "AbortError") console.warn("compartilhar falhou", err);
       return false;
     }
   }
 
-  return { state, setState, run };
+  /** Sem menu de compartilhar: guarda o arquivo feito no aparelho nos downloads. */
+  async function save(): Promise<boolean> {
+    try {
+      const url = URL.createObjectURL(await getFile(""));
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = fileRef.current!.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 60_000);
+      setState("done");
+      setTimeout(() => setState("idle"), 2000);
+      return true;
+    } catch (err) {
+      console.warn("fazer o vídeo falhou", err);
+      setState("failed");
+      return false;
+    }
+  }
+
+  const waiting = clip.make && progress > 0 ? `Preparando ${Math.round(progress * 100)}%` : "Preparando…";
+  return { state, setState, run, save, waiting };
 }
 
 /** Enviar o arquivo do replay (WhatsApp, Instagram…). */
-export function SendButton({ clip, title, size = "md", primary = true, label = "Enviar", tight = false }: ActionProps) {
-  const { state, setState, run } = useShareFile(clip, title);
+export function SendButton({ clip, title, size = "md", primary = true, label = "Enviar", tight = false, onUsed }: ActionProps) {
+  const { state, setState, run, waiting } = useShareFile(clip, title);
   const pageUrl = `${location.origin}/replay/${clip.id}`;
 
   async function send() {
@@ -111,11 +145,13 @@ export function SendButton({ clip, title, size = "md", primary = true, label = "
       setState("done");
       setTimeout(() => setState("idle"), 2000);
     });
-    if (ok) sendEvent(clip.id, "share");
+    if (!ok) return;
+    sendEvent(clip.id, "share");
+    onUsed?.();
   }
 
-  const text = { idle: label, loading: "Preparando…", "tap-again": "Toque pra enviar", done: "Link copiado" }[state];
-  const Icon = { idle: Send, loading: Loader2, "tap-again": Send, done: Check }[state];
+  const text = { idle: label, loading: waiting, "tap-again": "Toque pra enviar", done: "Link copiado", failed: "Tentar de novo" }[state];
+  const Icon = { idle: Send, loading: Loader2, "tap-again": Send, done: Check, failed: RotateCw }[state];
   return (
     <button
       type="button"
@@ -130,32 +166,39 @@ export function SendButton({ clip, title, size = "md", primary = true, label = "
 }
 
 /** Salvar no celular: download comum; no iPhone, o menu com "Salvar vídeo". */
-export function SaveButton({ clip, title, size = "md", primary = false, label = "Salvar", tight = false, icon = false }: ActionProps) {
-  const { state, run } = useShareFile(clip, title);
-  if (!isIOS()) {
+export function SaveButton({ clip, title, size = "md", primary = false, label = "Salvar", tight = false, icon = false, onUsed }: ActionProps) {
+  const { state, run, save, waiting } = useShareFile(clip, title);
+  if (!isIOS() && !clip.make) {
     return (
-      <a href={clip.download_url} download className={icon ? ICON_ACTION : `${base} ${sizes[size]} ${primary ? primaryCls : secondaryCls}`}>
+      <a href={clip.download_url} download onClick={onUsed} className={icon ? ICON_ACTION : `${base} ${sizes[size]} ${primary ? primaryCls : secondaryCls}`}>
         <Download className={icon ? "size-6" : "size-5 shrink-0"} />
         <span className={icon ? iconName : tight ? "short:sr-only" : ""}>{label}</span>
       </a>
     );
   }
   const text = icon
-    ? { idle: label, loading: "Espere…", "tap-again": "De novo", done: label }[state]
-    : { idle: label, loading: "Preparando…", "tap-again": "Toque pra salvar", done: label }[state];
+    ? { idle: label, loading: "Espere…", "tap-again": "De novo", done: label, failed: label }[state]
+    : { idle: label, loading: waiting, "tap-again": "Toque pra salvar", done: "Salvo", failed: "Tentar de novo" }[state];
+  const Icon = { idle: Download, loading: Loader2, "tap-again": Download, done: icon ? Download : Check, failed: RotateCw }[state];
+  const onClick = async () => {
+    const ok = isIOS()
+      ? await run(clip.download_url, async () => {
+          location.href = clip.download_url;
+        })
+      : await save();
+    if (!ok) return;
+    if (clip.make) sendEvent(clip.id, "download"); // o arquivo não passou pelo servidor
+    onUsed?.();
+  };
   return (
     <button
       type="button"
-      onClick={() =>
-        void run(clip.download_url, async () => {
-          location.href = clip.download_url;
-        })
-      }
+      onClick={() => void onClick()}
       disabled={state === "loading"}
       aria-label={state === "tap-again" ? "Toque pra salvar" : undefined}
-      className={icon ? `${ICON_ACTION} ${state === "tap-again" ? "animate-pulse bg-white text-ink hover:text-ink" : ""}` : `${base} ${sizes[size]} ${state === "tap-again" ? `${primaryCls} animate-pulse` : secondaryCls}`}
+      className={icon ? `${ICON_ACTION} ${state === "tap-again" ? "animate-pulse bg-white text-ink hover:text-ink" : ""}` : `${base} ${sizes[size]} ${state === "tap-again" ? `${primaryCls} animate-pulse` : primary ? primaryCls : secondaryCls}`}
     >
-      {state === "loading" ? <Loader2 className={`${icon ? "size-6" : "size-5 shrink-0"} animate-spin`} /> : <Download className={icon ? "size-6" : "size-5 shrink-0"} />}
+      <Icon className={`${icon ? "size-6" : "size-5 shrink-0"} ${state === "loading" ? "animate-spin" : ""}`} />
       <span className={icon ? iconName : tight && state === "idle" ? "short:sr-only" : ""}>{text}</span>
     </button>
   );

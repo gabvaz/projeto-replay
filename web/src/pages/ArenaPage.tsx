@@ -1,13 +1,15 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, WifiOff } from "lucide-react";
+import { ChevronDown, ChevronRight, Star, WifiOff, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { Link, Navigate, useLocation, useNavigate, useParams, useSearchParams } from "react-router";
+import { hoursLabel, hoursParam, inHours, parseHours } from "../../../src/game";
 import {
   fetchCourt,
   fetchVenue,
   fetchVenueClips,
   isFresh,
   NotFoundError,
+  shiftDate,
   todayBrt,
   type ClipDetail,
   type ClipSummary,
@@ -18,25 +20,33 @@ import { CourtStrip, CourtStripSkeleton } from "../components/CourtStrip";
 import { DayPicker } from "../components/DayPicker";
 import { NotFound } from "../components/Directory";
 import { EmptyState } from "../components/EmptyState";
+import { GameEmpty, GameHeader, GameSheet, type Game } from "../components/GameSheet";
 import { frameOf, groupByHour, HourGroup } from "../components/HourGroup";
 import { HourRail } from "../components/HourRail";
 import { HowItWorks } from "../components/HowItWorks";
+import { InstallSheet } from "../components/InstallSheet";
 import { LatestClip } from "../components/LatestClip";
 import { LiveEmbed } from "../components/LiveEmbed";
 import { Logo } from "../components/Logo";
 import { GallerySkeleton } from "../components/Skeletons";
 import { StickyBar } from "../components/StickyBar";
 import { SponsorStrip } from "../components/SponsorStrip";
+import { TopLinks } from "../components/TabBar";
 import { Toast } from "../components/Toast";
+import { useInstallWay } from "../install";
+import { remember } from "../mine";
+import { toggleFav, usePlaces, visited } from "../places";
 import { paths } from "../routes";
 import { useScrollMemory } from "../scroll";
 import { seenClips } from "../seen";
 import { BrandLogo, BrandScope } from "../shared/brand";
+import { useTitle } from "../shared/useTitle";
 
 /*
  * /arenas/:arena e /arenas/:arena/:quadra — a mesma tela. A lista do dia vem com os replays de todas as
  * quadras; escolher uma quadra só filtra, na hora, sem pedir nada ao servidor nem apagar a lista. O
- * endereço acompanha (o QR de cada quadra cai aqui com ela já escolhida).
+ * endereço acompanha (o QR de cada quadra cai aqui com ela já escolhida). Com `?d=…&h=19-21` (link do jogo,
+ * /jogo/…), só aparecem os lances daquele horário, com a saída pro dia todo.
  */
 
 const POLL_MS = 15_000;
@@ -83,8 +93,11 @@ function useDay(scope: string, today: string | undefined, days: DayCount[] | und
   const param = params.get("d");
   const auto = autos[scope];
   const date = param ?? auto;
+  const h = param ? params.get("h") : null;
   return {
     date,
+    /** Horário do jogo, quando a página abriu pelo link dele. Trocar de dia ou de quadra sai do jogo. */
+    hours: useMemo(() => parseHours(h), [h]),
     isToday: Boolean(today) && date === today,
     autoOf: (s: string, list: DayCount[]) => autos[s] ?? list[0]?.date ?? today,
     setDay: (d: string) => setParams(d === auto ? {} : { d }, { replace: true, state }),
@@ -126,7 +139,7 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
 
   const scope = court ?? "*";
   const days = v ? (court ? (picked?.days ?? []) : v.days) : undefined;
-  const { date, isToday, autoOf, setDay, freshToday } = useDay(scope, today, days);
+  const { date, hours, isToday, autoOf, setDay, freshToday } = useDay(scope, today, days);
 
   const loadDay = useCallback(
     (d: string) => ({ queryKey: clipsKey(arena, d), queryFn: () => fetchVenueClips(arena, d) }),
@@ -147,10 +160,11 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
     void queryClient.prefetchQuery({ ...loadDay(firstDay.current), staleTime: 5_000 });
   }, [queryClient, loadDay]);
 
-  const list = useMemo(() => {
+  const dayList = useMemo(() => {
     const all = clips.data?.clips ?? [];
     return court ? all.filter((c) => c.court_key === court) : all;
   }, [clips.data, court]);
+  const list = useMemo(() => (hours ? dayList.filter((c) => inHours(c.hour, hours)) : dayList), [dayList, hours]);
 
   // cada quadra abre no último dia dela: o que for diferente do dia na tela já vem buscado
   const theirDays = useMemo(() => [...new Set(courts.map((co) => co.days?.[0]?.date).filter((d): d is string => Boolean(d)))].join(), [courts]);
@@ -168,16 +182,40 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
     if (freshToday && today) void queryClient.prefetchQuery(loadDay(today));
   }, [freshToday, today, queryClient, loadDay]);
 
-  const [toast, dismissToast] = useNewClipToast(court && clips.data && !changing ? list : undefined, `${scope}|${date}`);
+  const [toast, dismissToast] = useNewClipToast(court && clips.data && !changing ? list : undefined, `${scope}|${date}|${hours ? hoursParam(hours) : ""}`);
   const [seen] = useState(seenClips);
   useScrollMemory(Boolean(clips.data));
+  useTitle(["loop", v?.name, picked?.name].filter(Boolean).join(" · "));
+
+  // atalho "Arena" da barra e arenas favoritas (só neste aparelho)
+  const places = usePlaces();
+  const fav = places.favs.includes(v?.key ?? "");
+  const installWay = useInstallWay();
+  const installSheet = useRef<HTMLDialogElement>(null);
+  const [starred, setStarred] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    if (v?.key) visited(v.key, arena);
+  }, [v?.key, arena]);
+  useEffect(() => {
+    if (!note) return;
+    const t = setTimeout(() => setNote(null), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [note]);
+
+  // mandar o jogo pro grupo: a folha abre na hora tocada
+  const gameSheet = useRef<HTMLDialogElement>(null);
+  const [gameHour, setGameHour] = useState<number | null>(null);
+  useEffect(() => {
+    if (gameHour !== null) gameSheet.current?.showModal();
+  }, [gameHour]);
 
   // acabou de sair: vai no topo, com Enviar/Salvar ali mesmo; o resto fica na lista por hora.
   const featured = court && !changing && list[0] && isFresh(list[0].time_local, isToday, JUST_NOW_MIN) ? list[0] : undefined;
   const now = useMemo(() => {
     const groups = groupByHour(featured ? list.slice(1) : list);
-    return { list, featured, groups, isToday, court, frame: frameOf(list), hours: groups.map((g) => ({ hour: g.hour, count: g.clips.length })) };
-  }, [list, featured, isToday, court]);
+    return { list, featured, groups, isToday, court, hours, frame: frameOf(list), rail: groups.map((g) => ({ hour: g.hour, count: g.clips.length })) };
+  }, [list, featured, isToday, court, hours]);
   // trocando de dia, a lista de antes fica na tela até a nova chegar: nunca aparece vazia
   const settled = useRef(now);
   useEffect(() => {
@@ -240,8 +278,21 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
     queryClient.setQueryData(["clips", key, date], { date, clips: (clips.data?.clips ?? []).filter((c) => c.court_key === key) });
   };
 
+  const star = () => {
+    if (!v) return;
+    if (!toggleFav(v.key)) return;
+    if (!installWay) return setNote("Arena favorita salva.");
+    setStarred(true);
+    installSheet.current?.showModal();
+  };
+
   const on = courts.filter((c) => c.live).length;
-  const longName = (v?.name.length ?? 0) > 16;
+  const longName = (v?.name.length ?? 0) > 11;
+  const game: Game | null = v && date && hours ? { arena: { key: v.key, name: v.name }, court: picked ?? null, date, hours } : null;
+  const wholeDay = () => {
+    if (date) setDay(date);
+    window.scrollTo({ top: 0 });
+  };
   const streams = courts.filter((co) => co.live_stream && (!court || co.key === court));
   const loading = venue.isPending || (clips.isPending && !venue.isError);
   const sponsors = v?.sponsors?.some((s) => s.image_url) ? <SponsorStrip sponsors={v.sponsors} variant="inline" /> : undefined;
@@ -250,8 +301,9 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
   return (
     <BrandScope color={v?.brand?.color}>
       <Toast
-        message={toast ?? (freshToday ? "Saiu um lance novo hoje. Toque pra ver." : null)}
+        message={note ?? toast ?? (freshToday ? "Saiu um lance novo hoje. Toque pra ver." : null)}
         onClick={() => {
+          if (note) return setNote(null);
           if (toast) dismissToast();
           else if (today) setDay(today);
           window.scrollTo({ top: 0, behavior: "smooth" });
@@ -276,6 +328,18 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
               </p>
             )}
           </div>
+          {v && (
+            <button
+              type="button"
+              aria-pressed={fav}
+              aria-label={fav ? `Tirar ${v.name} das favoritas` : `Favoritar ${v.name}`}
+              onClick={star}
+              className="-mr-2 flex size-11 shrink-0 touch-manipulation items-center justify-center rounded-full transition-[scale,background-color] duration-150 hover:bg-white/10 active:scale-90"
+            >
+              <Star className={`size-6 ${fav ? "fill-current" : "text-zinc-300"}`} />
+            </button>
+          )}
+          <TopLinks />
           <Link to="/" viewTransition aria-label="loop, início" className="-mr-2 flex h-11 shrink-0 items-center">
             <Logo className="h-9" />
           </Link>
@@ -290,11 +354,22 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
               today={today}
               days={days ?? []}
               date={date}
-              count={clips.data && !changing ? list.length : undefined}
+              count={clips.data && !changing ? dayList.length : undefined}
               onDate={changeDay}
               onHint={(d) => void queryClient.prefetchQuery({ ...loadDay(d), staleTime: 5_000 })}
             />
-            <HourRail hours={shown.hours} />
+            {hours ? (
+              <button
+                type="button"
+                onClick={wholeDay}
+                aria-label={`Só das ${hoursLabel(hours)}. Ver o dia todo`}
+                className="flex h-11 touch-manipulation items-center gap-2 rounded-full bg-surface-2 pr-3 pl-4 text-base font-bold whitespace-nowrap tabular-nums transition-[scale,background-color] duration-150 hover:bg-white/20 active:scale-[0.97]"
+              >
+                {hoursLabel(hours)} <X className="size-4.5" />
+              </button>
+            ) : (
+              <HourRail hours={shown.rail} />
+            )}
           </StickyBar>
         )}
 
@@ -320,6 +395,7 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
             <GallerySkeleton />
           ) : (
             <>
+              {game && list.length > 0 && <GameHeader game={game} count={list.length} />}
               {shown.featured && (
                 <LatestClip
                   key={shown.featured.id}
@@ -328,9 +404,23 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
                   frame={shown.frame}
                   seen={seen.has(shown.featured.id)}
                   onOpen={onOpen}
+                  onUsed={() => {
+                    if (shown.featured && v && picked && date) remember(shown.featured, { date_local: date, court_key: picked.key, court_name: picked.name, venue_name: v.name, venue_key: v.key }, true);
+                  }}
                 />
               )}
-              {shown.list.length === 0 && <EmptyState isToday={shown.isToday} />}
+              {shown.list.length === 0 &&
+                (shown.hours && date && today ? (
+                  <GameEmpty
+                    expired={date <= shiftDate(today, -(v?.retention_days ?? 7))}
+                    retention={v?.retention_days ?? 7}
+                    hours={shown.hours}
+                    hasOthers={dayList.length > 0}
+                    onWholeDay={wholeDay}
+                  />
+                ) : (
+                  <EmptyState isToday={shown.isToday} />
+                ))}
               {shown.groups.map((g, i) => (
                 <HourGroup
                   key={g.hour}
@@ -341,11 +431,18 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
                   seen={seen}
                   showCourt={!shown.court}
                   first={i === 0}
+                  hours={shown.hours ? hoursParam(shown.hours) : undefined}
                   onOpen={onOpen}
+                  onShare={shown.hours || changing ? undefined : setGameHour}
                   insert={i === 0 ? sponsors : undefined}
                 />
               ))}
               {shown.groups.length === 0 && sponsors}
+              {shown.hours && list.length > 0 && dayList.length > list.length && (
+                <button type="button" onClick={wholeDay} className="h-12 touch-manipulation self-center rounded-full bg-surface-2 px-6 text-base font-bold hover:bg-white/20 active:scale-[0.97]">
+                  Ver o dia todo
+                </button>
+              )}
             </>
           )}
         </div>
@@ -360,11 +457,40 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
           </details>
         )}
 
+        {v && installWay && !loading && (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setStarred(false);
+              installSheet.current?.showModal();
+            }}
+            className="mt-3 flex min-h-13 w-full touch-manipulation items-center justify-between rounded-2xl bg-surface px-4 text-left text-base font-bold"
+          >
+            Colocar o loop na tela inicial
+            <ChevronRight className="size-5 text-zinc-400" />
+          </button>
+        )}
+
         <footer className="mt-6 text-center text-[13px] text-zinc-400">
           {list.length > 1 ? "Segure o dedo num replay pra ver a prévia. " : ""}
           Os vídeos ficam {v?.retention_days ?? 7} dias no ar.
         </footer>
       </main>
+      {v && date && (
+        <GameSheet
+          ref={gameSheet}
+          arena={{ key: v.key, name: v.name }}
+          courts={courts}
+          court={picked ?? null}
+          date={date}
+          clips={clips.data?.clips ?? []}
+          hour={gameHour}
+          onClose={() => setGameHour(null)}
+          onDone={() => gameSheet.current?.close()}
+        />
+      )}
+      {v && <InstallSheet ref={installSheet} way={installWay} arena={v.name} justStarred={starred} />}
     </BrandScope>
   );
 }

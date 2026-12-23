@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, ChevronUp, Film, Loader2, Pause, Play, Scissors, Volume2, VolumeX, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronUp, Film, Loader2, MoveHorizontal, Pause, Play, Scissors, Smartphone, Volume2, VolumeX, ZoomIn, ZoomOut } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
+import { inHours, parseHours } from "../../../src/game";
 import {
   dayWord,
   expiryLabel,
@@ -18,26 +19,35 @@ import {
 import { ICON_ACTION, IosSaveHint, SaveButton, SendButton } from "../components/ClipActions";
 import { AppHeader } from "../components/AppHeader";
 import { Notice } from "../components/Directory";
+import { PhotoSheet } from "../components/PhotoSheet";
+import { FrameTools } from "../player/FrameTools";
+import { capturePhoto } from "../player/photo";
 import { Scrubber } from "../player/Scrubber";
-import { initialRange, TrimPanel, type Range } from "../player/TrimPanel";
+import { SLOW_RATE, SlowButton } from "../player/SlowButton";
+import { TallFrame } from "../player/TallFrame";
+import { initialRange, partOf, TrimPanel, type Range, type Tall } from "../player/TrimPanel";
 import { useZoom, ZOOM_STEPS, type ZoomApi } from "../player/useZoom";
-import { clock, useVideo } from "../player/video";
+import { canMakeVertical } from "../player/vertical";
+import { clock, useFrameStep, useVideo } from "../player/video";
+import { forget, remember } from "../mine";
 import { courtHref } from "../routes";
 import { markSeen } from "../seen";
 import { BrandScope } from "../shared/brand";
+import { useTitle } from "../shared/useTitle";
 
 /*
  * /replay/:id — o replay em tela cheia, em três áreas que não se misturam:
  *   topo      voltar, qual lance é e quantos são (no computador, também as setas de lance anterior/próximo);
  *   meio      o vídeo. Arrastar pra cima/baixo troca de lance (a pilha do dia da quadra, mais novo em
  *             cima, igual à lista); com zoom, os gestos são só da imagem e a pilha trava (player/useZoom);
- *   embaixo   barra de navegação e som; Enviar, Salvar, Cortar e Zoom (ou a escolha do trecho).
+ *   embaixo   barra de navegação, som e zoom; câmera lenta (pausado: quadro a quadro e foto); Enviar, Salvar,
+ *             Cortar e Stories, o vídeo em pé (ou, no lugar de tudo, a escolha do trecho).
  * O lance da vez toca sozinho (sem som: é o que o celular deixa tocar sem toque; botão de som quando o
  * vídeo tem áudio), toque pausa, dois toques dão zoom. O endereço acompanha o lance (replaceState), então
  * compartilhar o link e recarregar continuam caindo no mesmo replay. Só o da vez e os vizinhos carregam vídeo.
  */
 
-type NavState = { thumb?: string | null; aspect?: ClipAspect; /** Veio de uma lista do site: "voltar" volta pra ela. */ inApp?: boolean } | null;
+type NavState = { thumb?: string | null; aspect?: ClipAspect; /** Veio de uma lista do site: "voltar" volta pra ela. */ inApp?: boolean; /** Veio do link de um jogo ("19-21"): a pilha é só dos lances dele. */ hours?: string } | null;
 
 const asSummary = (c: ClipDetail): ClipSummary => ({
   id: c.id,
@@ -64,8 +74,11 @@ type SlideProps = {
   near: boolean;
   muted: boolean;
   morph: boolean;
-  /** Arrastando a barra ou o corte: a pausa é de passagem, sem o botão grande no meio. */
+  /** Arrastando a barra ou andando quadro a quadro: sem o botão grande no meio da imagem. */
   holding: boolean;
+  /** Vídeo em pé: o quadro vira 9:16 e arrastar pro lado escolhe o pedaço da quadra. */
+  tall: Tall | null;
+  onFrame: (x: number) => void;
   onVideo: (el: HTMLVideoElement | null) => void;
   onZoomApi: (api: ZoomApi) => void;
   onZoom: (scale: number, locked: boolean) => void;
@@ -80,14 +93,14 @@ const togglePlay = (el: HTMLVideoElement | null) => {
   else el.pause();
 };
 
-function Slide({ clip, active, near, muted, morph, holding, onVideo, onZoomApi, onZoom, onAudio, onWatched, onUnmuteBlocked }: SlideProps) {
+function Slide({ clip, active, near, muted, morph, holding, tall, onFrame, onVideo, onZoomApi, onZoom, onAudio, onWatched, onUnmuteBlocked }: SlideProps) {
   const video = useRef<HTMLVideoElement>(null);
   const stage = useRef<HTMLElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const [paused, setPaused] = useState(false);
   const [waiting, setWaiting] = useState(false);
 
-  const zoom = useZoom({ stage, frame, enabled: active, onChange: onZoom, onTap: () => togglePlay(video.current) });
+  const zoom = useZoom({ stage, frame, enabled: active && !tall, onChange: onZoom, onTap: () => togglePlay(video.current) });
   useEffect(() => {
     if (!active) return;
     onZoomApi(zoom);
@@ -130,7 +143,7 @@ function Slide({ clip, active, near, muted, morph, holding, onVideo, onZoomApi, 
   };
   useEffect(() => () => window.clearTimeout(waitTimer.current), []);
 
-  const wide = clip.aspect === "16:9";
+  const wide = clip.aspect === "16:9" && !tall;
   return (
     <article
       ref={stage}
@@ -154,7 +167,8 @@ function Slide({ clip, active, near, muted, morph, holding, onVideo, onZoomApi, 
             playsInline
             draggable={false}
             preload={active ? "auto" : "metadata"}
-            className="pointer-events-none size-full object-contain"
+            style={tall ? { objectPosition: `${tall.x * 100}% 50%` } : undefined}
+            className={`pointer-events-none size-full ${tall ? "object-cover" : "object-contain"}`}
             onPlay={() => setPaused(false)}
             onPause={() => setPaused(true)}
             onWaiting={() => wait(true)}
@@ -171,6 +185,7 @@ function Slide({ clip, active, near, muted, morph, holding, onVideo, onZoomApi, 
         ) : clip.thumb_url ? (
           <img src={clip.thumb_url} alt="" loading="lazy" draggable={false} className="size-full object-contain" />
         ) : null}
+        {tall && <TallFrame {...tall} video={video} onFrame={onFrame} onTap={() => togglePlay(video.current)} />}
       </div>
 
       {active && waiting ? (
@@ -214,11 +229,12 @@ function ReplayViewer({ initialId }: { initialId: string }) {
   });
 
   // pilha do dia (a mesma ordem da galeria); sem ela ainda, só o replay do link
+  const hours = useMemo(() => parseHours(nav?.hours), [nav?.hours]);
   const list = useMemo<ClipSummary[]>(() => {
-    const l = day.data?.clips ?? [];
+    const l = (day.data?.clips ?? []).filter((x) => !hours || inHours(x.hour, hours));
     if (c && l.some((x) => x.id === c.id)) return l;
     return c ? [asSummary(c)] : [];
-  }, [day.data, c]);
+  }, [day.data, c, hours]);
 
   const [activeId, setActiveId] = useState(initialId);
   const [muted, setMuted] = useState(true);
@@ -232,6 +248,21 @@ function ReplayViewer({ initialId }: { initialId: string }) {
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const { duration, playing, second } = useVideo(video);
   const [holding, setHolding] = useState(false);
+  const stepFrame = useFrameStep(video);
+  /** Andou quadro a quadro: está olhando a imagem parada, o botão de tocar não pode ficar na frente. */
+  const [looking, setLooking] = useState(false);
+  useEffect(() => {
+    if (playing) setLooking(false);
+  }, [playing]);
+  const onStep = useCallback(
+    (dir: 1 | -1) => {
+      browsed.current = true;
+      setLooking(true);
+      stepFrame(dir);
+    },
+    [stepFrame],
+  );
+  const [photo, setPhoto] = useState<{ blob: Blob; name: string } | null>(null);
   /** Já mexeu na barra ou pausou: o corte abre em volta de onde a pessoa está. */
   const browsed = useRef(false);
 
@@ -246,10 +277,52 @@ function ReplayViewer({ initialId }: { initialId: string }) {
     if (scroller.current) scroller.current.style.overflowY = lock ? "hidden" : "";
   }, []);
 
-  const [range, setRange] = useState<Range | null>(null);
+  // câmera lenta: sem som (arrastado) e volta ao normal em outro lance
+  const [slow, setSlow] = useState(false);
+  const onSlow = () => setSlow((s) => !s);
   useEffect(() => {
-    // outro lance: zoom normal e corte fechado
+    if (!video) return;
+    const rate = (r: number) => (video.defaultPlaybackRate = video.playbackRate = r);
+    rate(slow ? SLOW_RATE : 1);
+    return () => void rate(1);
+  }, [video, slow]);
+
+  // vídeo em pé: usa a escolha do trecho; o lado da quadra fica de um lance pro outro (a câmera é a mesma)
+  const [canTall, setCanTall] = useState(false);
+  useEffect(() => void canMakeVertical().then(setCanTall), []);
+  const [tallOn, setTallOn] = useState(false);
+  const [side, setSide] = useState(0.5);
+  const [framed, setFramed] = useState(false);
+  const logos = useMemo(() => c?.video_logos ?? [], [c?.video_logos]);
+  const tall = useMemo<Tall | null>(() => (tallOn ? { x: side, logos } : null), [tallOn, side, logos]);
+  const onFrame = useCallback((x: number) => {
+    setSide(x);
+    setFramed(true);
+  }, []);
+
+  const [range, setRange] = useState<Range | null>(null);
+  const openTrim = (standing: boolean) => {
+    zoomApi.current?.reset();
+    setTallOn(standing);
+    setRange(initialRange(duration, browsed.current && video ? video.currentTime : null));
+  };
+  const closeTrim = () => {
     setRange(null);
+    setTallOn(false);
+  };
+  useEffect(() => {
+    // enquadrando, o dedo é só do vídeo: a pilha não troca de lance
+    const el = scroller.current;
+    if (!el || !tallOn) return;
+    el.style.overflowY = "hidden";
+    return () => void (el.style.overflowY = "");
+  }, [tallOn]);
+  useEffect(() => {
+    // outro lance: zoom e velocidade normais, corte fechado
+    setRange(null);
+    setTallOn(false);
+    setLooking(false);
+    setSlow(false);
     setZoom(1);
     setLocked(false);
     if (scroller.current) scroller.current.style.overflowY = "";
@@ -297,7 +370,6 @@ function ReplayViewer({ initialId }: { initialId: string }) {
         setActiveId(id);
         setHint(false);
         window.history.replaceState(window.history.state, "", `/replay/${id}`);
-        if (c) document.title = `loop · ${c.venue_name} · ${c.court_name} · ${shortDate(c.date_local)} ${list[i].time_local}`;
       }
     });
   }
@@ -320,12 +392,14 @@ function ReplayViewer({ initialId }: { initialId: string }) {
     [idx, list.length],
   );
 
-  // teclado (computador): ↑/↓ troca de lance, ←/→ anda no vídeo, espaço pausa
+  // teclado (computador): ↑/↓ troca de lance, ←/→ anda no vídeo, vírgula/ponto anda um quadro, espaço pausa
+  const trimming = range !== null;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const tag = e.target instanceof HTMLElement ? e.target.tagName : "";
       if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
       if (e.key === " " && ["BUTTON", "A"].includes(tag)) return; // espaço num botão/link faz o clique dele
+      if (document.querySelector("dialog[open]")) return;
       if (["ArrowDown", "PageDown", "j"].includes(e.key)) {
         e.preventDefault();
         go(1);
@@ -338,24 +412,51 @@ function ReplayViewer({ initialId }: { initialId: string }) {
       } else if (e.key === " ") {
         e.preventDefault();
         togglePlay(video);
+      } else if ((e.key === "," || e.key === ".") && !trimming) {
+        onStep(e.key === "," ? -1 : 1);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [video, go]);
+  }, [video, go, onStep, trimming]);
 
   const onAudio = useCallback((id: string, has: boolean) => {
     setAudio((a) => (a[id] === has || (a[id] && !has) ? a : { ...a, [id]: has }));
   }, []);
-  const onWatched = useCallback((id: string) => {
-    if (watched.current.has(id)) return;
-    watched.current.add(id);
-    markSeen(id);
-    sendEvent(id, "view");
-  }, []);
+  const onWatched = useCallback(
+    (id: string) => {
+      if (watched.current.has(id)) return;
+      watched.current.add(id);
+      markSeen(id);
+      sendEvent(id, "view");
+      const clip = list.find((x) => x.id === id);
+      if (c && clip) remember(clip, c);
+    },
+    [list, c],
+  );
+  /** Enviou ou salvou o lance da vez. */
+  const onUsed = () => {
+    if (c && active) remember(active, c, true);
+  };
+  useTitle(c && active ? `loop · ${c.venue_name} · ${c.court_name} · ${shortDate(c.date_local)} ${active.time_local}` : "loop");
+  /** O que sai no Enviar e no Salvar: o que está tocando (em câmera lenta, o replay inteiro lento). */
+  const file = active && slow && duration ? partOf(active, { start: 0, end: duration }, true) : active;
+  const gone = detail.error instanceof NotFoundError;
+  useEffect(() => {
+    if (gone) forget(initialId);
+  }, [gone, initialId]);
   const onUnmuteBlocked = useCallback(() => setMuted(true), []);
+  const takePhoto = async () => {
+    if (!video || !active || !c) return;
+    try {
+      const blob = await capturePhoto(video);
+      setPhoto({ blob, name: `lance-${c.court_key}-${c.date_local}-${active.time_local.replace(":", "h")}.jpg` });
+    } catch (err) {
+      console.warn("foto falhou", err);
+    }
+  };
 
-  if (detail.error instanceof NotFoundError) return <Expired />;
+  if (gone) return <Expired />;
 
   const title = c ? `loop · ${c.venue_name} · ${c.court_name}` : "loop";
   const back = c ? `${courtHref(c.venue_key, c.court_key)}${c.date_local === todayBrt() ? "" : `?d=${c.date_local}`}` : "/";
@@ -389,7 +490,7 @@ function ReplayViewer({ initialId }: { initialId: string }) {
             </span>
           </h1>
           {list.length > 1 && (
-            <div className="flex items-center justify-end" role="group" aria-label="Outros lances do dia">
+            <div className="flex items-center justify-end" role="group" aria-label={hours ? "Outros lances do jogo" : "Outros lances do dia"}>
               <button type="button" onClick={() => go(-1)} disabled={idx === 0} aria-label="Lance mais novo" className={arrow}>
                 <ChevronUp className="size-6" />
               </button>
@@ -416,9 +517,11 @@ function ReplayViewer({ initialId }: { initialId: string }) {
                   clip={clip}
                   active={clip.id === active?.id}
                   near={Math.abs(i - idx) <= 1}
-                  muted={muted}
+                  muted={muted || slow}
                   morph={clip.id === initialId}
-                  holding={holding}
+                  holding={holding || looking}
+                  tall={clip.id === active?.id ? tall : null}
+                  onFrame={onFrame}
                   onVideo={setVideo}
                   onZoomApi={onZoomApi}
                   onZoom={onZoom}
@@ -444,10 +547,17 @@ function ReplayViewer({ initialId }: { initialId: string }) {
               <ZoomOut className="size-4" /> Tirar zoom
             </button>
           )}
-          {hint && list.length > 1 && !locked && (
+          {tallOn && !framed && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-[30%] flex justify-center">
+              <span className="animate-rise-in inline-flex items-center gap-2 rounded-full bg-surface-2 px-4 py-2 text-sm font-semibold">
+                <MoveHorizontal className="size-4" /> Arraste pro lado pra enquadrar
+              </span>
+            </div>
+          )}
+          {hint && list.length > 1 && !locked && !trimming && (
             <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center short:hidden mouse:hidden">
               <span className="animate-rise-in inline-flex items-center gap-1.5 rounded-full bg-surface-2 px-4 py-2 text-sm font-semibold">
-                <ChevronUp className="size-4 animate-bounce" /> Arraste pra ver os outros lances do dia
+                <ChevronUp className="size-4 animate-bounce" /> Arraste pra ver os outros lances do {hours ? "jogo" : "dia"}
               </span>
             </div>
           )}
@@ -467,7 +577,11 @@ function ReplayViewer({ initialId }: { initialId: string }) {
                 range={range}
                 onRange={setRange}
                 onHold={setHolding}
-                onClose={() => setRange(null)}
+                slow={slow}
+                onSlow={onSlow}
+                tall={tall}
+                onClose={closeTrim}
+                onUsed={onUsed}
               />
             ) : (
               <div className="flex flex-col short:flex-row short:items-center short:gap-1">
@@ -492,40 +606,47 @@ function ReplayViewer({ initialId }: { initialId: string }) {
                       setHolding(on);
                     }}
                   />
-                  {active && audio[active.id] && (
-                    <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Ligar o som" : "Desligar o som"} className={`${plain} -mr-2.5 short:mr-0`}>
+                  {active && audio[active.id] && !slow && (
+                    <button type="button" onClick={() => setMuted((m) => !m)} aria-label={muted ? "Ligar o som" : "Desligar o som"} className={plain}>
                       {muted ? <VolumeX className="size-6" /> : <Volume2 className="size-6" />}
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => zoomApi.current?.cycle()}
+                    aria-label={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "Tirar zoom" : "Aumentar zoom"}
+                    className={`${plain} -mr-2.5 short:mr-0`}
+                  >
+                    {zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? <ZoomOut className="size-6" /> : <ZoomIn className="size-6" />}
+                  </button>
                 </div>
-                <p className="mb-3.5 flex justify-between gap-3 text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums short:mb-0 short:px-1">
+                <div className="mb-3 flex h-9 items-center gap-3 text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums short:mb-0 short:gap-2 short:px-1">
                   <span>
                     {clock(second)} / {clock(duration)}
                   </span>
-                  <span className="short:hidden">{active && expiryLabel(active.expires_at)}</span>
-                </p>
-                {active && (
-                  <div className="flex items-center gap-1.5 short:gap-1" key={active.id}>
-                    <SendButton clip={active} title={title} size="lg" tight />
-                    <SaveButton clip={active} title={title} icon />
-                    <button
-                      type="button"
-                      disabled={!duration}
-                      onClick={() => setRange(initialRange(duration, browsed.current && video ? video.currentTime : null))}
-                      className={ICON_ACTION}
-                    >
+                  {duration > 0 && !playing && !holding ? (
+                    <FrameTools onStep={onStep} onPhoto={() => void takePhoto()} />
+                  ) : (
+                    <>
+                      <SlowButton on={slow} onToggle={onSlow} />
+                      <span className="ml-auto short:hidden">{active && expiryLabel(active.expires_at)}</span>
+                    </>
+                  )}
+                </div>
+                {active && file && (
+                  <div className="flex items-center gap-1.5 short:gap-1" key={file.play_url}>
+                    <SendButton clip={file} title={title} size="lg" label={slow ? "Enviar lento" : "Enviar"} tight onUsed={onUsed} />
+                    <SaveButton clip={file} title={title} icon onUsed={onUsed} />
+                    <button type="button" disabled={!duration} onClick={() => openTrim(false)} className={ICON_ACTION}>
                       <Scissors className="size-6" />
                       <span className="short:sr-only">Cortar</span>
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => zoomApi.current?.cycle()}
-                      aria-label={zoom >= ZOOM_STEPS[ZOOM_STEPS.length - 1] ? "Tirar zoom" : "Aumentar zoom"}
-                      className={ICON_ACTION}
-                    >
-                      <ZoomIn className="size-6" />
-                      <span className={`tabular-nums ${zoom > 1 ? "font-extrabold text-white" : "short:sr-only"}`}>{zoom > 1 ? `${String(zoom).replace(".", ",")}×` : "Zoom"}</span>
-                    </button>
+                    {canTall && active.aspect === "16:9" && (
+                      <button type="button" disabled={!duration} onClick={() => openTrim(true)} aria-label="Vídeo em pé pra Stories" className={ICON_ACTION}>
+                        <Smartphone className="size-6" />
+                        <span className="short:sr-only">Stories</span>
+                      </button>
+                    )}
                   </div>
                 )}
                 <IosSaveHint className="mt-2 text-center short:hidden" />
@@ -533,6 +654,7 @@ function ReplayViewer({ initialId }: { initialId: string }) {
             )}
           </div>
         </div>
+        {photo && <PhotoSheet photo={photo.blob} name={photo.name} title={title} onUsed={onUsed} onClose={() => setPhoto(null)} />}
       </div>
     </BrandScope>
   );

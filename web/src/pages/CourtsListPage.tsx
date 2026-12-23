@@ -4,12 +4,16 @@ import { fetchCourts, type CourtListItem } from "../api";
 import { AppHeader } from "../components/AppHeader";
 import { DirectoryHero, DirectoryRow, ListSkeleton } from "../components/Directory";
 import { paths } from "../routes";
+import { useScrollMemory } from "../scroll";
 import { BrandLogo } from "../shared/brand";
+import { useTitle } from "../shared/useTitle";
 
 /** /quadras: todas as quadras de todas as arenas, agrupadas por arena. */
 export function CourtsListPage() {
   const courts = useQuery({ queryKey: ["courts"], queryFn: fetchCourts, refetchInterval: 60_000 });
   const list = courts.data?.courts ?? [];
+  useScrollMemory(!courts.isPending);
+  useTitle("loop · Quadras");
 
   const groups: { venue: CourtListItem; courts: CourtListItem[] }[] = [];
   for (const co of list) {

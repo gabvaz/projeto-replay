@@ -1,6 +1,7 @@
 import { Check, ChevronDown } from "lucide-react";
 import { useRef } from "react";
 import { shiftDate, shortDate, type DayCount } from "../api";
+import { Sheet } from "./Sheet";
 
 function dayLabel(date: string, today: string): string {
   if (date === today) return "Hoje";
@@ -20,10 +21,7 @@ type Props = {
   onHint?: (date: string) => void;
 };
 
-/**
- * O dia mostrado, num botão só; tocar abre a folha com os dias que têm replay. É um `dialog` de verdade:
- * o "voltar" do Android e o Esc fecham a folha, em vez de sair da página.
- */
+/** O dia mostrado, num botão só; tocar abre a folha com os dias que têm replay. */
 export function DayPicker({ today, days, date, count, onDate, onHint }: Props) {
   const sheet = useRef<HTMLDialogElement>(null);
   const list = days.map((d) => (d.date === date && count !== undefined ? { ...d, count } : d));
@@ -43,41 +41,33 @@ export function DayPicker({ today, days, date, count, onDate, onHint }: Props) {
         {dayLabel(date, today)}
         <ChevronDown className="size-4.5" strokeWidth={2.5} />
       </button>
-      <dialog
-        ref={sheet}
-        aria-label="Escolher o dia"
-        onClick={(e) => e.target === e.currentTarget && e.currentTarget.close()}
-        className="sheet"
-      >
-        <div className="px-4 pt-3 pb-[calc(1rem+env(safe-area-inset-bottom))]">
-          <span className="mx-auto mb-4 block h-1 w-10 rounded-full bg-white/25" aria-hidden />
-          <ul className="flex flex-col">
-            {list.map((d) => {
-              const on = d.date === date;
-              return (
-                <li key={d.date}>
-                  <button
-                    type="button"
-                    aria-pressed={on}
-                    onPointerDown={() => onHint?.(d.date)}
-                    onClick={() => {
-                      sheet.current?.close();
-                      if (!on) onDate(d.date);
-                    }}
-                    className={`flex h-14 w-full touch-manipulation items-center gap-3 rounded-2xl px-4 text-left text-lg font-bold transition-colors active:bg-white/10 ${on ? "bg-white/10" : ""}`}
-                  >
-                    {dayLabel(d.date, today)}
-                    <span className="ml-auto text-base font-semibold text-zinc-400 tabular-nums">
-                      {d.count === 0 ? "nenhum lance" : d.count === 1 ? "1 lance" : `${d.count} lances`}
-                    </span>
-                    <Check className={`size-5 ${on ? "" : "invisible"}`} strokeWidth={2.5} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      </dialog>
+      <Sheet ref={sheet} label="Escolher o dia">
+        <ul className="flex flex-col">
+          {list.map((d) => {
+            const on = d.date === date;
+            return (
+              <li key={d.date}>
+                <button
+                  type="button"
+                  aria-pressed={on}
+                  onPointerDown={() => onHint?.(d.date)}
+                  onClick={() => {
+                    sheet.current?.close();
+                    if (!on) onDate(d.date);
+                  }}
+                  className={`flex h-14 w-full touch-manipulation items-center gap-3 rounded-2xl px-4 text-left text-lg font-bold transition-colors active:bg-white/10 ${on ? "bg-white/10" : ""}`}
+                >
+                  {dayLabel(d.date, today)}
+                  <span className="ml-auto text-base font-semibold text-zinc-400 tabular-nums">
+                    {d.count === 0 ? "nenhum lance" : d.count === 1 ? "1 lance" : `${d.count} lances`}
+                  </span>
+                  <Check className={`size-5 ${on ? "" : "invisible"}`} strokeWidth={2.5} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      </Sheet>
     </>
   );
 }

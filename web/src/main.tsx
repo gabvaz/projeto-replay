@@ -7,11 +7,14 @@ import { createRoot } from "react-dom/client";
 import { createBrowserRouter, Navigate, RouterProvider, useLocation, useParams } from "react-router";
 import { NotFoundError } from "./api";
 import { ArenaPage } from "./pages/ArenaPage";
+import { PublicShell } from "./components/TabBar";
 import { ArenasPage } from "./pages/ArenasPage";
 import { ClipPage } from "./pages/ClipPage";
 import { CourtRedirect } from "./pages/CourtRedirect";
 import { CourtsListPage } from "./pages/CourtsListPage";
+import { GameRedirect } from "./pages/GameRedirect";
 import { HomePage } from "./pages/HomePage";
+import { MinePage } from "./pages/MinePage";
 import { paths } from "./routes";
 import "./index.css";
 
@@ -53,10 +56,20 @@ function LegacyReplay() {
 }
 
 const router = createBrowserRouter([
-  { path: "/", element: <HomePage /> },
-  { path: "/arenas", element: <ArenasPage /> },
-  // arena e quadra são a mesma tela (uma rota só: trocar de quadra não remonta a página)
-  { path: "/arenas/:arena/:court?", element: <ArenaPage /> },
+  // telas de navegar, com a barra embaixo
+  {
+    element: <PublicShell />,
+    children: [
+      { path: "/", element: <HomePage /> },
+      { path: "/arenas", element: <ArenasPage /> },
+      // arena e quadra são a mesma tela (uma rota só: trocar de quadra não remonta a página)
+      { path: "/arenas/:arena/:court?", element: <ArenaPage /> },
+      { path: "/quadras", element: <CourtsListPage /> },
+      { path: "/meus-lances", element: <MinePage /> },
+      { path: "*", element: <HomePage /> },
+    ],
+  },
+  { path: "/jogo/:arena/:court/:date/:hours", element: <GameRedirect /> },
   {
     path: "/arenas/:arena/:court/qr",
     element: (
@@ -65,7 +78,6 @@ const router = createBrowserRouter([
       </Suspense>
     ),
   },
-  { path: "/quadras", element: <CourtsListPage /> },
   { path: "/replay/:id", element: <ClipPage /> },
   // Atalhos e URLs antigas (QR impresso, links compartilhados)
   { path: "/quadra/:key", element: <CourtRedirect /> },
@@ -102,7 +114,6 @@ const router = createBrowserRouter([
       </Suspense>
     ),
   },
-  { path: "*", element: <HomePage /> },
 ]);
 
 createRoot(document.getElementById("root")!).render(

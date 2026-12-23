@@ -3,9 +3,10 @@ import { cors } from "hono/cors";
 import { admin, payloadIssues } from "./admin";
 import { arena } from "./arena";
 import { adminAuth, arenaAuth, edgeAuth, ensureBootstrapAdmin } from "./auth";
-import { FRAME_PROBE, indexBytes, isKeyFrame, planTrim, TrimError } from "./mp4";
+import { ALL_COURTS, hoursLabel, parseHours } from "./game";
+import { FRAME_PROBE, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "./mp4";
 import { brandOf } from "./queries";
-import { publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
+import { clipSponsors, publicSponsors, serveSponsorImage, sponsorsForEdge } from "./sponsors";
 import { CRON_ALERTS, runAlerts, runDaily } from "./jobs";
 import { adminRemote, edgeRemote, takePendingCommands } from "./remote";
 import {
@@ -405,6 +406,20 @@ app.get("/api/venues/:key", async (c) => {
   });
 });
 
+/** Ícone na tela inicial: abre direto na arena de onde foi adicionado (no iPhone o atalho não enxerga o que o Safari guardou). */
+app.get("/api/venues/:key/manifest", async (c) => {
+  const venue = await c.env.DB.prepare("SELECT public_key AS key, COALESCE(public_name, name) AS name FROM venues WHERE public_key = ?")
+    .bind(await currentVenueKey(c.env.DB, c.req.param("key")))
+    .first<{ key: string; name: string }>();
+  if (!venue) return c.json({ error: "venue_not_found" }, 404);
+  const base = await (await c.env.ASSETS.fetch(new URL("/manifest.webmanifest", c.req.url))).json<Record<string, unknown>>();
+  const start = `/arenas/${encodeURIComponent(venue.key)}`;
+  return c.body(JSON.stringify({ ...base, id: start, start_url: start, name: `loop ${venue.name}` }), 200, {
+    "content-type": "application/manifest+json",
+    "cache-control": "public, max-age=3600",
+  });
+});
+
 app.get("/api/venues/:key/clips", async (c) => {
   const date = c.req.query("date") ?? todayBrt();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return c.json({ error: "invalid_date" }, 400);
@@ -530,17 +545,17 @@ app.get("/api/clips/:id", async (c) => {
     ...rest,
     venue_name: brand.name,
     brand,
-    sponsors: await publicSponsors(c.env.DB, String(venue_id)),
+    ...(await clipSponsors(c.env.DB, String(venue_id))),
     thumb_url: thumb_key ? `/clips/${clip.id}/thumb.jpg` : null,
     play_url: `/clips/${clip.id}`,
     download_url: `/clips/${clip.id}?download=1`,
   });
 });
 
-/** view/share vêm do front; download é registrado no próprio GET do arquivo. */
+/** view/share vêm do front; download é registrado no próprio GET do arquivo, menos o do vídeo em pé (feito no aparelho). */
 app.post("/api/clips/:id/events", async (c) => {
   const body = await c.req.json<{ type?: string }>().catch((): { type?: string } => ({}));
-  if (body.type !== "view" && body.type !== "share") {
+  if (body.type !== "view" && body.type !== "share" && body.type !== "download") {
     return c.json({ error: "invalid_type" }, 400);
   }
 
@@ -777,10 +792,11 @@ const INDEX_MAX = 4 * 1024 * 1024;
 /** Marcas falsas seguidas que valem a pena conferir (na prática, uma). */
 const MAX_FAKE_KEYS = 5;
 
-/** `/clips/:id?start=&end=` — só o trecho pedido (segundos), sem recodificar. Ver src/mp4.ts. */
+/** `/clips/:id?start=&end=` — só o trecho pedido (segundos), sem recodificar; `&slow=1`, em câmera lenta. Ver src/mp4.ts. */
 async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, asDownload: boolean): Promise<Response> {
   const start = Number(c.req.query("start"));
   const end = Number(c.req.query("end"));
+  const slow = c.req.query("slow") === "1";
   if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) return c.json({ error: "invalid_range" }, 400);
 
   const read = async (offset: number, length: number) => {
@@ -798,7 +814,7 @@ async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, 
     // o índice da Pi tem marcas falsas de quadro-chave: confere no próprio quadro antes de começar por ele
     const fake = new Set<number>();
     for (;;) {
-      plan = planTrim(head, start, end, fake);
+      plan = planTrim(head, start, end, slow ? SLOW : 1, fake);
       const frame = fake.size < MAX_FAKE_KEYS && (await read(plan.key, FRAME_PROBE));
       if (!frame || isKeyFrame(frame)) break;
       fake.add(plan.key);
@@ -825,7 +841,7 @@ async function serveTrim(c: Context<Env>, clip: ClipRow & { venue_id: string }, 
   if (asDownload) c.executionCtx.waitUntil(recordEvent(c, clip, "download"));
 
   const headers = new Headers({ "content-type": "video/mp4", "cache-control": "private, max-age=60" });
-  if (asDownload) headers.set("content-disposition", `attachment; filename="replay-${clip.id}-trecho.mp4"`);
+  if (asDownload) headers.set("content-disposition", `attachment; filename="replay-${clip.id}-${slow ? "camera-lenta" : "trecho"}.mp4"`);
   return new Response(readable, { headers });
 }
 
@@ -901,34 +917,74 @@ async function clipOgPage(c: Context<Env>, id: string) {
   if (!clip) return indexRes;
 
   const origin = new URL(c.req.url).origin;
-  const title = `loop · ${clip.venue_name} · ${clip.court_name} · ${clip.when_local}`;
-  const image = clip.thumb_key ? `${origin}/clips/${clip.id}/thumb.jpg` : null;
-  const url = `${origin}/replay/${clip.id}`;
+  return withPreview(indexRes, {
+    title: `loop · ${clip.venue_name} · ${clip.court_name} · ${clip.when_local}`,
+    url: `${origin}/replay/${clip.id}`,
+    image: clip.thumb_key ? `${origin}/clips/${clip.id}/thumb.jpg` : null,
+  });
+}
 
-  const rewriter = new HTMLRewriter()
+/**
+ * Link do jogo (`/jogo/:arena/:quadra/:dia/19-21`), que vai pro grupo: aqui só entra a prévia; o site abre a
+ * quadra já filtrada. Endereço próprio pra página do QR (`/arenas/*`) continuar saindo direto dos arquivos.
+ */
+app.get("/jogo/:arena/:court/:date/:hours", async (c) => {
+  const { arena: venueKey, court, date } = c.req.param();
+  const indexRes = await c.env.ASSETS.fetch(new URL("/", c.req.url));
+  const hours = parseHours(c.req.param("hours"));
+  if (!hours || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return indexRes;
+
+  const venue = await c.env.DB.prepare("SELECT id, COALESCE(public_name, name) AS name FROM venues WHERE public_key = ?")
+    .bind(await currentVenueKey(c.env.DB, venueKey))
+    .first<{ id: string; name: string }>();
+  if (!venue) return indexRes;
+  const picked =
+    court === ALL_COURTS
+      ? null
+      : await c.env.DB.prepare("SELECT id, name FROM courts WHERE public_key = ? AND venue_id = ?").bind(court, venue.id).first<{ id: string; name: string }>();
+  if (court !== ALL_COURTS && !picked) return indexRes;
+
+  const dayStart = `${date} 00:00:00`;
+  const found = await c.env.DB.prepare(
+    `SELECT COUNT(*) AS n, MAX(CASE WHEN cl.thumb_key IS NOT NULL THEN cl.created_at || '|' || cl.id END) AS last
+     FROM clips cl JOIN courts co ON co.id = cl.court_id
+     WHERE co.venue_id = ? AND (? IS NULL OR cl.court_id = ?) AND cl.status = 'ready' AND cl.expires_at > datetime('now')
+       AND cl.created_at >= datetime(?, '+3 hours', ?) AND cl.created_at < datetime(?, '+3 hours', ?)`,
+  )
+    .bind(venue.id, picked?.id ?? null, picked?.id ?? null, dayStart, `+${hours.from} hours`, dayStart, `+${hours.to} hours`)
+    .first<{ n: number; last: string | null }>();
+
+  const url = new URL(c.req.url);
+  const thumb = found?.last?.split("|")[1];
+  const where = picked ? `${picked.name}, ${venue.name}` : venue.name;
+  const n = found?.n ?? 0;
+  return withPreview(indexRes, {
+    title: `Lances do jogo de ${date.slice(8, 10)}/${date.slice(5, 7)}, ${hoursLabel(hours)}`,
+    description: n > 0 ? `${where}. ${n === 1 ? "1 replay" : `${n} replays`} pra ver, salvar e enviar.` : `${where}. Veja os replays do jogo.`,
+    url: `${url.origin}${url.pathname}`,
+    image: thumb ? `${url.origin}/clips/${thumb}/thumb.jpg` : null,
+  });
+});
+
+/** Página do site com a prévia que o WhatsApp/Instagram mostra no link. */
+function withPreview(page: Response, p: { title: string; description?: string; url: string; image: string | null }): Response {
+  const content = (value: string | null | undefined) => ({
+    element(el: Element) {
+      if (value) el.setAttribute("content", value);
+      else el.remove();
+    },
+  });
+  const out = new HTMLRewriter()
     .on("title", {
       element(el) {
-        el.setInnerContent(title);
+        el.setInnerContent(p.title);
       },
     })
-    .on('meta[property="og:title"]', {
-      element(el) {
-        el.setAttribute("content", title);
-      },
-    })
-    .on('meta[property="og:url"]', {
-      element(el) {
-        el.setAttribute("content", url);
-      },
-    })
-    .on('meta[property="og:image"]', {
-      element(el) {
-        if (image) el.setAttribute("content", image);
-        else el.remove();
-      },
-    });
-
-  return rewriter.transform(indexRes);
+    .on('meta[property="og:title"]', content(p.title))
+    .on('meta[property="og:url"]', content(p.url))
+    .on('meta[property="og:image"]', content(p.image));
+  if (p.description) out.on('meta[property="og:description"]', content(p.description));
+  return out.transform(page);
 }
 
 app.get("/replay/:id", (c) => clipOgPage(c, c.req.param("id")));

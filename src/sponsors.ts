@@ -120,11 +120,21 @@ export async function sponsorsForEdge(db: D1Database, venueId: string) {
   };
 }
 
-/** Pro site público (página do replay e da quadra). */
-export async function publicSponsors(db: D1Database, venueId: string) {
-  return (await listSponsors(db, venueId))
-    .filter((s) => s.active && s.image_key && s.kind !== "logo")
-    .map((s) => ({ name: s.name, image_url: sponsorImageUrl(s) }));
+/** Pro site público (página da arena e da quadra). */
+export const publicSponsors = async (db: D1Database, venueId: string) => shown(await listSponsors(db, venueId));
+
+const shown = (rows: SponsorRow[]) =>
+  rows.filter((s) => s.active && s.image_key && s.kind !== "logo").map((s) => ({ name: s.name, image_url: sponsorImageUrl(s) }));
+
+/** Página do replay: patrocinadores e as logos com posição, pra redesenhar no vídeo em pé feito no celular. */
+export async function clipSponsors(db: D1Database, venueId: string) {
+  const rows = await listSponsors(db, venueId);
+  return {
+    sponsors: shown(rows),
+    video_logos: rows
+      .filter((s) => s.active && s.image_key && s.image_w && s.image_h)
+      .map((s) => ({ image_url: sponsorImageUrl(s), ratio: s.image_w! / s.image_h!, x: s.x, y: s.y, w: s.w, x16: s.x16, y16: s.y16, w16: s.w16 })),
+  };
 }
 
 /* ------------------------------------------------- handlers (painel e portal) */

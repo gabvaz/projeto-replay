@@ -1,3 +1,4 @@
+import { Share2 } from "lucide-react";
 import { Fragment, type ReactNode } from "react";
 import type { ClipSummary } from "../api";
 import { ClipCard, type ClipFrame } from "./ClipCard";
@@ -36,21 +37,38 @@ type Props = {
   showCourt: boolean;
   /** Primeira hora da página: as fotos dela carregam na frente. */
   first?: boolean;
+  /** Horário do jogo aberto pelo link ("19-21"), se for o caso. */
+  hours?: string;
   onOpen?: (clip: ClipSummary) => void;
+  /** Mandar os lances desta hora pro grupo. */
+  onShare?: (hour: number) => void;
   /** Vai no meio da lista, depois do segundo lance (patrocínio). */
   insert?: ReactNode;
 };
 
 /** Uma hora do dia: título e os replays dela. */
-export function HourGroup({ hour, clips, isToday, frame, seen, showCourt, first = false, onOpen, insert }: Props) {
+export function HourGroup({ hour, clips, isToday, frame, seen, showCourt, first = false, hours, onOpen, onShare, insert }: Props) {
   return (
     <section id={hourId(hour)} className="scroll-mt-[calc(4rem+env(safe-area-inset-top))]">
-      <h2 className="flex items-baseline gap-2 pb-2.5">
-        <span className="text-xl leading-none font-extrabold">{hour}h</span>
-        <span className="text-sm font-semibold text-zinc-400">
-          {clips.length} {clips.length === 1 ? "lance" : "lances"}
-        </span>
-      </h2>
+      <div className={`flex items-center justify-between gap-3 ${onShare ? "min-h-11 pb-1" : "pb-2.5"}`}>
+        <h2 className="flex items-baseline gap-2">
+          <span className="text-xl leading-none font-extrabold">{hour}h</span>
+          <span className="text-sm font-semibold text-zinc-400">
+            {clips.length} {clips.length === 1 ? "lance" : "lances"}
+          </span>
+        </h2>
+        {onShare && (
+          <button
+            type="button"
+            aria-haspopup="dialog"
+            aria-label={`Mandar os lances das ${hour}h pro grupo`}
+            onClick={() => onShare(hour)}
+            className="-mr-3 flex h-11 touch-manipulation items-center gap-2 rounded-full px-3 text-[15px] font-bold text-zinc-300 transition-colors hover:text-white active:bg-white/10"
+          >
+            <Share2 className="size-4.5" /> Mandar pro grupo
+          </button>
+        )}
+      </div>
       <div className={GRID[frame]}>
         {clips.map((clip, i) => (
           <Fragment key={clip.id}>
@@ -61,6 +79,7 @@ export function HourGroup({ hour, clips, isToday, frame, seen, showCourt, first 
               seen={seen.has(clip.id)}
               showCourt={showCourt}
               eager={first && i < 3}
+              hours={hours}
               onOpen={onOpen}
             />
             {insert && i === Math.min(1, clips.length - 1) && <div className="col-span-full empty:hidden">{insert}</div>}

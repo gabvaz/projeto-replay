@@ -33,25 +33,33 @@ Cada parte só com o ok do dono do produto.
 
 1. ~~Início, logo e vídeo~~: no ar desde 23/12 (versão `7736fe8c`). Falta: criar a conta de dono da Arcoplay, testar com a Pi de verdade e num celular real.
 2. Ao vivo: escolher a quadra e o tempo, iniciar, mandar o link e encerrar (chave do YouTube guardada e protegida).
-3. Replay de teste, pausar câmera, relatório pra patrocinador e aviso quando a arena cair.
+3. **Pausar câmera** (pedido do dono do produto, 21/12): quadra pausada não gera alerta nem aparece como fora do ar; liga de novo no mesmo botão. Dá pra fazer sem a Pi.
+4. Replay de teste (precisa da Pi no ar), relatório pra patrocinador e aviso ao dono quando a arena cair.
 
 ## Plano da experiência do jogador (22/12, depois de comparar com o Gravaê)
 
 Uma etapa por vez, cada uma publicada só com o ok do dono.
 
 1. ~~Interface nova, mesmas funções~~: no ar desde 22/12 (versão `15501858`).
-2. **Voltar ao Loop:** “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
-3. **Compartilhar:** link do jogo pro grupo, vídeo vertical pra Stories, câmera lenta.
+2. **Voltar ao Loop:** pronto no código em 23/12, falta publicar e testar em celular real: “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
+3. **Compartilhar:** link do jogo pro grupo, câmera lenta (no player e no arquivo enviado/salvo), quadro a quadro, foto do lance e vídeo em pé pra Stories (prontos no código em 23/12, falta publicar e testar em celular real).
 4. **Receita e controle:** patrocinador clicável com relatório, arena com senha.
 5. **Depois:** dois ângulos no mesmo lance; ao vivo no site só pra torneio ou jogo marcado.
+
+**Vídeo em pé (23/12, replays reais das 4 quadras):**
+
+- Refeito no próprio aparelho da pessoa (WebCodecs, biblioteca `mediabunny`, ~110 KB comprimida e baixada só no uso): sai 720×1280 H.264, ~3,8 MB pra 10 s. No Chrome do PC, 10 s de replay levam ~1,2 s e 24 s levam 2 a 3,5 s. Sem custo de servidor e sem passar pela Pi.
+- **Tela cheia** (recorte 9:16 com a posição escolhida pela pessoa) ficou melhor que “quadra toda com fundo desfocado”. A imagem é ampliada (405 → 720 px de largura): boa no celular, menos nítida que o replay deitado.
+- O recorte corta as logos gravadas no 16:9; elas voltam por cima, na posição 9:16 que a arena já configura (`x/y/w` de `venue_sponsors`). Se a arena mudou o layout 16:9 depois do replay, uma logo antiga pode aparecer cortada ou repetida no canto.
+- Falta medir no S25 e no iPhone (o encoder existe no Safari desde o iOS 16.4; não testado). Aparelho sem suporte não mostra a opção. O serviço de vídeo da Cloudflare (Media Transformations) só corta pelo centro e será cobrado por segundo de vídeo.
 
 Outra melhoria vista no caminho: a foto do replay tem 480 px de largura e agora aparece grande; subir pra ~960 px é no agent (vale pros replays novos).
 
 ## Ideias de produto (da pesquisa de concorrentes, 15/12 — conversar depois)
 
+- **Mais vistos da semana** na página da arena, com as visualizações e envios que já são contados (versão simples do “lance da semana”).
 - Relatório para o patrocinador (visualizações e envios dos replays com o logo, por mês).
-- Link da sessão do grupo (“Quadra 1, hoje, 20h às 21h”) pra mandar no WhatsApp.
-- Câmera lenta no fim do replay (o lance de novo em 0,5×).
+- Câmera lenta no fim do replay (o lance de novo em 0,5×), feita na Pi. O jogador já pode ver e salvar em câmera lenta pelo player.
 - Relatório de uso para o dono da arena (apertos, visualizações, downloads por quadra e horário).
 - Lance da semana com votação na página da arena.
 - Replay direto no WhatsApp (API oficial, custo por mensagem).

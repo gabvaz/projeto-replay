@@ -1,14 +1,20 @@
 import { Pause, Play, X } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
 import { useBackCloses } from "../shared/useBackCloses";
 import { canShareVideo, IosSaveHint, SaveButton, SendButton, type ClipRef } from "../components/ClipActions";
+import { SLOW_RATE, SlowButton } from "./SlowButton";
+import { verticalMaker, type VideoLogo } from "./vertical";
 import { clock, useHold, usePlayhead, useSeek } from "./video";
 
 /*
  * Escolher o trecho que vai ser enviado/salvo. Duas pontas (e o meio, que move o trecho inteiro); o vídeo
  * mostra o quadro da ponta que está sendo arrastada e, solto, fica repetindo só o trecho: o que toca é o
- * que vai ser salvo. O corte é feito no servidor (`/clips/:id?start=&end=`), sem perder qualidade.
+ * que vai ser salvo, inclusive em câmera lenta. O corte é feito no servidor (`/clips/:id?start=&end=&slow=`),
+ * sem perder qualidade. No vídeo em pé (`tall`), o trecho cortado é refeito no aparelho (vertical.ts).
  */
+
+/** Vídeo em pé: que lado da quadra aparece (0 = esquerda, 1 = direita) e as logos que vão por cima. */
+export type Tall = { x: number; logos: VideoLogo[] };
 
 export type Range = { start: number; end: number };
 const MIN_SEC = 1;
@@ -25,6 +31,12 @@ export function initialRange(duration: number, at: number | null, size = 10): Ra
   return { start: round(start), end: round(start + len) };
 }
 
+/** O arquivo do trecho, na velocidade em que está tocando. */
+export function partOf(clip: ClipRef, { start, end }: Range, slow: boolean): ClipRef {
+  const url = `/clips/${clip.id}?start=${start}&end=${end}${slow ? "&slow=1" : ""}`;
+  return { id: clip.id, play_url: url, download_url: `${url}&download=1` };
+}
+
 type Props = {
   clip: ClipRef;
   title: string;
@@ -34,10 +46,15 @@ type Props = {
   range: Range;
   onRange: (r: Range) => void;
   onHold: (holding: boolean) => void;
+  slow: boolean;
+  onSlow: () => void;
+  /** Nulo = no formato do replay. */
+  tall: Tall | null;
   onClose: () => void;
+  onUsed: () => void;
 };
 
-export function TrimPanel({ clip, title, video, duration, playing, range, onRange, onHold, onClose }: Props) {
+export function TrimPanel({ clip, title, video, duration, playing, range, onRange, onHold, slow, onSlow, tall, onClose, onUsed }: Props) {
   const track = useRef<HTMLDivElement>(null);
   const head = useRef<HTMLSpanElement>(null);
   const seek = useSeek(video);
@@ -121,16 +138,22 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
   const len = range.end - range.start;
   const pct = (t: number) => `${(t / duration) * 100}%`;
   const whole = len >= duration - 0.05;
-  const q = `start=${range.start}&end=${range.end}`;
-  // trecho = replay inteiro: o arquivo de sempre
-  const cut: ClipRef = whole ? clip : { id: clip.id, play_url: `/clips/${clip.id}?${q}`, download_url: `/clips/${clip.id}?${q}&download=1` };
+  // trecho = replay inteiro na velocidade normal: o arquivo de sempre
+  const flat = whole && !slow ? clip : partOf(clip, range, slow);
+  const maker = useMemo(() => (tall ? verticalMaker({ src: flat.play_url, x: tall.x, logos: tall.logos, slow }) : null), [flat.play_url, tall?.x, tall?.logos, slow]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => () => maker?.cancel(), [maker]);
+  const cut: ClipRef = maker ? { ...flat, make: maker.make } : flat;
   const preset = PRESETS.filter((n) => n < duration - 0.5);
 
   return (
-    <section aria-label="Escolher o trecho" className="flex flex-col gap-2 short:flex-row short:flex-wrap short:items-center">
+    <section aria-label={tall ? "Vídeo em pé" : "Escolher o trecho"} className="flex flex-col gap-2 short:flex-row short:flex-wrap short:items-center">
       <div className="flex items-center justify-between gap-3 short:contents">
-        <h2 className="text-lg font-extrabold short:sr-only">
-          Escolha o trecho <span className="ml-1 text-sm font-semibold text-zinc-300 tabular-nums">{len.toFixed(1).replace(".", ",")} s</span>
+        <h2 className="text-lg leading-tight font-extrabold short:sr-only">
+          {tall ? "Vídeo em pé" : "Escolha o trecho"}
+          <span className="block text-sm leading-tight font-semibold text-zinc-300 tabular-nums">
+            {clock(range.start)} a {clock(range.end)}, {slow && "sai com "}
+            {(slow ? len / SLOW_RATE : len).toFixed(1).replace(".", ",")} s
+          </span>
         </h2>
         <button
           type="button"
@@ -189,9 +212,7 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
         >
           {playing ? <Pause className="size-5 fill-current" /> : <Play className="size-5 translate-x-px fill-current" />}
         </button>
-        <span className="text-sm font-semibold whitespace-nowrap text-zinc-300 tabular-nums">
-          {clock(range.start)} a {clock(range.end)}
-        </span>
+        <SlowButton on={slow} onToggle={onSlow} label="Lenta" />
         <div role="group" aria-label="Tamanhos prontos" className="ml-auto flex items-center gap-1.5 short:ml-0">
           <span className="text-sm font-semibold text-zinc-300 narrow:sr-only">Últimos</span>
           {preset.map((n) => {
@@ -212,9 +233,9 @@ export function TrimPanel({ clip, title, video, duration, playing, range, onRang
       </div>
 
       {/* trecho novo = arquivo novo: a chave zera o que já estava preparado */}
-      <div className="flex gap-2 short:min-w-0 short:flex-1" key={q}>
-        {canShareVideo() && <SendButton clip={cut} title={title} size="lg" label="Enviar trecho" />}
-        <SaveButton clip={cut} title={title} size="lg" label="Salvar trecho" primary={!canShareVideo()} />
+      <div className="flex gap-2 short:min-w-0 short:flex-1" key={`${cut.play_url} ${tall?.x}`}>
+        {canShareVideo() && <SendButton clip={cut} title={title} size="lg" label={tall ? "Enviar" : "Enviar trecho"} onUsed={onUsed} />}
+        <SaveButton clip={cut} title={title} size="lg" label={tall ? "Salvar" : "Salvar trecho"} primary={!canShareVideo()} onUsed={onUsed} />
       </div>
       <IosSaveHint className="text-center short:hidden" />
     </section>

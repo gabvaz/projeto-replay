@@ -7,7 +7,10 @@ import { AppHeader } from "../components/AppHeader";
 import { ArenaCard, ListSkeleton } from "../components/Directory";
 import { HowItWorks } from "../components/HowItWorks";
 import { RecDot } from "../components/Logo";
+import { favsFirst, usePlaces } from "../places";
 import { paths } from "../routes";
+import { useScrollMemory } from "../scroll";
+import { useTitle } from "../shared/useTitle";
 
 function CourtCodeForm() {
   const navigate = useNavigate();
@@ -51,7 +54,10 @@ const HOME_ARENAS = 4;
 
 export function HomePage() {
   const venues = useQuery({ queryKey: ["venues"], queryFn: fetchVenues });
-  const list = venues.data?.venues ?? [];
+  const places = usePlaces();
+  const list = favsFirst(venues.data?.venues ?? [], places);
+  useScrollMemory(!venues.isPending);
+  useTitle("loop");
 
   return (
     <>
@@ -73,7 +79,7 @@ export function HomePage() {
               <h2 className="text-xl font-extrabold">Onde você jogou?</h2>
               {venues.isPending && <ListSkeleton rows={1} card />}
               {list.slice(0, HOME_ARENAS).map((v) => (
-                <ArenaCard key={v.key} to={paths.arena(v.key)} photo={v.last_thumb_url} brand={v.brand} name={v.name} city={v.city} courts={v.courts} today={v.clips_today} last={v.last_clip_at} />
+                <ArenaCard key={v.key} to={paths.arena(v.key)} photo={v.last_thumb_url} brand={v.brand} name={v.name} city={v.city} courts={v.courts} today={v.clips_today} last={v.last_clip_at} fav={places.favs.includes(v.key)} />
               ))}
               <p className="flex gap-6">
                 {[

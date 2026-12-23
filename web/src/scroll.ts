@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { useLocation, useNavigationType } from "react-router";
 
 /**
@@ -33,23 +33,29 @@ export function useScrollMemory(ready: boolean): void {
     window.scrollTo(0, y);
   }, [ready]);
 
-  useEffect(() => {
+  // layout effect: ao sair, a limpeza roda antes de a tela nova encolher a página (e a rolagem ir pra zero)
+  useLayoutEffect(() => {
     let t = 0;
+    let y: number | null = null; // rolou e ainda não gravou
+    const save = () => {
+      window.clearTimeout(t);
+      if (y === null) return;
+      try {
+        sessionStorage.setItem(slot, String(Math.round(y)));
+      } catch {
+        /* sem armazenamento */
+      }
+      y = null;
+    };
     const onScroll = () => {
       if (!done.current) return;
-      const y = window.scrollY;
+      y = window.scrollY;
       window.clearTimeout(t);
-      t = window.setTimeout(() => {
-        try {
-          sessionStorage.setItem(slot, String(Math.round(y)));
-        } catch {
-          /* sem armazenamento */
-        }
-      }, 120);
+      t = window.setTimeout(save, 120);
     };
     window.addEventListener("scroll", onScroll, { passive: true });
     return () => {
-      window.clearTimeout(t);
+      save(); // rolou e tocou num lance logo em seguida
       window.removeEventListener("scroll", onScroll);
     };
   }, [slot]);

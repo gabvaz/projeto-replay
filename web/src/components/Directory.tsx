@@ -1,4 +1,4 @@
-import { Camera, ChevronRight, MapPin, SearchX, type LucideIcon } from "lucide-react";
+import { Camera, ChevronRight, MapPin, SearchX, Star, type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 import { Link } from "react-router";
 import { dayWord } from "../api";
@@ -47,7 +47,7 @@ export function DirectoryRow({ to, photo, title, today, last }: { to: string; ph
 }
 
 /** Arena em cartão grande, com a foto do último replay (mesmo desenho dos cartões de replay). */
-export function ArenaCard({ to, photo, brand, name, city, courts, today, last }: { to: string; photo?: string | null; brand?: Brand | null; name: string; city: string | null; courts: number; today: number; last: string | null }) {
+export function ArenaCard({ to, photo, brand, name, city, courts, today, last, fav = false }: { to: string; photo?: string | null; brand?: Brand | null; name: string; city: string | null; courts: number; today: number; last: string | null; fav?: boolean }) {
   return (
     <Link
       to={to}
@@ -59,7 +59,10 @@ export function ArenaCard({ to, photo, brand, name, city, courts, today, last }:
       <span className="relative flex items-end gap-3 p-4">
         <BrandLogo brand={brand} className="size-12" />
         <span className="min-w-0 flex-1">
-          <span className="font-display block truncate pb-0.5 text-[1.75rem] leading-tight">{name}</span>
+          <span className="flex items-center gap-2">
+            <span className="font-display truncate pb-0.5 text-[1.75rem] leading-tight">{name}</span>
+            {fav && <Star aria-label="Arena favorita" className="size-5 shrink-0 fill-current" />}
+          </span>
           <span className="flex items-center gap-1 truncate text-[15px] font-semibold text-zinc-200">
             {city && (
               <>

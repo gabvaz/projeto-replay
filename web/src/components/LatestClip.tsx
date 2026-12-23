@@ -11,13 +11,13 @@ function agoToday(timeLocal: string): string {
   return `há ${Math.floor(min / 60)} h`;
 }
 
-type Props = { clip: ClipSummary; title: string; frame: ClipFrame; seen: boolean; onOpen?: (clip: ClipSummary) => void };
+type Props = { clip: ClipSummary; title: string; frame: ClipFrame; seen: boolean; onOpen?: (clip: ClipSummary) => void; onUsed?: () => void };
 
 /**
  * O lance que acabou de acontecer, com Enviar e Salvar ali mesmo: é o que quase todo mundo na quadra veio
  * buscar, então resolve sem abrir outra tela. Tocar na imagem abre o replay.
  */
-export function LatestClip({ clip, title, frame, seen, onOpen }: Props) {
+export function LatestClip({ clip, title, frame, seen, onOpen, onUsed }: Props) {
   return (
     <section aria-label="Replay mais recente" className="sm:max-w-md">
       <h2 className="flex items-baseline gap-2 pb-2.5">
@@ -28,8 +28,8 @@ export function LatestClip({ clip, title, frame, seen, onOpen }: Props) {
         <ClipCard clip={clip} isToday frame={frame} seen={seen} eager onOpen={onOpen} />
       </div>
       <div className="mt-2.5 flex gap-2">
-        <SendButton clip={clip} title={title} />
-        <SaveButton clip={clip} title={title} />
+        <SendButton clip={clip} title={title} onUsed={onUsed} />
+        <SaveButton clip={clip} title={title} onUsed={onUsed} />
       </div>
       <IosSaveHint className="mt-2 text-center" />
     </section>

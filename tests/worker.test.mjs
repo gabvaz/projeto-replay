@@ -228,6 +228,13 @@ test("corte: baixa só o trecho; pedido ruim e arquivo estranho são recusados",
   assert.equal(out.length, Number(res.headers.get("content-length") ?? out.length));
   assert.equal(out.subarray(4, 8).toString(), "ftyp");
   assert.ok(out.length > 1000 && out.length < mp4.length * 0.6, `${out.length} de ${mp4.length}`);
+  // câmera lenta: os mesmos quadros (o arquivo só perde o som), com nome próprio
+  const slow = await fetch(`${url}?start=2&end=4&slow=1&download=1`);
+  assert.equal(slow.status, 200);
+  assert.match(slow.headers.get("content-disposition"), /camera-lenta\.mp4/);
+  const slowOut = Buffer.from(await slow.arrayBuffer());
+  assert.equal(slowOut.subarray(4, 8).toString(), "ftyp");
+  assert.ok(slowOut.length <= out.length, `${slowOut.length} de ${out.length}`);
   for (const q of ["start=4&end=2", "start=a&end=2", "start=1", "start=-1&end=3"]) assert.equal((await fetch(`${url}?${q}`)).status, 400, q);
   assert.equal((await fetch(`${url}?start=50&end=60`)).status, 422);
   // o replay do teste anterior não é um MP4 de verdade
@@ -244,6 +251,50 @@ test("dias com replay e quadras irmãs (achar o lance)", async () => {
   // dias por quadra: a página troca de quadra sem pedir de novo, e a soma tem de bater com a da arena
   assert.equal(v.courts.reduce((n, co) => n + co.days.reduce((m, d) => m + d.count, 0), 0), 2);
   assert.deepEqual(v.courts.find((co) => co.key === ctx.courts[1]).days, [{ date: v.today, count: 1 }]);
+});
+
+test("link do jogo: prévia com o horário certo e a foto; link torto abre o site sem quebrar", async () => {
+  const og = (html, p) => new RegExp(`<meta property="og:${p}" content="([^"]*)"`).exec(html)?.[1];
+  const arena = ctx.venue.public_key;
+  const [, q2] = ctx.courts;
+  const { today } = (await api(`/api/courts/${q2}`)).json;
+  const [clip] = (await api(`/api/courts/${q2}/clips`)).json.clips;
+  const up = await api(`/edge/clips/${clip.id}/thumbnail`, { method: "PUT", token: ctx.device.token, raw: randomBytes(64), headers: { "content-type": "image/jpeg" } });
+  assert.equal(up.status, 200, up.text);
+
+  const hours = `${clip.hour}-${clip.hour + 1}`;
+  const page = await api(`/jogo/${arena}/${q2}/${today}/${hours}`);
+  assert.equal(page.status, 200);
+  assert.match(page.text, /<div id="root">/);
+  assert.match(og(page.text, "title"), new RegExp(`^Lances do jogo de ${today.slice(8)}/${today.slice(5, 7)}, ${clip.hour}h `));
+  assert.equal(og(page.text, "description"), "Quadra Dois, Arena Teste Automatico. 1 replay pra ver, salvar e enviar.");
+  // o wrangler dev se apresenta com o domínio de produção: o que importa é o caminho, com endereço completo
+  assert.match(og(page.text, "image"), new RegExp(`^https?://[^/]+/clips/${clip.id}/thumb\\.jpg$`));
+  assert.match(og(page.text, "url"), new RegExp(`^https?://[^/]+/jogo/${arena}/${q2}/${today}/${hours}$`));
+
+  // arena toda soma as quadras; outra hora não conta o lance nem põe foto
+  assert.match(og((await api(`/jogo/${arena}/todas/${today}/0-24`)).text, "description"), /^Arena Teste Automatico\. 2 replays/);
+  const empty = clip.hour === 0 ? "5-6" : `${clip.hour - 1}-${clip.hour}`;
+  const none = (await api(`/jogo/${arena}/${q2}/${today}/${empty}`)).text;
+  assert.equal(og(none, "description"), "Quadra Dois, Arena Teste Automatico. Veja os replays do jogo.");
+  assert.equal(og(none, "image"), undefined);
+
+  for (const bad of [`${arena}/${q2}/${today}/21-19`, `${arena}/${q2}/ontem/19-21`, `${arena}/nao-existe/${today}/19-21`, `nao-existe/${q2}/${today}/19-21`]) {
+    const r = await api(`/jogo/${bad}`);
+    assert.equal(r.status, 200, bad);
+    assert.equal(og(r.text, "title"), "loop", bad);
+  }
+});
+
+test("ícone na tela inicial abre direto na arena", async () => {
+  const res = await fetch(`${BASE}/api/venues/${ctx.venue.public_key}/manifest`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type"), /^application\/manifest\+json/);
+  const m = await res.json();
+  assert.equal(m.start_url, `/arenas/${ctx.venue.public_key}`);
+  assert.equal(m.name, "loop Arena Teste Automatico");
+  for (const { src } of m.icons) assert.match((await fetch(BASE + src)).headers.get("content-type"), /^image\/png/, src);
+  assert.equal((await fetch(`${BASE}/api/venues/nao-existe/manifest`)).status, 404);
 });
 
 /* ------------------------------------------------------------------ portal da arena */
@@ -340,11 +391,24 @@ test("portal: logo da arena vai pro vídeo, não vira patrocinador e sai junto c
   assert.deepEqual((await edge()).items.map((x) => [x.id, x.ext]), [[logo.id, "png"]]);
   assert.equal((await api(`/edge/sponsors/${logo.id}/image`, { token: ctx.device.token })).status, 200);
   assert.deepEqual((await api(`/api/venues/${ctx.venue.public_key}`)).json.sponsors, [], "não aparece como patrocinador no site");
+  // vídeo em pé feito no celular: a página do replay recebe a logo com a posição nos dois formatos
+  const [clip] = (await api(`/api/courts/${ctx.courts[1]}/clips`)).json.clips;
+  const page = (await api(`/api/clips/${clip.id}`)).json;
+  assert.deepEqual(page.sponsors, []);
+  assert.equal(page.video_logos.length, 1);
+  const [vl] = page.video_logos;
+  assert.deepEqual([vl.ratio, vl.x, vl.y, vl.w, vl.x16, vl.y16, vl.w16], [1.5, logo.x, logo.y, logo.w, logo.x16, logo.y16, logo.w16]);
+  assert.equal((await fetch(BASE + vl.image_url)).status, 200);
+  const event = (type) => api(`/api/clips/${clip.id}/events`, { method: "POST", body: { type } });
+  assert.equal((await event("download")).status, 200, "salvou o vídeo em pé");
+  assert.equal((await event("outro")).status, 400);
   assert.equal((await dono(`/sponsors/${logo.id}`, { method: "DELETE", body: {} })).status, 409);
 
   // logo nova e bem mais alta: mantém a posição escolhida, sem sair do quadro
-  await dono("/sponsors/layout", { method: "PUT", body: { format: "16:9", items: [{ id: logo.id, x: 0.4, y: 0.9, w: 0.1 }] } });
-  await up("/branding/logo", png(200, 400));
+  const moved = await dono("/sponsors/layout", { method: "PUT", body: { format: "16:9", items: [{ id: logo.id, x: 0.4, y: 0.9, w: 0.1 }] } });
+  assert.equal(moved.status, 200, moved.text);
+  const swapped = await up("/branding/logo", png(200, 400));
+  assert.equal(swapped.status, 200, swapped.text);
   const taller = await mine();
   assert.equal(taller.id, logo.id);
   assert.equal(taller.x16, 0.4);

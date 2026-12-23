@@ -2,16 +2,17 @@ import { ChevronLeft } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { Logo } from "./Logo";
+import { TopLinks } from "./TabBar";
 
 type Props = {
   /** Mostra "voltar" pra galeria da quadra no lugar do logo grande. */
   backTo?: string;
   backLabel?: string;
-  /** Canto direito (logo da arena). */
+  /** Canto direito; sem nada, os atalhos do site (no computador). */
   right?: ReactNode;
 };
 
-/** Topo transparente que ganha blur ao rolar. O slot à direita é do logo da arena/patrocinador. */
+/** Topo transparente que ganha blur ao rolar. */
 export function AppHeader({ backTo, backLabel, right }: Props) {
   const [scrolled, setScrolled] = useState(false);
 
@@ -43,7 +44,7 @@ export function AppHeader({ backTo, backLabel, right }: Props) {
             <Logo className="-ml-2 h-11" />
           </Link>
         )}
-        {right ?? <div className="h-9 w-9 shrink-0" aria-hidden />}
+        {right ?? <TopLinks />}
       </div>
     </header>
   );

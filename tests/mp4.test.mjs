@@ -4,12 +4,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { durationOf, indexBytes, isKeyFrame, planTrim, TrimError } from "../src/mp4.ts";
+import { durationOf, indexBytes, isKeyFrame, planTrim, SLOW, TrimError } from "../src/mp4.ts";
 
 const file = new Uint8Array(readFileSync(path.join(import.meta.dirname, "fixtures", "replay.mp4")));
 const head = file.slice(0, indexBytes(file));
-const cut = (s, e) => {
-  const p = planTrim(head, s, e);
+const cut = (s, e, slow) => {
+  const p = planTrim(head, s, e, slow);
   return { p, out: new Uint8Array(Buffer.concat([p.head, file.slice(p.from, p.to)])) };
 };
 
@@ -62,7 +62,7 @@ test("começa num quadro-chave e cada quadro aponta pros mesmos bytes do origina
 test("marca falsa de quadro-chave: o corte volta pro quadro-chave de verdade, com a mesma duração", () => {
   const { p } = cut(2.35, 4.5);
   assert.equal(isKeyFrame(file.slice(p.key, p.key + 4096)), true);
-  const again = planTrim(head, 2.35, 4.5, new Set([p.key]));
+  const again = planTrim(head, 2.35, 4.5, 1, new Set([p.key]));
   assert.ok(again.key < p.key, "um quadro-chave antes");
   assert.equal(isKeyFrame(file.slice(again.key, again.key + 4096)), true);
   assert.ok(Math.abs(durationOf(again.head) - 2.15) < 0.01);
@@ -77,6 +77,29 @@ test("marca falsa de quadro-chave: o corte volta pro quadro-chave de verdade, co
   assert.equal(isKeyFrame(new Uint8Array(nal(0x41, 30))), false, "o quadro que o chip da Pi marca sem ser");
   assert.equal(isKeyFrame(new Uint8Array([...nal(9), ...nal(6, 9), ...nal(0x65, 30)])), true);
   assert.equal(isKeyFrame(new Uint8Array(nal(6, 9))), true, "não deu pra saber: vale o índice");
+});
+
+test("câmera lenta: os mesmos quadros no dobro do tempo, sem som", () => {
+  const normal = cut(2.35, 4.5);
+  const { p, out } = cut(2.35, 4.5, SLOW);
+  assert.ok(Math.abs(durationOf(out.slice(0, indexBytes(out))) - 2.15 * SLOW) < 0.01);
+  const video = (b) => {
+    const moov = boxes(b).find((x) => x.type === "moov");
+    const traks = boxes(b, moov.body, moov.end).filter((x) => x.type === "trak");
+    const v = new DataView(b.buffer, b.byteOffset);
+    const stbl = find(b, traks[0], "mdia", "minf", "stbl");
+    const table = (type) => {
+      const t = find(b, stbl, type);
+      return Array.from({ length: v.getUint32(t.body + 4) }, (_, i) => [v.getUint32(t.body + 8 + i * 8), v.getUint32(t.body + 12 + i * 8)]);
+    };
+    const elst = find(b, traks[0], "edts", "elst");
+    return { traks: traks.length, stts: table("stts"), ctts: table("ctts"), from: v.getUint32(elst.body + 12), frames: v.getUint32(find(b, stbl, "stsz").body + 8) };
+  };
+  const a = video(normal.out);
+  const b = video(out);
+  const twice = (t) => t.map(([n, d]) => [n, d * SLOW]);
+  assert.deepEqual(b, { traks: 1, stts: twice(a.stts), ctts: twice(a.ctts), from: a.from * SLOW, frames: a.frames });
+  assert.equal(p.start, 2.35);
 });
 
 test("pedido fora do vídeo é aparado; trecho vazio e arquivo estranho são recusados", () => {

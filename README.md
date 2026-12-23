@@ -51,6 +51,8 @@ URLs públicas:
 | `/quadras` | Todas as quadras, agrupadas por arena |
 | `/arenas/:arena/:quadra` | A mesma tela com a quadra escolhida (QR): o que acabou de sair com Enviar/Salvar, atalhos por hora, outros dias, prévia ao segurar · `/qr` = cartaz |
 | `/replay/:id` | Replay em tela cheia; arrastar troca pros outros lances do dia da quadra |
+| `/jogo/:arena/:quadra/:dia/:horas` | Link do jogo pro grupo (`…/2026-12-21/19-21`; quadra `todas` = arena toda): abre só com os lances do horário, com prévia |
+| `/meus-lances` | O que a pessoa assistiu, enviou ou salvou naquele aparelho, sem cadastro |
 
 `:arena` = `venues.public_key` (gerado do nome ao criar; migration 0011 preencheu os vazios) · `:quadra` = `courts.public_key`.
 Atalhos/antigos redirecionam (301): `/quadra/:key[/qr]`, `/q/:key`, `/c/:key`, `/galeria/:key[?court=]`, `/g/:key`. QR impresso antigo continua funcionando.
