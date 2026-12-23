@@ -221,9 +221,9 @@ export async function deleteVenue(
   env: Bindings,
   venueId: string,
 ): Promise<{ ok: true; clips_deleted: number } | { ok: false; error: "venue_not_found" }> {
-  const venue = await env.DB.prepare("SELECT id, logo_key FROM venues WHERE id = ?")
+  const venue = await env.DB.prepare("SELECT id, logo_key, logo_src_key FROM venues WHERE id = ?")
     .bind(venueId)
-    .first<{ id: string; logo_key: string | null }>();
+    .first<{ id: string; logo_key: string | null; logo_src_key: string | null }>();
   if (!venue) return { ok: false, error: "venue_not_found" };
 
   const clips = (
@@ -242,6 +242,7 @@ export async function deleteVenue(
     if (cl.thumb_key) r2Keys.push(cl.thumb_key);
   }
   if (venue.logo_key) r2Keys.push(venue.logo_key);
+  if (venue.logo_src_key) r2Keys.push(venue.logo_src_key);
   const sponsorKeys = (
     await env.DB.prepare("SELECT image_key FROM venue_sponsors WHERE venue_id = ? AND image_key IS NOT NULL")
       .bind(venueId)

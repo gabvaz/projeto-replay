@@ -243,3 +243,115 @@ test("dias com replay e quadras irmãs (achar o lance)", async () => {
   assert.equal(v.courts.reduce((n, co) => n + co.days.reduce((m, d) => m + d.count, 0), 0), 2);
   assert.deepEqual(v.courts.find((co) => co.key === ctx.courts[1]).days, [{ date: v.today, count: 1 }]);
 });
+
+/* ------------------------------------------------------------------ portal da arena */
+
+/** PNG 300x200 mínimo (só o cabeçalho importa pro servidor ler o tamanho). */
+const png = (w, h) => {
+  const b = Buffer.alloc(64);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(b);
+  b.writeUInt32BE(w, 16);
+  b.writeUInt32BE(h, 20);
+  return b;
+};
+const dono = (p, o = {}) => api(`/portal${p}`, { ...o, headers: { cookie: ctx.cookie, ...(o.raw ? { "x-requested-with": "replay" } : {}), ...o.headers } });
+const answer = (id, body) => api(`/edge/commands/${id}/result`, { method: "POST", token: ctx.device.token, body });
+
+test("portal: dono entra e vê só a arena dele no Início", async () => {
+  const cred = { email: "dono@teste.local", password: `t-${randomBytes(8).toString("hex")}` };
+  const acc = await adm(`/venues/${ctx.venue.id}/accounts`, { method: "POST", body: cred });
+  assert.equal(acc.status, 201, acc.text);
+  const res = await fetch(`${BASE}/portal/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(cred) });
+  assert.equal(res.status, 200);
+  ctx.cookie = res.headers.get("set-cookie").split(";")[0];
+  await hb({ buffers: { [ctx.courts[0]]: { ok: true }, [ctx.courts[1]]: { ok: false, down_s: 120 } }, button_alive: true });
+  const h = await dono("/home?days=1");
+  assert.equal(h.status, 200, h.text);
+  assert.equal(h.json.totals.created, 2);
+  assert.deepEqual([h.json.status.level, h.json.status.recording, h.json.status.buttons_ok], ["warn", 1, true]);
+  assert.deepEqual(h.json.status.issues, [{ code: "camera", courts: ["Quadra Dois"], down_s: 120 }]);
+  assert.equal(h.json.courts.length, 2);
+  assert.equal((await api("/portal/home")).status, 401);
+});
+
+test("portal: enquadrar muda só a quadra escolhida e não mostra senha nem endereço da câmera", async () => {
+  const [q1, q2] = ctx.courts;
+  assert.equal((await dono("/video")).json.known, false);
+  assert.equal((await dono("/video/refresh", { method: "POST", body: {} })).json.requested, 2);
+  assert.equal((await dono("/video/refresh", { method: "POST", body: { photo: true } })).json.requested, 0, "já pedido: não repete");
+  const cmds = (await hb()).json.commands;
+  assert.deepEqual(cmds.map((x) => x.type).sort(), ["get_cameras", "snapshot"]);
+  const config = {
+    cameras: [
+      { court_key: q1, rtsp: "rtsp://admin:***@192.168.10.11/ch1", rotation: 90, mac: "aa:bb:cc:dd:ee:ff", audio: true },
+      { court_key: q2, rtsp: "rtsp://admin:***@192.168.10.12/ch1", format: "16:9", crop: { x: 0.2, y: 0.5, zoom: 1.5 } },
+    ],
+    buttons: [{ rf: "123", court_key: q1 }],
+  };
+  const read = cmds.find((x) => x.type === "get_cameras").id;
+  const shot = cmds.find((x) => x.type === "snapshot").id;
+  await answer(read, { ok: true, output: JSON.stringify({ ...config, streams: { [q1]: { height: 720 } } }) });
+  const jpg = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(64)]);
+  assert.equal((await api(`/edge/commands/${shot}/files/${q1}.jpg`, { method: "PUT", token: ctx.device.token, raw: jpg, headers: { "content-type": "image/jpeg" } })).status, 200);
+  await answer(shot, { ok: true, output: "ok" });
+
+  const v = await dono("/video");
+  assert.ok(!/rtsp|192\.168|aa:bb|123/.test(v.text.replace(/cmd_[0-9a-f]+/g, "")), "nada técnico sai pro dono");
+  const [a, b] = [q1, q2].map((k) => v.json.courts.find((x) => x.key === k));
+  assert.deepEqual([a.format, a.crop, a.rotation, a.stream_height, a.ready], ["9:16", { x: 0.5, y: 0.5, zoom: 1 }, 90, 720, true]);
+  assert.deepEqual([b.format, b.crop.zoom, b.photo, b.photo_failed], ["16:9", 1.5, null, true]);
+  assert.equal((await dono(a.photo.url.replace("/portal", ""))).status, 200);
+  assert.equal((await api(a.photo.url)).status, 401);
+
+  for (const body of [{ format: "4:3" }, { format: "9:16", crop: { x: 2, y: 0, zoom: 1 } }, { format: "9:16", crop: { x: 0.5, y: 0.5, zoom: 9 } }])
+    assert.equal((await dono(`/video/courts/${a.id}`, { method: "PUT", body })).status, 400);
+  assert.equal((await dono("/video/courts/outra", { method: "PUT", body: { format: "9:16", crop: null } })).status, 404);
+
+  // duas quadras seguidas, antes da Pi buscar: a segunda gravação leva a primeira junto
+  const s1 = await dono(`/video/courts/${a.id}`, { method: "PUT", body: { format: "16:9", crop: { x: 0.1, y: 0.9, zoom: 1.25 } } });
+  assert.equal(s1.status, 201, s1.text);
+  assert.equal((await dono(`/video/courts/${b.id}`, { method: "PUT", body: { format: "9:16", crop: null } })).status, 201);
+  const sent = (await hb()).json.commands.filter((x) => x.type === "set_cameras").at(-1).args.config;
+  assert.deepEqual(sent.buttons, config.buttons);
+  assert.deepEqual(sent.cameras[0], { ...config.cameras[0], format: "16:9", crop: { x: 0.1, y: 0.9, zoom: 1.25 } });
+  assert.deepEqual(sent.cameras[1], { court_key: q2, rtsp: config.cameras[1].rtsp });
+  await answer(s1.json.id, { ok: true, output: "gravado" });
+  assert.equal((await dono("/video")).json.saves.find((x) => x.id === s1.json.id).status, "done");
+});
+
+test("portal: logo da arena vai pro vídeo, não vira patrocinador e sai junto com a marca", async () => {
+  const up = (p, raw, type = "image/png") => dono(p, { method: "PUT", raw, headers: { "content-type": type } });
+  assert.equal((await up("/branding/logo/source", png(900, 600))).status, 200);
+  const edit = JSON.stringify({ shape: "wide", zoom: 1.2, bg: "plate" });
+  const r = await up(`/branding/logo?edit=${encodeURIComponent(edit)}`, png(300, 200));
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await up("/branding/logo", Buffer.from("<svg onload=alert(1)>"), "image/svg+xml")).status, 415);
+  const me = (await dono("/me")).json;
+  assert.deepEqual([me.logo_source, me.logo_edit.zoom], [true, 1.2]);
+  assert.equal((await fetch(BASE + me.brand.logo_url)).status, 200);
+  assert.equal((await dono("/branding/logo/source")).status, 200);
+
+  const mine = async () => (await dono("/sponsors")).json.sponsors.find((s) => s.kind === "logo");
+  const logo = await mine();
+  assert.deepEqual([logo.active, logo.image_w, logo.image_h], [true, 300, 200]);
+  const edge = async () => (await api("/edge/sponsors", { token: ctx.device.token })).json;
+  assert.deepEqual((await edge()).items.map((x) => [x.id, x.ext]), [[logo.id, "png"]]);
+  assert.equal((await api(`/edge/sponsors/${logo.id}/image`, { token: ctx.device.token })).status, 200);
+  assert.deepEqual((await api(`/api/venues/${ctx.venue.public_key}`)).json.sponsors, [], "não aparece como patrocinador no site");
+  assert.equal((await dono(`/sponsors/${logo.id}`, { method: "DELETE", body: {} })).status, 409);
+
+  // logo nova e bem mais alta: mantém a posição escolhida, sem sair do quadro
+  await dono("/sponsors/layout", { method: "PUT", body: { format: "16:9", items: [{ id: logo.id, x: 0.4, y: 0.9, w: 0.1 }] } });
+  await up("/branding/logo", png(200, 400));
+  const taller = await mine();
+  assert.equal(taller.id, logo.id);
+  assert.equal(taller.x16, 0.4);
+  assert.ok(taller.y16 + (0.1 * 1280 * 2) / 720 <= 1.0001, String(taller.y16));
+
+  await dono(`/sponsors/${logo.id}`, { method: "PATCH", body: { active: false } });
+  assert.equal((await edge()).version, "none", "desligada: a Pi não sobrepõe nada");
+  assert.equal((await dono(`/sponsors/${logo.id}/image`)).status, 200, "a tela do dono ainda mostra");
+  assert.equal((await dono("/branding/logo", { method: "DELETE", body: {} })).status, 200);
+  assert.equal(await mine(), undefined);
+  assert.equal((await dono("/branding/logo/source")).status, 404);
+});

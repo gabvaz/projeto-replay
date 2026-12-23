@@ -2,53 +2,20 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Camera, RotateCcw, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { adminFetch, ago, errorText, type DeviceCommand, type DeviceRow } from "../admin/api";
+import { blurOf, BLUR_AT, clamp, cropAt, cropLabel, isDefaultCrop, MAX_ZOOM, rotated, round3, windowOf, type Crop } from "../shared/crop";
 import type { ReplayFormat, Sponsor } from "../shared/sponsors";
 import { Button, ErrorNote, Modal } from "../shared/ui";
 import { Spinner } from "./ui";
 
 /**
  * Recorte do replay de uma câmera (no formato dela, 9:16 ou 16:9): arrasta o quadro sobre a foto atual e
- * escolhe o zoom. Mesmas contas do agent (`storyFilter` em edge/agent.mjs): janela = maior do formato que cabe ÷ zoom,
- * posição x/y de 0 a 1. Fica no cameras.json (campo `crop`) e vai pra Pi no “Gravar na Pi”.
+ * escolhe o zoom. Contas em shared/crop.ts (as mesmas do agent). Fica no cameras.json (campo `crop`) e vai pra Pi no “Gravar na Pi”.
  */
 
-export type Crop = { x: number; y: number; zoom: number };
+/** Tamanho da prévia por formato. */
+const PREVIEW = { "9:16": { pw: 216, ph: 384 }, "16:9": { pw: 384, ph: 216 } } as const;
 
-/** Altura do replay e tamanho da prévia por formato. */
-const OUT = { "9:16": { h: 960, pw: 216, ph: 384 }, "16:9": { h: 720, pw: 384, ph: 216 } } as const;
-const MAX_ZOOM = 2;
-/** Mais que isso de ampliação (pixels do replay ÷ pixels da câmera) e o replay fica visivelmente borrado. */
-const BLUR_AT = 1.9;
-
-const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
-const round3 = (n: number) => Math.round(n * 1000) / 1000;
-
-/** Janela do formato em pixels da imagem (já girada), igual ao ffmpeg. */
-function windowOf(W: number, H: number, c: Crop, format: ReplayFormat) {
-  const tall = format === "9:16";
-  const base = tall ? Math.min(W, (H * 9) / 16) : Math.min(W, (H * 16) / 9);
-  const w = Math.floor(base / c.zoom / 2) * 2;
-  const h = Math.floor((tall ? (base * 16) / 9 : (base * 9) / 16) / c.zoom / 2) * 2;
-  return { w, h, left: (W - w) * c.x, top: (H - h) * c.y };
-}
-
-export const isDefaultCrop = (c?: Partial<Crop> | null) => !c || ((c.zoom ?? 1) === 1 && (c.x ?? 0.5) === 0.5 && (c.y ?? 0.5) === 0.5);
-
-export const cropLabel = (c?: Partial<Crop> | null) =>
-  isDefaultCrop(c) ? "centro" : `${(c?.zoom ?? 1) > 1 ? `zoom ${(c?.zoom ?? 1).toFixed(1).replace(".", ",")}× · ` : ""}ajustado`;
-
-/** Gira a foto como o agent gira o vídeo (transpose=1 = 90° horário, transpose=2 = anti-horário). */
-function rotated(img: HTMLImageElement, rotation: number): HTMLCanvasElement {
-  const cv = document.createElement("canvas");
-  const side = rotation === 90 || rotation === 270;
-  cv.width = side ? img.naturalHeight : img.naturalWidth;
-  cv.height = side ? img.naturalWidth : img.naturalHeight;
-  const g = cv.getContext("2d")!;
-  g.translate(cv.width / 2, cv.height / 2);
-  g.rotate((rotation * Math.PI) / 180);
-  g.drawImage(img, -img.naturalWidth / 2, -img.naturalHeight / 2);
-  return cv;
-}
+export { cropLabel, type Crop };
 
 const snapName = (court: string) => `${court.replace(/[^\w.-]+/g, "_")}.jpg`;
 
@@ -128,7 +95,7 @@ export function CropModal({
   const W = frame?.width ?? 16;
   const H = frame?.height ?? 9;
   const win = windowOf(W, H, crop, format);
-  const { h: OUT_H, pw: PREVIEW_W, ph: PREVIEW_H } = OUT[format];
+  const { pw: PREVIEW_W, ph: PREVIEW_H } = PREVIEW[format];
   const wideOut = format === "16:9";
   const stageRef = useRef<HTMLDivElement>(null);
   const drag = useRef<{ px: number; py: number; left: number; top: number } | null>(null);
@@ -141,9 +108,7 @@ export function CropModal({
     const box = stageRef.current?.getBoundingClientRect();
     if (!d || !box) return;
     const k = W / box.width; // pixels da imagem por pixel da tela
-    const left = clamp(d.left + (e.clientX - d.px) * k, 0, W - win.w);
-    const top = clamp(d.top + (e.clientY - d.py) * k, 0, H - win.h);
-    setCrop((c) => ({ ...c, x: W - win.w > 0 ? round3(left / (W - win.w)) : 0.5, y: H - win.h > 0 ? round3(top / (H - win.h)) : 0.5 }));
+    setCrop((c) => ({ ...c, ...cropAt(W, H, win.w, win.h, d.left + (e.clientX - d.px) * k, d.top + (e.clientY - d.py) * k) }));
   };
   const onUp = () => {
     drag.current = null;
@@ -162,9 +127,8 @@ export function CropModal({
 
   // nitidez: pixels reais da câmera na janela (a foto vem reduzida pra 960 de largura)
   const camH = streamHeight || 0;
-  const scaleToCam = camH && frame ? (rotation === 90 || rotation === 270 ? camH / frame.width : camH / frame.height) : 0;
-  const realWinH = scaleToCam ? win.h * scaleToCam : 0;
-  const blur = realWinH ? OUT_H / realWinH : 0;
+  const blur = frame ? blurOf(win.h, frame.width, frame.height, rotation, camH, format) : 0;
+  const outH = wideOut ? 720 : 960;
 
   const dirty = useMemo(
     () => crop.x !== (initial?.x ?? 0.5) || crop.y !== (initial?.y ?? 0.5) || crop.zoom !== (initial?.zoom ?? 1),
@@ -270,7 +234,7 @@ export function CropModal({
             {blur > BLUR_AT && (
               <p className="mt-2 flex items-start gap-1.5 text-xs text-amber-300">
                 <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
-                Com esse zoom a câmera ({camH}p) entrega só {Math.round(realWinH)} linhas para as 960 do replay: a imagem fica borrada. Diminua o zoom ou use
+                Com esse zoom a câmera ({camH}p) entrega só {Math.round(outH / blur)} linhas para as {outH} do replay: a imagem fica borrada. Diminua o zoom ou use
                 a câmera em resolução maior.
               </p>
             )}

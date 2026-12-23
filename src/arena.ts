@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   endArenaSession,
   findAccountByEmail,
@@ -7,6 +7,8 @@ import {
   verifyPassword,
 } from "./auth";
 import { randomHex, todayBrt, type Env } from "./lib";
+import { ownerStatus } from "./owner-status";
+import { handleVideo, handleVideoPhoto, handleVideoRefresh, handleVideoSave } from "./portal-video";
 import * as sponsors from "./sponsors";
 import {
   activeContractStmt,
@@ -21,7 +23,9 @@ import {
   ensureInvoices,
   invoicesStmt,
   isDate,
+  offlineWindow,
   oneOf,
+  parsePayload,
   readBody,
   seriesStartUtc,
   seriesStmt,
@@ -34,7 +38,9 @@ import {
 /** API do portal da arena (/portal). Todo SQL filtra pelo venueId da sessão. */
 export const arena = new Hono<Env>();
 
-const LOGO_MAX_BYTES = 300_000;
+const LOGO_MAX_BYTES = 500_000;
+/** Imagem original, guardada só pra arena poder reajustar o recorte (a tela já manda reduzida). */
+const LOGO_SRC_MAX_BYTES = 3_000_000;
 const LOGO_TYPES: Record<string, (b: Uint8Array) => boolean> = {
   "image/png": (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47,
   "image/jpeg": (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff,
@@ -73,7 +79,7 @@ arena.get("/me", async (c) => {
   const [venue, contract, overdue] = await db.batch([
     db
       .prepare(
-        `SELECT id, name, city, public_name, brand_color, logo_key, status, created_at, public_key
+        `SELECT id, name, city, public_name, brand_color, logo_key, logo_src_key, logo_edit, status, created_at, public_key
          FROM venues WHERE id = ?`,
       )
       .bind(venueId),
@@ -88,18 +94,69 @@ arena.get("/me", async (c) => {
   const v = venue.results[0] as Row | undefined;
   if (!v) return c.json({ error: "venue_not_found" }, 404);
   const ct = contract.results[0] as Row | undefined;
-  const { logo_key: _logo, ...rest } = v;
+  const { logo_key: _logo, logo_src_key: logoSrc, logo_edit: logoEdit, ...rest } = v;
   return c.json({
     venue: rest,
     email: c.get("accountEmail"),
     brand: brandOf(v),
     brand_colors: BRAND_COLORS,
+    /** Dá pra reajustar sem enviar o arquivo de novo. */
+    logo_source: Boolean(logoSrc),
+    logo_edit: parsePayload(logoEdit),
     contract: ct ? { monthly_cents: ct.monthly_cents, due_day: ct.due_day, start_date: ct.start_date } : null,
     overdue: overdue.results[0],
     support_whatsapp: c.env.SUPPORT_WHATSAPP || null,
     today: todayBrt(),
   });
 });
+
+/** Início do portal: está tudo funcionando? + números do período + quadras. */
+arena.get("/home", async (c) => {
+  const venueId = c.get("venueId");
+  const days = Number(oneOf(["1", "7", "30"] as const, c.req.query("days")) ?? "1");
+  const db = c.env.DB;
+  const [totals, courts, devices] = await db.batch([
+    db
+      .prepare("SELECT type, COUNT(*) AS n FROM clip_events WHERE venue_id = ? AND created_at >= ? GROUP BY type")
+      .bind(venueId, seriesStartUtc(days)),
+    db
+      .prepare(
+        `SELECT co.id, co.name, co.public_key,
+           (SELECT MAX(cl.created_at) FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready') AS last_clip_at,
+           (SELECT cl.id FROM clips cl WHERE cl.court_id = co.id AND cl.status = 'ready' AND cl.thumb_key IS NOT NULL
+              ORDER BY cl.created_at DESC LIMIT 1) AS thumb_id
+         FROM courts co WHERE co.venue_id = ? ORDER BY co.name`,
+      )
+      .bind(venueId),
+    db
+      .prepare(
+        `SELECT last_seen_at, last_payload, CASE WHEN last_seen_at > datetime('now', ?) THEN 1 ELSE 0 END AS online
+         FROM devices WHERE venue_id = ? AND revoked_at IS NULL`,
+      )
+      .bind(offlineWindow(c.env), venueId),
+  ]);
+  const rows = courts.results as { id: string; name: string; public_key: string; last_clip_at: string | null; thumb_id: string | null }[];
+  return c.json({
+    days,
+    today: todayBrt(),
+    totals: byType(totals.results as Row[]),
+    status: ownerStatus(
+      (devices.results as Row[]).map((d) => ({
+        online: Boolean(d.online),
+        last_seen_at: (d.last_seen_at as string | null) ?? null,
+        payload: parsePayload(d.last_payload),
+      })),
+      Object.fromEntries(rows.map((co) => [co.public_key, co.name])),
+    ),
+    courts: rows.map(({ thumb_id, ...co }) => ({ ...co, thumb_url: thumb_id ? `/clips/${thumb_id}/thumb.jpg` : null })),
+  });
+});
+
+/* Vídeo: enquadrar a câmera e formato do replay (src/portal-video.ts). */
+arena.get("/video", handleVideo);
+arena.post("/video/refresh", handleVideoRefresh);
+arena.put("/video/courts/:courtId", (c) => handleVideoSave(c, c.req.param("courtId")));
+arena.get("/video/photos/:cid/:name", (c) => handleVideoPhoto(c, c.req.param("cid"), c.req.param("name")));
 
 arena.get("/overview", async (c) => {
   const venueId = c.get("venueId");
@@ -231,50 +288,94 @@ arena.patch("/branding", async (c) => {
   return c.json({ ok: true });
 });
 
-/** Corpo cru (png/jpeg/webp). SVG fora: script embutido = XSS servido do nosso domínio. */
 /* Patrocinadores (as mesmas regras do painel; a arena só mexe nos dela). */
 const arenaWho = (venueId: string) => ({ venueId, actor: actor(venueId) });
-arena.get("/sponsors", (c) => sponsors.handleList(c, arenaWho(c.get("venueId"))));
+arena.get("/sponsors", (c) => sponsors.handleList(c, arenaWho(c.get("venueId")), "/portal/sponsors"));
+arena.get("/sponsors/:sid/image", (c) => sponsors.serveSponsorImage(c, c.get("venueId"), c.req.param("sid"), false));
 arena.post("/sponsors", (c) => sponsors.handleCreate(c, arenaWho(c.get("venueId"))));
 arena.put("/sponsors/layout", (c) => sponsors.handleLayout(c, arenaWho(c.get("venueId"))));
 arena.put("/sponsors/:sid/image", (c) => sponsors.handleImage(c, arenaWho(c.get("venueId")), c.req.param("sid")));
 arena.patch("/sponsors/:sid", (c) => sponsors.handlePatch(c, arenaWho(c.get("venueId")), c.req.param("sid")));
 arena.delete("/sponsors/:sid", (c) => sponsors.handleDelete(c, arenaWho(c.get("venueId")), c.req.param("sid")));
 
-arena.put("/branding/logo", async (c) => {
-  const venueId = c.get("venueId");
+/** Corpo cru (png/jpeg/webp). SVG fora: script embutido = XSS servido do nosso domínio. */
+async function readLogo(c: Context<Env>, max: number) {
   const type = (c.req.header("content-type") ?? "").split(";")[0].trim();
   const check = LOGO_TYPES[type];
   if (!check) return c.json({ error: "invalid_logo_type" }, 415);
+  if (Number(c.req.header("content-length") ?? 0) > max) return c.json({ error: "logo_too_large" }, 413);
   const bytes = new Uint8Array(await c.req.arrayBuffer());
   if (!bytes.byteLength) return c.json({ error: "empty_body" }, 400);
-  if (bytes.byteLength > LOGO_MAX_BYTES) return c.json({ error: "logo_too_large" }, 413);
+  if (bytes.byteLength > max) return c.json({ error: "logo_too_large" }, 413);
   if (!check(bytes)) return c.json({ error: "invalid_logo_type" }, 415);
+  return { type, bytes };
+}
+
+/** Imagem original (antes do recorte): só a própria arena vê, pra reajustar depois. */
+arena.put("/branding/logo/source", async (c) => {
+  const venueId = c.get("venueId");
+  const up = await readLogo(c, LOGO_SRC_MAX_BYTES);
+  if (up instanceof Response) return up;
+  const prev = await c.env.DB.prepare("SELECT logo_src_key FROM venues WHERE id = ?").bind(venueId).first<{ logo_src_key: string | null }>();
+  const key = `brand/${venueId}/src-${randomHex(4)}`;
+  await c.env.CLIPS.put(key, up.bytes, { httpMetadata: { contentType: up.type } });
+  // o ajuste guardado era da imagem anterior
+  await c.env.DB.prepare("UPDATE venues SET logo_src_key = ?, logo_edit = NULL WHERE id = ?").bind(key, venueId).run();
+  if (prev?.logo_src_key) await c.env.CLIPS.delete(prev.logo_src_key);
+  return c.json({ ok: true });
+});
+
+arena.get("/branding/logo/source", async (c) => {
+  const v = await c.env.DB.prepare("SELECT logo_src_key FROM venues WHERE id = ?").bind(c.get("venueId")).first<{ logo_src_key: string | null }>();
+  const obj = v?.logo_src_key ? await c.env.CLIPS.get(v.logo_src_key) : null;
+  if (!obj) return c.json({ error: "logo_not_found" }, 404);
+  return new Response(obj.body, {
+    headers: {
+      "content-type": obj.httpMetadata?.contentType ?? "application/octet-stream",
+      "x-content-type-options": "nosniff",
+      "cache-control": "private, no-store",
+    },
+  });
+});
+
+/** Logo pronta (já recortada). `?edit=` = o ajuste usado, em JSON, pra reabrir do mesmo jeito. */
+arena.put("/branding/logo", async (c) => {
+  const venueId = c.get("venueId");
+  const edit = c.req.query("edit") ?? null;
+  if (edit !== null && (edit.length > 300 || !parsePayload(edit))) return c.json({ error: "invalid_edit" }, 400);
+  const up = await readLogo(c, LOGO_MAX_BYTES);
+  if (up instanceof Response) return up;
+  const { type, bytes } = up;
 
   const prev = await c.env.DB.prepare("SELECT logo_key FROM venues WHERE id = ?")
     .bind(venueId)
     .first<{ logo_key: string | null }>();
-  const key = `brand/${venueId}/logo-${randomHex(4)}`;
+  const ext = type.split("/")[1].replace("jpeg", "jpg");
+  const key = `brand/${venueId}/logo-${randomHex(4)}.${ext}`;
   await c.env.CLIPS.put(key, bytes, { httpMetadata: { contentType: type } });
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE venues SET logo_key = ? WHERE id = ?").bind(key, venueId),
+    c.env.DB.prepare("UPDATE venues SET logo_key = ?, logo_edit = ? WHERE id = ?").bind(key, edit, venueId),
     audit(c.env.DB, actor(venueId), "branding.logo", key, venueId),
   ]);
+  // no vídeo a Pi sobrepõe PNG ou JPEG; WEBP fica só no site
+  const size = type === "image/webp" ? null : sponsors.imageSize(bytes, type);
+  await sponsors.setArenaLogo(c.env.DB, venueId, size ? { key, ...size } : null);
   if (prev?.logo_key) await c.env.CLIPS.delete(prev.logo_key);
   return c.json({ ok: true, logo_url: brandOf({ id: venueId, name: "", logo_key: key }).logo_url });
 });
 
 arena.delete("/branding/logo", async (c) => {
   const venueId = c.get("venueId");
-  const prev = await c.env.DB.prepare("SELECT logo_key FROM venues WHERE id = ?")
+  const prev = await c.env.DB.prepare("SELECT logo_key, logo_src_key FROM venues WHERE id = ?")
     .bind(venueId)
-    .first<{ logo_key: string | null }>();
+    .first<{ logo_key: string | null; logo_src_key: string | null }>();
   if (!prev?.logo_key) return c.json({ error: "logo_not_found" }, 404);
+  await sponsors.setArenaLogo(c.env.DB, venueId, null);
   await c.env.DB.batch([
-    c.env.DB.prepare("UPDATE venues SET logo_key = NULL WHERE id = ?").bind(venueId),
+    c.env.DB.prepare("UPDATE venues SET logo_key = NULL, logo_src_key = NULL, logo_edit = NULL WHERE id = ?").bind(venueId),
     audit(c.env.DB, actor(venueId), "branding.logo_remove", prev.logo_key, venueId),
   ]);
-  await c.env.CLIPS.delete(prev.logo_key);
+  await c.env.CLIPS.delete([prev.logo_key, ...(prev.logo_src_key ? [prev.logo_src_key] : [])]);
   return c.json({ ok: true });
 });
 

@@ -1,6 +1,7 @@
 // Regras de alerta do heartbeat (src/issues.ts) — rodam com --experimental-strip-types.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { ownerStatus } from "../src/owner-status.ts";
 import { payloadIssueList } from "../src/issues.ts";
 
 const codes = (p) => payloadIssueList(p).map((i) => i.code);
@@ -62,4 +63,28 @@ test("câmera pausada não alerta (agent ≥ 0.20.0)", () => {
   assert.equal(r2.length, 1);
   assert.match(r2[0].text, /q2/);
   assert.doesNotMatch(r2[0].text, /q1/);
+});
+
+/* ------------------------------------------ Início do portal da arena (src/owner-status.ts) */
+
+const NAMES = { q1: "Quadra 1", q2: "Quadra 2", q3: "Quadra 3" };
+const dev = (payload, online = true) => ({ online, last_seen_at: "2026-12-23 02:01:19", payload });
+
+test("dono: tudo certo conta câmeras; pausada não é problema", () => {
+  const s = ownerStatus([dev({ buffers: { q1: { ok: true }, q2: { ok: true }, q3: { ok: false, paused: true } }, button_alive: true })], NAMES);
+  assert.deepEqual([s.level, s.recording, s.paused, s.buttons_ok, s.issues], ["ok", 2, ["Quadra 3"], true, []]);
+});
+
+test("dono: sem sinal vence o resto e diz desde quando", () => {
+  const s = ownerStatus([dev({ buffers: { q1: { ok: true } } }, false)], NAMES);
+  assert.equal(s.level, "down");
+  assert.deepEqual(s.issues, [{ code: "offline", since: "2026-12-23 02:01:19" }]);
+  assert.equal(s.recording, 0, "o último sinal não conta como gravando agora");
+  assert.equal(ownerStatus([], NAMES).level, "none");
+});
+
+test("dono: câmera parada pelo nome da quadra; botão em recuperação e quadra apagada não alarmam", () => {
+  const s = ownerStatus([dev({ buffers: { q1: { ok: false, down_s: 300 }, velha: { ok: false } }, button_alive: false, button_recovering: true, queue_len: 2 })], NAMES);
+  assert.deepEqual([s.level, s.issues], ["warn", [{ code: "camera", courts: ["Quadra 1"], down_s: 300 }]]);
+  assert.deepEqual(ownerStatus([dev({ button_alive: false, queue_len: 9 })], NAMES).issues.map((i) => i.code), ["button", "queue"]);
 });

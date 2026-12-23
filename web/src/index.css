@@ -121,6 +121,55 @@
   SVG: o outer h=100; círculo r=17.52 fundo em y=0; gap 13 até a borda do último o.
 */
 @layer components {
+  /* controle deslizante do portal: trilho fino e bola grande, fácil de pegar com o dedo (--at = posição) */
+  .slider {
+    appearance: none;
+    height: 2.75rem;
+    background: transparent;
+    cursor: pointer;
+    touch-action: pan-y;
+  }
+  .slider::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, #fff var(--at, 0%), var(--color-asfalto) var(--at, 0%));
+  }
+  .slider::-moz-range-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, #fff var(--at, 0%), var(--color-asfalto) var(--at, 0%));
+  }
+  .slider::-webkit-slider-thumb {
+    appearance: none;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: calc(2px - 0.75rem);
+    border-radius: 50%;
+    background: #fff;
+  }
+  .slider::-moz-range-thumb {
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 0;
+    border-radius: 50%;
+    background: #fff;
+  }
+  .slider:focus-visible {
+    outline: none;
+  }
+  .slider:focus-visible::-webkit-slider-thumb {
+    outline: 2px solid #fff;
+    outline-offset: 3px;
+  }
+  .slider:focus-visible::-moz-range-thumb {
+    outline: 2px solid #fff;
+    outline-offset: 3px;
+  }
+  .slider:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+
   .rec-dot {
     display: inline-block;
     position: relative;

@@ -26,7 +26,7 @@ export async function portalFetch<T>(path: string, method: Method = "GET", body?
 }
 
 /** Upload de arquivo cru (logo). O header custom faz o papel do JSON contra CSRF. */
-export async function portalUpload<T>(path: string, file: File): Promise<T> {
+export async function portalUpload<T>(path: string, file: Blob): Promise<T> {
   const res = await fetch(`/portal${path}`, {
     method: "PUT",
     credentials: "same-origin",
@@ -50,10 +50,54 @@ export type Me = {
   email: string;
   brand: Brand;
   brand_colors: string[];
+  /** A imagem original da logo está guardada: dá pra reajustar o recorte sem enviar de novo. */
+  logo_source: boolean;
+  logo_edit: Record<string, unknown> | null;
   contract: { monthly_cents: number; due_day: number; start_date: string } | null;
   overdue: { n: number; cents: number };
   support_whatsapp: string | null;
   today: string;
+};
+
+export type OwnerIssue =
+  | { code: "offline"; since: string | null }
+  | { code: "camera"; courts: string[]; down_s: number | null }
+  | { code: "button" }
+  | { code: "queue"; n: number };
+
+export type HomeData = {
+  days: number;
+  today: string;
+  totals: Record<string, number>;
+  status: { level: "none" | "ok" | "warn" | "down"; issues: OwnerIssue[]; recording: number; paused: string[]; buttons_ok: boolean | null };
+  courts: { id: string; name: string; public_key: string; last_clip_at: string | null; thumb_url: string | null }[];
+};
+
+export type VideoCourt = {
+  id: string;
+  name: string;
+  key: string;
+  camera: boolean;
+  online: boolean;
+  paused: boolean;
+  format: "9:16" | "16:9";
+  crop: { x: number; y: number; zoom: number };
+  rotation: number;
+  stream_height: number | null;
+  ready: boolean;
+  photo: { url: string; at: string } | null;
+  photo_failed: boolean;
+};
+
+export type VideoData = {
+  installed: boolean;
+  online: boolean;
+  last_seen_at: string | null;
+  known: boolean;
+  reading: boolean;
+  shooting: boolean;
+  saves: { id: string; status: "pending" | "sent" | "done" | "failed" | "expired" }[];
+  courts: VideoCourt[];
 };
 
 export type CourtStat = {
@@ -85,11 +129,6 @@ export type Court = {
   last_clip_at: string | null;
 };
 
-export type StatusData = {
-  devices: { id: string; name: string; online: boolean; last_seen_at: string | null }[];
-  courts: { id: string; name: string; last_clip_at: string | null; clips_7d: number }[];
-};
-
 export type ArenaClip = {
   id: string;
   status: string;
@@ -114,10 +153,17 @@ export type ArenaInvoice = {
 
 export const ERROR_LABEL: Record<string, string> = {
   invalid_logo_type: "Use PNG, JPG ou WEBP",
-  logo_too_large: "Imagem maior que 300 KB",
+  logo_too_large: "Imagem grande demais. Tente uma menor.",
   invalid_brand_color: "Cor inválida",
-  clip_not_found: "Clip não encontrado",
+  clip_not_found: "Esse replay já foi apagado",
+  device_offline: "A caixa do Loop está sem sinal. O enquadramento só salva quando ela voltar.",
+  stale_config: "A câmera demorou pra responder. Tente de novo em 1 minuto.",
+  camera_not_found: "Essa quadra ainda não tem câmera ligada ao Loop.",
+  image_too_large: "Imagem grande demais. Tente uma menor.",
+  invalid_image: "Use uma imagem PNG ou JPG",
+  too_many_sponsors: "O limite é de 12 patrocinadores.",
+  name_required: "Dê um nome ao patrocinador.",
 };
 
 export const errorText = (err: unknown) =>
-  err instanceof ApiError ? (ERROR_LABEL[err.code] ?? err.code) : "Erro inesperado";
+  err instanceof ApiError ? (ERROR_LABEL[err.code] ?? "Não deu certo. Tente de novo.") : "Sem conexão. Confira a internet e tente de novo.";

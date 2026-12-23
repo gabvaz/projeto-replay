@@ -1,160 +1,155 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, ImagePlus, Play, Trash2 } from "lucide-react";
-import { useRef, useState } from "react";
-import { Logo, RecDot } from "../../components/Logo";
-import { BrandLogo, BrandScope, type Brand } from "../../shared/brand";
-import { Button, Card, ErrorNote, Field, inputCls, Loading, PageHeader } from "../../shared/ui";
+import { Check, ImagePlus } from "lucide-react";
+import { useState } from "react";
+import { Logo } from "../../components/Logo";
+import { BrandLogo, type Brand } from "../../shared/brand";
+import { errorText, portalFetch, type Me } from "../api";
 import { useMe } from "../ArenaLayout";
-import { errorText, portalFetch, portalUpload, type Me } from "../api";
+import { ArenaLogoEditor } from "../image/ArenaLogoEditor";
+import { FilePick, Note, Panel, Pill, pillCls, Title } from "../ui";
 
-const DEFAULT_COLOR = "#d7ff3a";
-
-/** Miniatura da galeria pública com a marca aplicada. */
-function Preview({ brand }: { brand: Brand }) {
-  return (
-    <BrandScope color={brand.color} className="overflow-hidden rounded-2xl border border-line bg-ink">
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2">
-        <Logo className="h-5" />
-      </div>
-      <div className="bg-stage px-4 py-5">
-        <div className="flex items-center gap-3">
-          <BrandLogo brand={brand} className="size-12" />
-          <div className="min-w-0">
-            <p className="font-mono text-[11px] font-medium tracking-wider text-zinc-400">{brand.name}</p>
-            <p className="font-display text-3xl leading-none">
-              Quadra 1
-              <RecDot />
-            </p>
-          </div>
-        </div>
-        <div className="mt-4 grid grid-cols-3 gap-2">
-          {["21:42", "21:37", "21:30"].map((t, i) => (
-            <div key={t} className={`relative aspect-[9/12] rounded-lg bg-surface-2 ${i === 0 ? "ring-2 ring-lime" : ""}`}>
-              <span className="font-mono absolute bottom-1.5 left-1.5 text-[10px]">{t}</span>
-              {i === 0 && (
-                <>
-                  <span className="font-mono absolute top-1.5 left-1.5 rounded-full bg-rec px-1.5 py-px text-[8px] tracking-wider text-white">
-                    NOVO
-                  </span>
-                  <Play className="absolute top-1/2 left-1/2 size-5 -translate-1/2 fill-white text-white" />
-                </>
-              )}
-            </div>
-          ))}
-        </div>
-        <span className="mt-4 block rounded-full bg-white py-2 text-center text-xs font-bold text-ink">Baixar meu lance</span>
-      </div>
-    </BrandScope>
-  );
-}
+/** Vermelho do Loop: o que vale quando a arena não escolhe cor (`null`). */
+const DEFAULT_COLOR = "#ff3b2f";
 
 export function BrandingPage() {
   const me = useMe();
-  if (!me.data) return <Loading />;
-  return <BrandingForm me={me.data} />;
+  return me.data ? <BrandingForm me={me.data} /> : null;
+}
+
+/** Topo da página da arena e do cartaz do QR, com o que está sendo editado. */
+function Preview({ brand }: { brand: Brand }) {
+  return (
+    <div className="flex flex-col gap-4">
+      <figure>
+        <div className="flex items-center gap-3 rounded-2xl bg-surface p-4">
+          <BrandLogo brand={brand} className="h-11 w-auto max-w-24" />
+          <p className="font-display min-w-0 flex-1 truncate text-2xl leading-tight">{brand.name}</p>
+          <Logo className="h-7 shrink-0" />
+        </div>
+        <figcaption className="mt-2 text-[13px] text-zinc-400">Página da arena</figcaption>
+      </figure>
+      <figure>
+        <div className="overflow-hidden rounded-2xl bg-paper text-ink">
+          <div className="flex h-14 items-center justify-between gap-3 bg-[#0b0c0d] px-4 text-white">
+            <Logo className="h-6 shrink-0" />
+            <BrandLogo brand={brand} className="h-9 w-auto max-w-24" />
+          </div>
+          <div className="flex items-center gap-4 p-4">
+            <span className="size-16 shrink-0 rounded-xl p-1.5" style={{ background: brand.color ?? DEFAULT_COLOR }}>
+              <span className="block size-full rounded-md bg-white" />
+            </span>
+            <p className="font-display text-3xl leading-none">Quadra 1</p>
+          </div>
+        </div>
+        <figcaption className="mt-2 text-[13px] text-zinc-400">Cartaz do QR</figcaption>
+      </figure>
+    </div>
+  );
 }
 
 function BrandingForm({ me }: { me: Me }) {
   const qc = useQueryClient();
-  const fileRef = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(me.venue.public_name ?? "");
   const [color, setColor] = useState<string | null>(me.venue.brand_color);
+  const [editing, setEditing] = useState<{ file: Blob | null } | null>(null);
   const [saved, setSaved] = useState(false);
-  const refresh = () => qc.invalidateQueries({ queryKey: ["me"] });
+  const refresh = () => Promise.all([qc.invalidateQueries({ queryKey: ["me"] }), qc.invalidateQueries({ queryKey: ["sponsors"] })]);
 
   const save = useMutation({
     mutationFn: () => portalFetch("/branding", "PATCH", { public_name: name, brand_color: color }),
-    onSuccess: () => {
-      void refresh();
+    onSuccess: async () => {
+      await refresh();
       setSaved(true);
       setTimeout(() => setSaved(false), 2500);
     },
   });
-  const upload = useMutation({ mutationFn: (f: File) => portalUpload("/branding/logo", f), onSuccess: refresh });
   const removeLogo = useMutation({ mutationFn: () => portalFetch("/branding/logo", "DELETE"), onSuccess: refresh });
-
-  const preview: Brand = { name: name.trim() || me.venue.name, color, logo_url: me.brand.logo_url };
-  const error = save.error ?? upload.error ?? removeLogo.error;
+  const dirty = name.trim() !== (me.venue.public_name ?? "") || color !== me.venue.brand_color;
+  const error = save.error ?? removeLogo.error;
+  const has = Boolean(me.brand.logo_url);
 
   return (
     <>
-      <PageHeader title="Personalizar" subtitle="É assim que os jogadores veem sua arena ao escanear o QR" />
-      <div className="grid gap-4 lg:grid-cols-[1fr_320px]">
-        <Card>
-          <div className="flex flex-col gap-5">
-            <Field label="Logo" hint="PNG, JPG ou WEBP até 300 KB. Fundo transparente fica melhor.">
-              <div className="flex items-center gap-3">
-                {me.brand.logo_url ? (
-                  <BrandLogo brand={me.brand} className="size-16" />
-                ) : (
-                  <div className="flex size-16 items-center justify-center rounded-xl border border-dashed border-line text-zinc-600">
-                    <ImagePlus className="size-6" />
-                  </div>
-                )}
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) upload.mutate(f);
-                    e.target.value = "";
-                  }}
-                />
-                <Button size="sm" loading={upload.isPending} onClick={() => fileRef.current?.click()}>
-                  <ImagePlus className="size-3.5" /> {me.brand.logo_url ? "Trocar" : "Enviar logo"}
-                </Button>
-                {me.brand.logo_url && (
-                  <Button size="sm" variant="ghost" loading={removeLogo.isPending} onClick={() => removeLogo.mutate()}>
-                    <Trash2 className="size-3.5" /> Remover
-                  </Button>
-                )}
-              </div>
-            </Field>
+      <Title hint="Como os jogadores veem a sua arena na página, no replay e no cartaz.">Marca</Title>
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_minmax(0,24rem)] lg:gap-12">
+        <div className="flex flex-col gap-8">
+          <section>
+            <h2 className="mb-2.5 text-lg font-extrabold">Logo</h2>
+            {has ? (
+              <Panel className="p-4">
+                <div className="flex h-36 items-center justify-center rounded-xl bg-[repeating-conic-gradient(#26282c_0%_25%,#1c1d20_0%_50%)] bg-[length:20px_20px]">
+                  <img src={me.brand.logo_url!} alt="Logo da arena" className="max-h-28 max-w-[80%] object-contain" />
+                </div>
+                <div className="mt-4 flex flex-wrap gap-2">
+                  <Pill variant="primary" size="sm" onClick={() => setEditing({ file: null })}>
+                    Ajustar
+                  </Pill>
+                  <FilePick className={pillCls("dark", "sm")} onFile={(file) => setEditing({ file })}>
+                    <ImagePlus className="size-4.5" /> Trocar
+                  </FilePick>
+                  <Pill
+                    variant="quiet"
+                    size="sm"
+                    loading={removeLogo.isPending}
+                    onClick={() => window.confirm("Tirar a logo da página, do cartaz e dos próximos replays?") && removeLogo.mutate()}
+                  >
+                    Tirar
+                  </Pill>
+                </div>
+              </Panel>
+            ) : (
+              <FilePick
+                onFile={(file) => setEditing({ file })}
+                className="flex min-h-40 touch-manipulation flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed border-asfalto px-6 text-center transition-colors hover:border-white"
+              >
+                <ImagePlus className="size-7 text-zinc-300" />
+                <span className="text-[17px] font-extrabold">Enviar logo</span>
+                <span className="text-[15px] text-zinc-400">PNG ou JPG. Você recorta e tira o fundo na próxima tela.</span>
+              </FilePick>
+            )}
+          </section>
 
-            <Field label="Nome na galeria" hint={`Em branco usa "${me.venue.name}".`}>
-              <input className={inputCls} value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={me.venue.name} />
-            </Field>
+          <label className="flex flex-col gap-2">
+            <span className="text-lg font-extrabold">Nome</span>
+            <input
+              value={name}
+              maxLength={60}
+              onChange={(e) => setName(e.target.value)}
+              placeholder={me.venue.name}
+              className="min-h-12 rounded-xl bg-surface px-4 text-base outline-none placeholder:text-zinc-500 focus-visible:ring-2 focus-visible:ring-white"
+            />
+            <span className="text-[13px] text-zinc-400">Se deixar vazio, aparece {me.venue.name}.</span>
+          </label>
 
-            <div>
-              <p className="mb-2 text-xs font-semibold text-zinc-400">Cor de destaque</p>
-              <div className="flex flex-wrap gap-2">
-                {me.brand_colors.map((c) => {
-                  const active = (color ?? DEFAULT_COLOR) === c;
-                  return (
-                    <button
-                      key={c}
-                      type="button"
-                      aria-label={`Cor ${c}`}
-                      aria-pressed={active}
-                      onClick={() => setColor(c === DEFAULT_COLOR ? null : c)}
-                      className={`flex size-10 items-center justify-center rounded-full transition ${
-                        active ? "ring-2 ring-white ring-offset-2 ring-offset-surface" : "hover:scale-105"
-                      }`}
-                      style={{ background: c }}
-                    >
-                      {active && <Check className="size-4 text-ink" />}
-                    </button>
-                  );
-                })}
-              </div>
+          <section>
+            <h2 className="mb-1 text-lg font-extrabold">Cor</h2>
+            <p className="mb-3 text-[13px] text-zinc-400">Aparece em volta do QR, no cartaz.</p>
+            <div role="group" aria-label="Cor da arena" className="flex flex-wrap gap-3">
+              {[null, ...me.brand_colors].map((c, i) => (
+                <button
+                  key={c ?? "padrao"}
+                  type="button"
+                  aria-label={c ? `Cor ${i}` : "Vermelho do Loop"}
+                  aria-pressed={color === c}
+                  onClick={() => setColor(c)}
+                  className={`flex size-11 touch-manipulation items-center justify-center rounded-full ${color === c ? "ring-2 ring-white ring-offset-3 ring-offset-ink" : ""}`}
+                  style={{ background: c ?? DEFAULT_COLOR }}
+                >
+                  {color === c && <Check className="size-5 text-ink" strokeWidth={3} />}
+                </button>
+              ))}
             </div>
+          </section>
 
-            <ErrorNote>{error && errorText(error)}</ErrorNote>
-            <div>
-              <Button variant="primary" loading={save.isPending} onClick={() => save.mutate()}>
-                {saved ? <Check className="size-4" /> : null}
-                {saved ? "Salvo" : "Salvar"}
-              </Button>
-            </div>
-          </div>
-        </Card>
-        <div>
-          <p className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase">Prévia</p>
-          <Preview brand={preview} />
+          {error && <Note>{errorText(error)}</Note>}
+          <Pill variant="primary" className="sm:self-start sm:px-10" loading={save.isPending} disabled={!dirty && !saved} onClick={() => save.mutate()}>
+            {saved && <Check className="size-5" />}
+            {saved ? "Salvo" : "Salvar nome e cor"}
+          </Pill>
         </div>
+        <Preview brand={{ name: name.trim() || me.venue.name, color, logo_url: me.brand.logo_url }} />
       </div>
+      {editing && <ArenaLogoEditor file={editing.file} onClose={() => setEditing(null)} />}
     </>
   );
 }

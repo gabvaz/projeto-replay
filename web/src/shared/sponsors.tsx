@@ -6,13 +6,15 @@ import { Badge, Button, ErrorNote, Field, inputCls, Modal } from "./ui";
 /*
  * Patrocinadores da arena + editor de layout (onde cada logo aparece no replay), um layout por formato:
  * 9:16 (540x960, x/y/w) e 16:9 (1280x720, x16/y16/w16) — cada câmera grava num dos dois.
- * Mesmo componente no painel (/painel-novo › arena › Patrocinadores) e no portal da arena
- * (/arena/patrocinadores): quem usa passa as chamadas da API dele.
+ * Usado no painel (/painel-novo › arena › Patrocinadores); o portal da arena tem a tela dele (arena/pages/VideoPage)
+ * e aproveita daqui os tipos e as contas de posição.
  */
 
 export type Sponsor = {
   id: string;
   name: string;
+  /** "logo" = a logo da própria arena no vídeo: a imagem dela se troca na marca, não aqui. */
+  kind?: "sponsor" | "logo";
   image_url: string | null;
   image_w: number | null;
   image_h: number | null;
@@ -27,13 +29,13 @@ export type Sponsor = {
 };
 
 export type ReplayFormat = "9:16" | "16:9";
-type Frame = { W: number; H: number; k: number; fx: "x" | "x16"; fy: "y" | "y16"; fw: "w" | "w16" };
+export type Frame = { W: number; H: number; k: number; fx: "x" | "x16"; fy: "y" | "y16"; fw: "w" | "w16" };
 /** k = escala das larguras prontas (o mesmo logo ocupa menos fração do quadro deitado). */
-const FRAMES: Record<ReplayFormat, Frame> = {
+export const FRAMES: Record<ReplayFormat, Frame> = {
   "9:16": { W: 540, H: 960, k: 1, fx: "x", fy: "y", fw: "w" },
   "16:9": { W: 1280, H: 720, k: 0.45, fx: "x16", fy: "y16", fw: "w16" },
 };
-const boxOf = (s: Sponsor, f: Frame): Box => ({ id: s.id, x: s[f.fx], y: s[f.fy], w: s[f.fw] });
+export const boxOf = (s: Sponsor, f: Frame): Box => ({ id: s.id, x: s[f.fx], y: s[f.fy], w: s[f.fw] });
 
 export type SponsorApi = {
   key: unknown[];
@@ -52,7 +54,7 @@ const ERR: Record<string, string> = {
   too_many_sponsors: "Limite de 12 patrocinadores por arena.",
   name_required: "Dê um nome ao patrocinador.",
 };
-const errMsg = (e: unknown) => {
+export const sponsorError = (e: unknown) => {
   const code = (e as { code?: string })?.code ?? (e instanceof Error ? e.message : "");
   return ERR[code] ?? "Não deu certo. Tente de novo.";
 };
@@ -70,10 +72,10 @@ async function fileToImage(file: File): Promise<{ type: string; data_base64: str
 }
 
 /** Altura (fração do quadro) a partir da largura e da proporção da imagem. */
-const hFrac = (s: Pick<Sponsor, "image_w" | "image_h"> & { w: number }, f: Frame = FRAMES["9:16"]) =>
+export const hFrac = (s: Pick<Sponsor, "image_w" | "image_h"> & { w: number }, f: Frame = FRAMES["9:16"]) =>
   s.image_w && s.image_h ? (s.w * f.W * (s.image_h / s.image_w)) / f.H : 0.06;
 
-type Box = { id: string; x: number; y: number; w: number };
+export type Box = { id: string; x: number; y: number; w: number };
 
 /** Posições prontas: o resto é ajuste fino arrastando. */
 const PRESETS: { id: string; label: string; place: (list: Sponsor[], f: Frame) => Box[] }[] = [
@@ -177,6 +179,7 @@ export function SponsorsManager({
                   <input type="checkbox" checked={s.active} onChange={(e) => patch.mutate({ id: s.id, body: { active: e.target.checked } })} />
                   Ativo
                 </label>
+                {s.kind !== "logo" && (
                 <label className="cursor-pointer rounded-lg px-2 py-1 text-xs font-semibold text-zinc-300 hover:bg-white/5">
                   {s.image_url ? "Trocar imagem" : "Enviar imagem"}
                   <input
@@ -190,6 +193,8 @@ export function SponsorsManager({
                     }}
                   />
                 </label>
+                )}
+                {s.kind !== "logo" && (
                 <button
                   type="button"
                   aria-label={`Apagar ${s.name}`}
@@ -200,11 +205,12 @@ export function SponsorsManager({
                 >
                   <Trash2 className="size-4" />
                 </button>
+                )}
               </li>
             ))}
             {!sponsors.length && <li className="px-3 py-8 text-center text-sm text-zinc-500">Cadastre o primeiro: nome + logo (PNG transparente fica melhor).</li>}
           </ul>
-          {(patch.error || remove.error || swap.error) && <ErrorNote>{errMsg(patch.error ?? remove.error ?? swap.error)}</ErrorNote>}
+          {(patch.error || remove.error || swap.error) && <ErrorNote>{sponsorError(patch.error ?? remove.error ?? swap.error)}</ErrorNote>}
           <p className="text-xs text-zinc-500">
             Os logos ficam gravados no vídeo (aparecem também quando baixam ou compartilham) e são mostrados embaixo do replay no site. Mudanças valem pros
             replays novos; a Pi pega em até 1 min.
@@ -289,7 +295,7 @@ function NewSponsorModal({ api, onClose, onSaved }: { api: SponsorApi; onClose: 
           </div>
         )}
         <p className="text-xs text-zinc-500">Ele entra na faixa de baixo; depois ajuste a posição no layout.</p>
-        {save.error && <ErrorNote>{errMsg(save.error)}</ErrorNote>}
+        {save.error && <ErrorNote>{sponsorError(save.error)}</ErrorNote>}
       </div>
     </Modal>
   );
@@ -429,7 +435,7 @@ function LayoutEditor({
               </Button>
             )}
           </div>
-          {save.error && <ErrorNote>{errMsg(save.error)}</ErrorNote>}
+          {save.error && <ErrorNote>{sponsorError(save.error)}</ErrorNote>}
         </div>
       </div>
     </div>

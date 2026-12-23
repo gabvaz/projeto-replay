@@ -101,7 +101,7 @@ export async function takePendingCommands(db: D1Database, deviceId: string) {
   const { results } = await db
     .prepare(
       `SELECT id, type, args FROM device_commands
-       WHERE device_id = ? AND status = 'pending' ORDER BY created_at LIMIT 5`,
+       WHERE device_id = ? AND status = 'pending' ORDER BY created_at, rowid LIMIT 5`,
     )
     .bind(deviceId)
     .all<{ id: string; type: CommandType; args: string | null }>();

@@ -28,8 +28,12 @@ export function fillDays(series: DayPoint[], today: string, days = 30): DayPoint
 
 const H = 140;
 
+/** Como cada número é chamado (o portal da arena usa palavras mais simples). */
+const WORDS = { clips: "clips", views: "views", downloads: "downloads" };
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+
 /** Barras de clips (acento) com views (cinza) ao lado; toque/hover mostra o dia. */
-export function DailyChart({ series, today, days = 30 }: { series: DayPoint[]; today: string; days?: number }) {
+export function DailyChart({ series, today, days = 30, words = WORDS }: { series: DayPoint[]; today: string; days?: number; words?: typeof WORDS }) {
   const data = fillDays(series, today, days);
   const max = Math.max(1, ...data.flatMap((d) => [d.clips, d.views]));
   const [hover, setHover] = useState<number | null>(null);
@@ -41,15 +45,15 @@ export function DailyChart({ series, today, days = 30 }: { series: DayPoint[]; t
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex gap-4 text-zinc-400">
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-2.5 rounded-sm bg-lime" /> Clips
+            <span className="size-2.5 rounded-sm bg-lime" /> {cap(words.clips)}
           </span>
           <span className="inline-flex items-center gap-1.5">
-            <span className="size-2.5 rounded-sm bg-zinc-500" /> Views
+            <span className="size-2.5 rounded-sm bg-zinc-500" /> {cap(words.views)}
           </span>
         </div>
         <span className="text-zinc-400 tabular-nums">
           {active
-            ? `${dm(active.day)} · ${active.clips} clips · ${active.views} views · ${active.downloads} downloads`
+            ? `${dm(active.day)} · ${active.clips} ${words.clips}, ${active.views} ${words.views}, ${active.downloads} ${words.downloads}`
             : `Últimos ${days} dias`}
         </span>
       </div>
@@ -94,7 +98,7 @@ const DOW = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 const DOW_ORDER = [1, 2, 3, 4, 5, 6, 0];
 
 /** Dia da semana × hora (BRT). Só mostra a faixa de horas com movimento (mín. 06–23). */
-export function Heatmap({ cells }: { cells: HeatCell[] }) {
+export function Heatmap({ cells, word = "clips" }: { cells: HeatCell[]; word?: string }) {
   const grid = new Map(cells.map((c) => [`${c.dow}|${c.hour}`, Number(c.n)]));
   const max = Math.max(1, ...cells.map((c) => Number(c.n)));
   const hours = cells.map((c) => c.hour);
@@ -108,10 +112,10 @@ export function Heatmap({ cells }: { cells: HeatCell[] }) {
     <div>
       <p className="mb-3 text-xs text-zinc-400">
         {hover
-          ? `${DOW[hover.dow]} ${String(hover.hour).padStart(2, "0")}h · ${hover.n} clips`
+          ? `${DOW[hover.dow]} ${String(hover.hour).padStart(2, "0")}h · ${hover.n} ${word}`
           : peak
             ? `Pico: ${DOW[peak.dow]} às ${String(peak.hour).padStart(2, "0")}h`
-            : "Sem clips no período"}
+            : `Sem ${word} no período`}
       </p>
       <div className="overflow-x-auto">
         <div
@@ -128,7 +132,7 @@ export function Heatmap({ cells }: { cells: HeatCell[] }) {
                   <button
                     key={hour}
                     type="button"
-                    aria-label={`${DOW[dow]} ${hour}h: ${n} clips`}
+                    aria-label={`${DOW[dow]} ${hour}h: ${n} ${word}`}
                     onMouseEnter={() => setHover({ dow, hour, n })}
                     onClick={() => setHover({ dow, hour, n })}
                     className="aspect-square rounded-[3px] bg-white/[0.04]"

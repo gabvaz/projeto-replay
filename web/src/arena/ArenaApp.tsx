@@ -10,8 +10,8 @@ import { EntryPage } from "./pages/EntryPage";
 import { HomePage } from "./pages/HomePage";
 import { InvoicesPage } from "./pages/InvoicesPage";
 import { MorePage } from "./pages/MorePage";
-import { SponsorsPage } from "./pages/SponsorsPage";
-import { StatusPage } from "./pages/StatusPage";
+import { NumbersPage } from "./pages/NumbersPage";
+import { VideoPage } from "./pages/VideoPage";
 
 function toEntry(err: unknown) {
   if (err instanceof UnauthorizedError && !location.pathname.startsWith("/arena/entrar")) {
@@ -56,9 +56,13 @@ export default function ArenaApp() {
           <Route path="clips" element={<ClipsPage />} />
           <Route path="quadras" element={<CourtsPage />} />
           <Route path="faturas" element={<InvoicesPage />} />
-          <Route path="status" element={<StatusPage />} />
-          <Route path="personalizar" element={<BrandingPage />} />
-          <Route path="patrocinadores" element={<SponsorsPage />} />
+          <Route path="video" element={<VideoPage />} />
+          <Route path="marca" element={<BrandingPage />} />
+          <Route path="numeros" element={<NumbersPage />} />
+          {/* endereços de antes */}
+          <Route path="status" element={<Navigate to="/arena" replace />} />
+          <Route path="personalizar" element={<Navigate to="/arena/marca" replace />} />
+          <Route path="patrocinadores" element={<Navigate to="/arena/video?aba=patrocinio" replace />} />
           <Route path="mais" element={<MorePage />} />
           <Route path="*" element={<Navigate to="/arena" replace />} />
         </Route>

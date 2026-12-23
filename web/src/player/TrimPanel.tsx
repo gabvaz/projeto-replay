@@ -1,5 +1,6 @@
 import { Pause, Play, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useBackCloses } from "../shared/useBackCloses";
 import { canShareVideo, IosSaveHint, SaveButton, SendButton, type ClipRef } from "../components/ClipActions";
 import { clock, useHold, usePlayhead, useSeek } from "./video";
 
@@ -22,20 +23,6 @@ export function initialRange(duration: number, at: number | null, size = 10): Ra
   if (at === null) return { start: round(duration - len), end: round(duration) };
   const start = Math.min(Math.max(0, at - len / 2), duration - len);
   return { start: round(start), end: round(start + len) };
-}
-
-/** "Voltar" do Android e Esc fecham o painel em vez de sair do replay. Só onde o navegador tem CloseWatcher (Chrome); nos outros fica o Cancelar. */
-type Watcher = { onclose: (() => void) | null; destroy: () => void };
-function useBackCloses(close: () => void) {
-  const now = useRef(close);
-  now.current = close;
-  useEffect(() => {
-    const Ctor = (window as unknown as { CloseWatcher?: new () => Watcher }).CloseWatcher;
-    if (!Ctor) return;
-    const w = new Ctor();
-    w.onclose = () => now.current();
-    return () => w.destroy();
-  }, []);
 }
 
 type Props = {

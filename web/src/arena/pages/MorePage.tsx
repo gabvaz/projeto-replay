@@ -1,41 +1,37 @@
-import { Activity, ChevronRight, LogOut, Megaphone, Palette } from "lucide-react";
-import { Link } from "react-router";
-import { PageHeader } from "../../shared/ui";
-import { useLogout } from "../ArenaLayout";
+import { ChartColumn, LogOut, MessageCircle, Palette, QrCode, Receipt } from "lucide-react";
+import { useLogout, useMe } from "../ArenaLayout";
+import { Panel, Pill, RowLink, Title } from "../ui";
 
 const ITEMS = [
-  { to: "/arena/status", label: "Status", hint: "Câmeras e último clip", icon: Activity },
-  { to: "/arena/personalizar", label: "Personalizar", hint: "Logo, nome e cor da galeria", icon: Palette },
-  { to: "/arena/patrocinadores", label: "Patrocinadores", hint: "Logos gravados nos replays", icon: Megaphone },
+  { to: "/arena/marca", label: "Marca da arena", hint: "Logo, nome e cor", icon: Palette },
+  { to: "/arena/quadras", label: "Quadras e cartazes", hint: "QR pra imprimir e link de cada quadra", icon: QrCode },
+  { to: "/arena/numeros", label: "Números", hint: "Gráficos por dia, horário e quadra", icon: ChartColumn },
+  { to: "/arena/faturas", label: "Faturas", hint: "Mensalidade do Loop", icon: Receipt },
 ];
 
-/** Menu do celular para o que não cabe na tab bar. */
+/** Menu do celular para o que não cabe na barra de baixo. */
 export function MorePage() {
   const logout = useLogout();
+  const me = useMe().data;
   return (
     <>
-      <PageHeader title="Mais" />
-      <ul className="overflow-hidden rounded-2xl border border-line bg-surface">
-        {ITEMS.map(({ to, label, hint, icon: Icon }) => (
-          <li key={to} className="border-b border-line last:border-0">
-            <Link to={to} className="flex items-center gap-3 px-4 py-3.5 hover:bg-white/[0.02]">
-              <Icon className="size-5 text-white" />
-              <span className="flex-1">
-                <span className="block font-semibold">{label}</span>
-                <span className="text-xs text-zinc-500">{hint}</span>
-              </span>
-              <ChevronRight className="size-4 text-zinc-600" />
-            </Link>
-          </li>
+      <Title>Mais</Title>
+      <Panel className="divide-y divide-line">
+        {ITEMS.map((i) => (
+          <RowLink key={i.to} {...i} />
         ))}
-      </ul>
-      <button
-        type="button"
-        onClick={logout}
-        className="mt-4 flex w-full items-center justify-center gap-2 rounded-2xl border border-line px-4 py-3 text-sm font-semibold text-zinc-400"
-      >
-        <LogOut className="size-4" /> Sair deste aparelho
-      </button>
+        {me?.support_whatsapp && (
+          <RowLink
+            href={`https://wa.me/${me.support_whatsapp}?text=${encodeURIComponent(`Oi! Sou da ${me.brand.name}.`)}`}
+            label="Falar com o suporte"
+            hint="Pelo WhatsApp"
+            icon={MessageCircle}
+          />
+        )}
+      </Panel>
+      <Pill className="mt-5 w-full" onClick={logout}>
+        <LogOut className="size-4.5" /> Sair deste aparelho
+      </Pill>
     </>
   );
 }

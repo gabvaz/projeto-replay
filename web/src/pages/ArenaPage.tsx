@@ -259,7 +259,7 @@ function ArenaReplays({ arena, court }: { arena: string; court: string | null })
       />
       <main className="mx-auto max-w-5xl px-4 pt-[env(safe-area-inset-top)] pb-10">
         <header className="flex items-center gap-3 pt-4 pb-3">
-          <BrandLogo brand={v?.brand} className="size-11" />
+          <BrandLogo brand={v?.brand} className="h-11 w-auto max-w-24" />
           <div className="min-w-0 flex-1">
             <h1 className={`font-display ${longName ? "line-clamp-2 text-[1.3rem] leading-[1.15] text-balance" : "truncate pb-0.5 text-[1.75rem] leading-tight"}`}>
               {v?.name ?? <span className="skeleton inline-block h-7 w-40 rounded-lg align-middle" />}

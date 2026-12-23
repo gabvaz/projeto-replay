@@ -28,4 +28,18 @@ export function ago(utc: string | null | undefined): string {
   return `há ${Math.round(h / 24)} dias`;
 }
 
+/** Timestamp UTC do D1 → "hoje às 21:12" / "ontem às 22:07" / "21/12 às 19:55" (Brasília). */
+export function whenBrt(utc: string | null | undefined): string | null {
+  if (!utc) return null;
+  const at = Date.parse(`${utc.replace(" ", "T")}Z`);
+  if (Number.isNaN(at)) return null;
+  const local = new Date(at - 3 * 3600_000).toISOString();
+  const day = local.slice(0, 10);
+  const time = local.slice(11, 16);
+  const yesterday = new Date(Date.now() - 27 * 3600_000).toISOString().slice(0, 10);
+  if (day === todayBrt()) return `hoje às ${time}`;
+  if (day === yesterday) return `ontem às ${time}`;
+  return `${day.slice(8, 10)}/${day.slice(5, 7)} às ${time}`;
+}
+
 export const todayBrt = () => new Date(Date.now() - 3 * 3600_000).toISOString().slice(0, 10);

@@ -1,22 +1,18 @@
 import { useQuery } from "@tanstack/react-query";
 import { Check, ExternalLink, QrCode, Share2 } from "lucide-react";
 import { useState } from "react";
-import { ago, num } from "../../shared/format";
-import { Button, buttonCls, Card, Empty, Loading, PageHeader } from "../../shared/ui";
+import { num, whenBrt } from "../../shared/format";
+import { courtHref } from "../../routes";
 import { get, type Court } from "../api";
 import { useMe } from "../ArenaLayout";
-
-/** URL pública da quadra: /arenas/:arena/:quadra (atalho /quadra/:key se a arena não tiver slug). */
-const courtPath = (venueKey: string | null | undefined, key: string) =>
-  venueKey ? `/arenas/${venueKey}/${key}` : `/quadra/${key}`;
+import { LoadFailed, Panel, Pill, pillCls, Title } from "../ui";
 
 function ShareButton({ court, venueKey }: { court: Court; venueKey?: string | null }) {
   const [copied, setCopied] = useState(false);
-  const url = `${location.origin}${courtPath(venueKey, court.public_key)}`;
+  const url = `${location.origin}${courtHref(venueKey, court.public_key)}`;
   return (
-    <Button
+    <Pill
       size="sm"
-      variant="ghost"
       onClick={async () => {
         if (navigator.share) {
           await navigator.share({ title: court.name, text: "Seus lances na quadra:", url }).catch(() => {});
@@ -27,9 +23,9 @@ function ShareButton({ court, venueKey }: { court: Court; venueKey?: string | nu
         }
       }}
     >
-      {copied ? <Check className="size-3.5" /> : <Share2 className="size-3.5" />}
-      {copied ? "Copiado" : "Compartilhar"}
-    </Button>
+      {copied ? <Check className="size-4.5" /> : <Share2 className="size-4.5" />}
+      {copied ? "Copiado" : "Enviar link"}
+    </Pill>
   );
 }
 
@@ -39,34 +35,37 @@ export function CourtsPage() {
 
   return (
     <>
-      <PageHeader title="Quadras" subtitle="Imprima o cartaz com QR e cole perto do botão de cada quadra" />
+      <Title hint="Imprima o cartaz com o QR e cole perto do botão de cada quadra.">Quadras</Title>
       {!q.data ? (
-        <Loading />
+        q.isError ? (
+          <LoadFailed onRetry={() => void q.refetch()} />
+        ) : (
+          <div role="status" aria-label="Carregando" className="grid gap-3 md:grid-cols-2">
+            {[0, 1, 2, 3].map((i) => (
+              <div key={i} className="skeleton h-32 rounded-2xl" />
+            ))}
+          </div>
+        )
       ) : !q.data.courts.length ? (
-        <Card>
-          <Empty>Nenhuma quadra ainda. A gente cadastra na instalação.</Empty>
-        </Card>
+        <Panel className="px-4 py-8 text-center text-zinc-400">Nenhuma quadra ainda. A gente cadastra na instalação.</Panel>
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {q.data.courts.map((co) => (
-            <div key={co.id} className="rounded-2xl border border-line bg-surface p-4">
+            <div key={co.id} className="rounded-2xl bg-surface p-4">
               <div className="flex items-start justify-between gap-3">
                 <div className="min-w-0">
-                  <p className="truncate text-lg font-bold">{co.name}</p>
-                  <p className="font-mono text-xs text-zinc-500">{courtPath(venueKey, co.public_key)}</p>
+                  <p className="truncate text-lg font-extrabold">{co.name}</p>
+                  <p className="text-sm text-zinc-400 tabular-nums">
+                    {num(co.clips_7d)} {co.clips_7d === 1 ? "replay" : "replays"} em 7 dias{co.last_clip_at ? `, último ${whenBrt(co.last_clip_at)}` : ""}
+                  </p>
                 </div>
-                <p className="text-right text-xs text-zinc-400 tabular-nums">
-                  {num(co.clips_7d)} clips em 7d
-                  <br />
-                  <span className="text-zinc-600">último {ago(co.last_clip_at)}</span>
-                </p>
               </div>
               <div className="mt-4 flex flex-wrap gap-2">
-                <a href={`${courtPath(venueKey, co.public_key)}/qr`} target="_blank" rel="noreferrer" className={buttonCls("primary", "sm")}>
-                  <QrCode className="size-3.5" /> Cartaz QR
+                <a href={`${courtHref(venueKey, co.public_key)}/qr`} target="_blank" rel="noreferrer" className={pillCls("primary", "sm")}>
+                  <QrCode className="size-4.5" /> Cartaz QR
                 </a>
-                <a href={courtPath(venueKey, co.public_key)} target="_blank" rel="noreferrer" className={buttonCls("subtle", "sm")}>
-                  <ExternalLink className="size-3.5" /> Ver galeria
+                <a href={courtHref(venueKey, co.public_key)} target="_blank" rel="noreferrer" className={pillCls("dark", "sm")}>
+                  <ExternalLink className="size-4.5" /> Abrir
                 </a>
                 <ShareButton court={co} venueKey={venueKey} />
               </div>
