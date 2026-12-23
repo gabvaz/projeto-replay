@@ -24,7 +24,7 @@ Lista viva. Ao concluir um item, remova daqui e registre no commit. Atualizado e
 - [ ] Configurar várias câmeras de fábrica de uma vez (hoje, duas no mesmo IP de fábrica = uma por vez).
 - [ ] **Atualizar várias Pis de uma vez** (todas ou uma arena por vez, sempre disparado pelo dono — nada de atualização automática, decisão de 16/12), com volta automática à versão anterior se a Pi não der sinal em 2 min (`agent.prev.mjs` já existe). Quando houver mais de uma arena.
 - [ ] **“Sem som”** na câmera `arcoplay2567`: provável que o modelo não tenha microfone — dono vai verificar. (16/12: replay com som ligado saiu sem faixa de áudio.)
-- [ ] **Marcas falsas de quadro-chave:** o chip de vídeo da Pi marca no arquivo quadros-chave que não são (a cada ~2 s). O Cortar já desvia deles (versão `054168e1`); o replay inteiro continua com as marcas. Conferir no iPhone se avançar na barra mostra imagem quebrada; se mostrar, o conserto é no agent.
+- [ ] **Marcas falsas de quadro-chave:** o chip de vídeo da Pi marca no arquivo quadros-chave que não são (a cada ~2 s). O Cortar já desvia deles (versão `054168e1`); o replay inteiro continua com as marcas. **Confirmado no Chrome (23/12):** buscar um ponto logo depois de uma marca falsa mostra a imagem do próximo quadro-chave (12 de 139 posições num replay real, janelas de até 0,4 s a cada ~2 s): afeta arrastar a barra, o quadro a quadro e a foto. Tocar direto não é afetado. Conserto: tirar as marcas do índice no Worker (vale pros replays que já existem) e na origem, no agent. No iPhone, não verificado.
 - [ ] Testar no celular de verdade. **Android (S25, 22/12):** arrastar, zoom pelo botão, abrir o Cortar, dia/hora/quadra e “voltar” ok; falta pinça, dois toques, segurar pra prévia, Enviar/Salvar (inteiro e trecho) e o “voltar” fechando só o Cortar. **iPhone:** tudo, com autoplay.
 
 ## Painel do dono da arena
@@ -41,8 +41,8 @@ Cada parte só com o ok do dono do produto.
 Uma etapa por vez, cada uma publicada só com o ok do dono.
 
 1. ~~Interface nova, mesmas funções~~: no ar desde 22/12 (versão `15501858`).
-2. **Voltar ao Loop:** pronto no código em 23/12, falta publicar e testar em celular real: “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
-3. **Compartilhar:** link do jogo pro grupo, câmera lenta (no player e no arquivo enviado/salvo), quadro a quadro, foto do lance e vídeo em pé pra Stories (prontos no código em 23/12, falta publicar e testar em celular real).
+2. **Voltar ao Loop:** no ar desde 23/12 (versão `c84c54dd`), falta testar em celular real: “Meus lances” sem cadastro (com aviso de expiração), arena favorita, ícone na tela inicial, barra de navegação embaixo.
+3. **Compartilhar:** link do jogo pro grupo, câmera lenta (no player e no arquivo enviado/salvo), quadro a quadro, foto do lance e vídeo em pé pra Stories (no ar desde 23/12, versão `c84c54dd`; falta testar em celular real).
 4. **Receita e controle:** patrocinador clicável com relatório, arena com senha.
 5. **Depois:** dois ângulos no mesmo lance; ao vivo no site só pra torneio ou jogo marcado.
 
